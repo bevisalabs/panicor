@@ -1,0 +1,44 @@
+# Rust
+/host/target/
+
+# ESP-IDF
+/firmware/build/
+/firmware/managed_components/
+/firmware/dependencies.lock
+/firmware/sdkconfig
+/firmware/sdkconfig.old
+/firmware/build-*/
+/firmware/components/panicor_core/test/build/
+/firmware/test/linux-device/build/
+/firmware/test/linux-device/sdkconfig
+/firmware/test/linux-device/sdkconfig.old
+/firmware/test/linux-device/dependencies.lock
+
+# Keys, certificates and local configuration
+*.key
+*.pem
+*.crt
+*.der
+*.fpr
+/pki/
+/host/config/panicor.toml
+secure_boot_signing_key*
+flash_encryption_key*
+
+# KiCad
+/hardware/**/*-backups/
+/hardware/**/fp-info-cache
+/hardware/**/*.kicad_prl
+/hardware/**/~*.lck
+/hardware/**/_autosave-*
+
+# Editors
+*.swp
+.vscode/
+.idea/
+
+# Hardware generator outputs (regenerate with hardware/gen/*.sh)
+/hardware/fab/
+/hardware/*.dsn
+/hardware/*.ses
+/hardware/*.kicad_prl

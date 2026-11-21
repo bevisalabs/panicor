@@ -1,0 +1,6 @@
+# Name,     Type, SubType,  Offset, Size,     Flags
+# Offsets are assigned automatically, so the table also fits after the larger
+# Secure Boot bootloader (CONFIG_PARTITION_TABLE_OFFSET in sdkconfig.defaults.release).
+nvs,        data, nvs,      ,       0x6000,
+nvs_keys,   data, nvs_keys, ,       0x1000,   encrypted
+factory,    app,  factory,  ,       0x200000,

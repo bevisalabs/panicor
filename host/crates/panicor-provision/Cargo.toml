@@ -1,0 +1,17 @@
+[package]
+name = "panicor-provision"
+description = "panicor provisioning: project CA, host certificate, device enrolment"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+panicor-proto.workspace = true
+panicor-link.workspace = true
+panicor-pki.workspace = true
+rustls-pki-types.workspace = true
+
+[dev-dependencies]
+panicor-sim.workspace = true
+panicord = { path = "../panicord" }

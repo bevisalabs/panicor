@@ -1,0 +1,365 @@
+//! Application messages carried inside the TLS session.
+
+use crate::{rd_i16, rd_i32, rd_u16, rd_u32, ProtoError};
+
+pub const TYPE_TELEMETRY: u8 = 0x01;
+pub const TYPE_STATUS: u8 = 0x02;
+pub const TYPE_CONFIG: u8 = 0x10;
+
+/// Device-side detection and timing configuration, pushed by the host at arming.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Config {
+    pub frame_rate_hz: u16,
+    pub sensor_rate_hz: u16,
+    pub gyro_mrad_s: u32,
+    pub accel_mm_s2: u32,
+    pub tilt_mdeg: u32,
+    pub orientation_mdeg: u32,
+    pub debounce_samples: u16,
+    pub baseline_samples: u16,
+    pub sensor_timeout_ms: u32,
+}
+
+impl Config {
+    pub const LEN: usize = 28;
+
+    pub fn validate(&self) -> Result<(), ProtoError> {
+        let in_range = |v: u32, lo: u32, hi: u32| (lo..=hi).contains(&v);
+        if !in_range(self.frame_rate_hz.into(), 1, 200) {
+            return Err(ProtoError::InvalidConfig("frame_rate_hz must be 1..=200"));
+        }
+        if !in_range(self.sensor_rate_hz.into(), 10, 400) || self.sensor_rate_hz < self.frame_rate_hz {
+            return Err(ProtoError::InvalidConfig("sensor_rate_hz must be 10..=400 and >= frame_rate_hz"));
+        }
+        let thresholds = [
+            (self.gyro_mrad_s, 35_000, "gyro_mrad_s must be 0 or 1..=35000"),
+            (self.accel_mm_s2, 160_000, "accel_mm_s2 must be 0 or 1..=160000"),
+            (self.tilt_mdeg, 180_000, "tilt_mdeg must be 0 or 1..=180000"),
+            (self.orientation_mdeg, 180_000, "orientation_mdeg must be 0 or 1..=180000"),
+        ];
+        for (v, hi, msg) in thresholds {
+            if v > hi {
+                return Err(ProtoError::InvalidConfig(msg));
+            }
+        }
+        if thresholds.iter().all(|t| t.0 == 0) {
+            return Err(ProtoError::InvalidConfig("at least one threshold must be enabled"));
+        }
+        if !in_range(self.debounce_samples.into(), 1, 1000) {
+            return Err(ProtoError::InvalidConfig("debounce_samples must be 1..=1000"));
+        }
+        if !in_range(self.baseline_samples.into(), 1, 1000) {
+            return Err(ProtoError::InvalidConfig("baseline_samples must be 1..=1000"));
+        }
+        if !in_range(self.sensor_timeout_ms, 10, 10_000) {
+            return Err(ProtoError::InvalidConfig("sensor_timeout_ms must be 10..=10000"));
+        }
+        Ok(())
+    }
+
+    pub fn encode(&self) -> [u8; Self::LEN] {
+        let mut b = [0u8; Self::LEN];
+        b[0..2].copy_from_slice(&self.frame_rate_hz.to_le_bytes());
+        b[2..4].copy_from_slice(&self.sensor_rate_hz.to_le_bytes());
+        b[4..8].copy_from_slice(&self.gyro_mrad_s.to_le_bytes());
+        b[8..12].copy_from_slice(&self.accel_mm_s2.to_le_bytes());
+        b[12..16].copy_from_slice(&self.tilt_mdeg.to_le_bytes());
+        b[16..20].copy_from_slice(&self.orientation_mdeg.to_le_bytes());
+        b[20..22].copy_from_slice(&self.debounce_samples.to_le_bytes());
+        b[22..24].copy_from_slice(&self.baseline_samples.to_le_bytes());
+        b[24..28].copy_from_slice(&self.sensor_timeout_ms.to_le_bytes());
+        b
+    }
+
+    /// Decode without validating ranges (the receiver decides what to do with bad values).
+    pub fn decode(b: &[u8]) -> Result<Self, ProtoError> {
+        check_len("CONFIG", Self::LEN, b)?;
+        Ok(Self {
+            frame_rate_hz: rd_u16(b, 0),
+            sensor_rate_hz: rd_u16(b, 2),
+            gyro_mrad_s: rd_u32(b, 4),
+            accel_mm_s2: rd_u32(b, 8),
+            tilt_mdeg: rd_u32(b, 12),
+            orientation_mdeg: rd_u32(b, 16),
+            debounce_samples: rd_u16(b, 20),
+            baseline_samples: rd_u16(b, 22),
+            sensor_timeout_ms: rd_u32(b, 24),
+        })
+    }
+}
+
+pub mod status_result {
+    pub const OK: u8 = 0;
+    pub const INVALID_CONFIG: u8 = 1;
+    pub const SENSOR_NOT_READY: u8 = 2;
+
+    pub fn describe(r: u8) -> &'static str {
+        match r {
+            OK => "ok",
+            INVALID_CONFIG => "device rejected the configuration",
+            SENSOR_NOT_READY => "sensor not ready",
+            _ => "unknown result",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Status {
+    pub result: u8,
+    pub firmware: [u8; 3],
+    pub config_echo: [u8; Config::LEN],
+}
+
+impl Status {
+    pub const LEN: usize = 32;
+
+    pub fn encode(&self) -> [u8; Self::LEN] {
+        let mut b = [0u8; Self::LEN];
+        b[0] = self.result;
+        b[1..4].copy_from_slice(&self.firmware);
+        b[4..].copy_from_slice(&self.config_echo);
+        b
+    }
+
+    pub fn decode(b: &[u8]) -> Result<Self, ProtoError> {
+        check_len("STATUS", Self::LEN, b)?;
+        let mut config_echo = [0u8; Config::LEN];
+        config_echo.copy_from_slice(&b[4..]);
+        Ok(Self { result: b[0], firmware: [b[1], b[2], b[3]], config_echo })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DeviceState {
+    Baseline = 0,
+    Quiet = 1,
+    Motion = 2,
+    SensorFault = 3,
+}
+
+impl TryFrom<u8> for DeviceState {
+    type Error = ProtoError;
+    fn try_from(v: u8) -> Result<Self, ProtoError> {
+        Ok(match v {
+            0 => Self::Baseline,
+            1 => Self::Quiet,
+            2 => Self::Motion,
+            3 => Self::SensorFault,
+            _ => return Err(ProtoError::BadValue("telemetry state")),
+        })
+    }
+}
+
+/// Bits of `Telemetry::reasons`.
+pub mod reason {
+    pub const GYRO: u8 = 1 << 0;
+    pub const ACCEL: u8 = 1 << 1;
+    pub const TILT: u8 = 1 << 2;
+    pub const ORIENTATION: u8 = 1 << 3;
+    pub const SENSOR_TIMEOUT: u8 = 1 << 4;
+    pub const SENSOR_RESET: u8 = 1 << 5;
+    pub const SENSOR_ERROR: u8 = 1 << 6;
+
+    pub fn describe(bits: u8) -> String {
+        const NAMES: [&str; 7] =
+            ["gyro", "accel", "tilt", "orientation", "sensor-timeout", "sensor-reset", "sensor-error"];
+        let v: Vec<&str> = (0..7).filter(|i| bits & (1 << i) != 0).map(|i| NAMES[i]).collect();
+        if v.is_empty() { "none".into() } else { v.join(",") }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Telemetry {
+    pub seq: u32,
+    pub uptime_ms: u32,
+    pub state: DeviceState,
+    pub reasons: u8,
+    pub samples: u16,
+    pub gyro_max_mrad_s: u32,
+    pub accel_max_mm_s2: u32,
+    pub tilt_max_mdeg: u32,
+    pub orientation_max_mdeg: u32,
+    pub gyro_mrad_s: [i32; 3],
+    pub accel_mm_s2: [i32; 3],
+    pub mag_cut: [i32; 3],
+    pub rotation_q14: [i16; 4],
+}
+
+impl Telemetry {
+    pub const LEN: usize = 72;
+
+    pub fn encode(&self) -> [u8; Self::LEN] {
+        let mut b = [0u8; Self::LEN];
+        b[0..4].copy_from_slice(&self.seq.to_le_bytes());
+        b[4..8].copy_from_slice(&self.uptime_ms.to_le_bytes());
+        b[8] = self.state as u8;
+        b[9] = self.reasons;
+        b[10..12].copy_from_slice(&self.samples.to_le_bytes());
+        b[12..16].copy_from_slice(&self.gyro_max_mrad_s.to_le_bytes());
+        b[16..20].copy_from_slice(&self.accel_max_mm_s2.to_le_bytes());
+        b[20..24].copy_from_slice(&self.tilt_max_mdeg.to_le_bytes());
+        b[24..28].copy_from_slice(&self.orientation_max_mdeg.to_le_bytes());
+        let vec3 = [self.gyro_mrad_s, self.accel_mm_s2, self.mag_cut];
+        for (i, v) in vec3.iter().enumerate() {
+            for (j, x) in v.iter().enumerate() {
+                let o = 28 + i * 12 + j * 4;
+                b[o..o + 4].copy_from_slice(&x.to_le_bytes());
+            }
+        }
+        for (j, x) in self.rotation_q14.iter().enumerate() {
+            b[64 + j * 2..66 + j * 2].copy_from_slice(&x.to_le_bytes());
+        }
+        b
+    }
+
+    pub fn decode(b: &[u8]) -> Result<Self, ProtoError> {
+        check_len("TELEMETRY", Self::LEN, b)?;
+        let v3 = |o: usize| [rd_i32(b, o), rd_i32(b, o + 4), rd_i32(b, o + 8)];
+        Ok(Self {
+            seq: rd_u32(b, 0),
+            uptime_ms: rd_u32(b, 4),
+            state: DeviceState::try_from(b[8])?,
+            reasons: b[9],
+            samples: rd_u16(b, 10),
+            gyro_max_mrad_s: rd_u32(b, 12),
+            accel_max_mm_s2: rd_u32(b, 16),
+            tilt_max_mdeg: rd_u32(b, 20),
+            orientation_max_mdeg: rd_u32(b, 24),
+            gyro_mrad_s: v3(28),
+            accel_mm_s2: v3(40),
+            mag_cut: v3(52),
+            rotation_q14: [rd_i16(b, 64), rd_i16(b, 66), rd_i16(b, 68), rd_i16(b, 70)],
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Message {
+    Telemetry(Telemetry),
+    Status(Status),
+    Config(Config),
+}
+
+impl Message {
+    pub fn encode(&self) -> Vec<u8> {
+        let (t, body): (u8, Vec<u8>) = match self {
+            Self::Telemetry(m) => (TYPE_TELEMETRY, m.encode().to_vec()),
+            Self::Status(m) => (TYPE_STATUS, m.encode().to_vec()),
+            Self::Config(m) => (TYPE_CONFIG, m.encode().to_vec()),
+        };
+        let mut out = Vec::with_capacity(2 + body.len());
+        out.push(t);
+        out.push(body.len() as u8);
+        out.extend_from_slice(&body);
+        out
+    }
+}
+
+fn expected_len(t: u8) -> Result<usize, ProtoError> {
+    match t {
+        TYPE_TELEMETRY => Ok(Telemetry::LEN),
+        TYPE_STATUS => Ok(Status::LEN),
+        TYPE_CONFIG => Ok(Config::LEN),
+        other => Err(ProtoError::UnknownType(other)),
+    }
+}
+
+fn check_len(what: &'static str, expected: usize, b: &[u8]) -> Result<(), ProtoError> {
+    if b.len() != expected {
+        return Err(ProtoError::BadLength { what, expected, actual: b.len() });
+    }
+    Ok(())
+}
+
+/// Incremental decoder for the plaintext stream inside TLS.
+#[derive(Debug, Default)]
+pub struct MessageDecoder {
+    buf: Vec<u8>,
+}
+
+impl MessageDecoder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&mut self, data: &[u8]) {
+        self.buf.extend_from_slice(data);
+    }
+
+    pub fn next_message(&mut self) -> Result<Option<Message>, ProtoError> {
+        if self.buf.is_empty() {
+            return Ok(None);
+        }
+        let t = self.buf[0];
+        let expected = expected_len(t)?;
+        if self.buf.len() < 2 {
+            return Ok(None);
+        }
+        let len = self.buf[1] as usize;
+        if len != expected {
+            return Err(ProtoError::BadLength { what: "message", expected, actual: len });
+        }
+        if self.buf.len() < 2 + len {
+            return Ok(None);
+        }
+        let body: Vec<u8> = self.buf.drain(..2 + len).skip(2).collect();
+        Ok(Some(match t {
+            TYPE_TELEMETRY => Message::Telemetry(Telemetry::decode(&body)?),
+            TYPE_STATUS => Message::Status(Status::decode(&body)?),
+            _ => Message::Config(Config::decode(&body)?),
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub(crate) fn sample_config() -> Config {
+        Config {
+            frame_rate_hz: 50,
+            sensor_rate_hz: 100,
+            gyro_mrad_s: 150,
+            accel_mm_s2: 400,
+            tilt_mdeg: 3000,
+            orientation_mdeg: 10_000,
+            debounce_samples: 3,
+            baseline_samples: 50,
+            sensor_timeout_ms: 200,
+        }
+    }
+
+    #[test]
+    fn config_validation() {
+        let c = sample_config();
+        assert!(c.validate().is_ok());
+        assert!(Config { frame_rate_hz: 0, ..c }.validate().is_err());
+        assert!(Config { sensor_rate_hz: 40, ..c }.validate().is_err());
+        assert!(Config { gyro_mrad_s: 0, accel_mm_s2: 0, tilt_mdeg: 0, orientation_mdeg: 0, ..c }
+            .validate()
+            .is_err());
+        assert!(Config { tilt_mdeg: 180_001, ..c }.validate().is_err());
+        assert!(Config { sensor_timeout_ms: 5, ..c }.validate().is_err());
+    }
+
+    #[test]
+    fn decoder_rejects_wrong_length_and_type() {
+        let mut d = MessageDecoder::new();
+        d.push(&[TYPE_CONFIG, 27]);
+        assert!(d.next_message().is_err());
+        let mut d = MessageDecoder::new();
+        d.push(&[0x7f]);
+        assert_eq!(d.next_message(), Err(ProtoError::UnknownType(0x7f)));
+    }
+
+    #[test]
+    fn decoder_handles_partial_input() {
+        let wire = Message::Config(sample_config()).encode();
+        let mut d = MessageDecoder::new();
+        d.push(&wire[..10]);
+        assert_eq!(d.next_message(), Ok(None));
+        d.push(&wire[10..]);
+        assert_eq!(d.next_message(), Ok(Some(Message::Config(sample_config()))));
+    }
+}

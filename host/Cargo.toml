@@ -1,0 +1,34 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/panicor-proto",
+    "crates/panicor-link",
+    "crates/panicor-pki",
+    "crates/panicor-sim",
+    "crates/panicord",
+    "crates/panicor-provision",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.85"
+
+[workspace.dependencies]
+panicor-proto = { path = "crates/panicor-proto" }
+panicor-link = { path = "crates/panicor-link" }
+panicor-pki = { path = "crates/panicor-pki" }
+panicor-sim = { path = "crates/panicor-sim" }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging"] }
+rustls-pki-types = { version = "1", features = ["std"] }
+ring = "0.17"
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
+
+[profile.release]
+panic = "abort"
+lto = true
+codegen-units = 1

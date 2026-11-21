@@ -1,0 +1,45 @@
+/* USB CDC-ACM transport and link-frame I/O for the single link task.
+ *
+ * The link task is the only consumer. It sleeps on its task notification, which is given by
+ * USB RX, by DTR changes and by usb_link_wake() (sensor events), so one wait covers all
+ * sources. */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "esp_err.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "pc_link.h"
+
+typedef enum {
+    USB_LINK_FRAME = 0,   /* *frame holds a complete link frame */
+    USB_LINK_TIMEOUT,     /* deadline reached */
+    USB_LINK_WOKEN,       /* usb_link_wake() was called (no frame) */
+    USB_LINK_HANGUP,      /* the host deasserted DTR since the last usb_link_reset() */
+} usb_link_result_t;
+
+/* Install TinyUSB and CDC. `consumer` is the task that calls the receive functions. */
+esp_err_t usb_link_init(TaskHandle_t consumer);
+
+/* Forget buffered input and any pending hangup/wake; restart frame sync. */
+void usb_link_reset(void);
+
+#define USB_LINK_FOREVER portMAX_DELAY
+
+/* Wait until `deadline` (absolute tick count, or USB_LINK_FOREVER) for one frame. */
+usb_link_result_t usb_link_recv(TickType_t deadline, const pc_frame_t **frame);
+
+/* Wake the consumer from another task (e.g. a detection state change). */
+void usb_link_wake(void);
+
+/* True while the host holds DTR asserted. */
+bool usb_link_connected(void);
+
+/* Send one frame. Fails when the host is gone or does not read within `timeout`. */
+esp_err_t usb_link_send(uint8_t kind, const uint8_t *payload, size_t len, TickType_t timeout);
+
+/* Number of malformed link headers skipped so far (diagnostics). */
+uint32_t usb_link_errors(void);

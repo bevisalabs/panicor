@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+# Interop test: firmware link/session/provisioning code (ESP-IDF linux target) against the
+# real host tools. Needs: host/target/release built (cargo build --release in host/) and
+# this project built (idf.py build here).
+#
+# Scenarios: blank INFO, enroll, locked re-provisioning, arm + motion trigger, arm + sensor
+# stall trigger, arm + SIGTERM disarm, foreign host identity, arm + device kill trigger.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+root="$(cd "$here/../../.." && pwd)"
+bin="$root/host/target/release"
+dev_elf="$here/build/panicor-linux-device.elf"
+work="$here/build/interop"
+
+[ -x "$bin/panicord" ] && [ -x "$bin/panicor-provision" ] || { echo "build host/ first"; exit 2; }
+[ -x "$dev_elf" ] || { echo "build $here first (idf.py build)"; exit 2; }
+
+rm -rf "$work"
+mkdir -p "$work"
+export PANICOR_PTY_LINK="$work/tty"
+export PANICOR_SIM_MOTION="$work/motion"
+export PANICOR_SIM_STALL="$work/stall"
+
+dev_pid=""
+start_device() {
+    rm -f "$PANICOR_PTY_LINK"
+    "$dev_elf" >>"$work/device.log" 2>&1 &
+    dev_pid=$!
+    for _ in $(seq 100); do [ -e "$PANICOR_PTY_LINK" ] && return 0; sleep 0.05; done
+    echo "device did not start"; exit 1
+}
+stop_device() { [ -n "$dev_pid" ] && kill "$dev_pid" 2>/dev/null && wait "$dev_pid" 2>/dev/null || true; dev_pid=""; }
+trap stop_device EXIT
+
+pass=0
+fail=0
+ok() { echo "PASS: $1"; pass=$((pass + 1)); }
+bad() { echo "FAIL: $1"; fail=$((fail + 1)); }
+
+write_config() { # $1 = output, $2 = pki dir
+    {
+        echo "dry_run = true"
+        sed "s#$work/pki/#$2/#g" "$work/snippet.toml"
+        cat <<EOF
+
+[link]
+timeout_ms = 300
+handshake_timeout_ms = 5000
+
+[detection]
+frame_rate_hz = 50
+sensor_rate_hz = 100
+gyro_mrad_s = 150
+accel_mm_s2 = 400
+tilt_mdeg = 3000
+orientation_mdeg = 10000
+debounce_samples = 3
+baseline_samples = 50
+sensor_timeout_ms = 200
+
+[trigger]
+dm_crypt = "none"
+deadline_ms = 100
+
+[system]
+inhibit_suspend = false
+mlock = false
+EOF
+    } >"$1"
+}
+
+# Run panicord in the background, wait for ARMED (or exit). Sets daemon_pid.
+arm() { # $1 = config, $2 = log
+    "$bin/panicord" --config "$1" >"$2" 2>&1 &
+    daemon_pid=$!
+    for _ in $(seq 200); do
+        grep -q "ARMED" "$2" && return 0
+        kill -0 "$daemon_pid" 2>/dev/null || return 1
+        sleep 0.05
+    done
+    return 1
+}
+wait_exit() { # $1 = pid, $2 = timeout s; sets rc to the exit code (or "timeout")
+    local end=$((SECONDS + $2))
+    while kill -0 "$1" 2>/dev/null; do
+        if [ $SECONDS -ge $end ]; then kill -9 "$1"; wait "$1" 2>/dev/null || true; rc=timeout; return; fi
+        sleep 0.05
+    done
+    rc=0
+    wait "$1" || rc=$?
+}
+
+start_device
+
+# 1. Blank device
+"$bin/panicor-provision" info --port "$PANICOR_PTY_LINK" >"$work/info0.txt" 2>&1 || true
+grep -q "state    Empty" "$work/info0.txt" && grep -q "backend  Software" "$work/info0.txt" \
+    && ok "blank device reports Empty / Software" || { bad "blank info"; cat "$work/info0.txt"; }
+
+# 2. Enroll
+"$bin/panicor-provision" init --dir "$work/pki" >/dev/null
+if "$bin/panicor-provision" enroll --dir "$work/pki" --port "$PANICOR_PTY_LINK" >"$work/enroll.txt" 2>&1; then
+    ok "enroll"
+else
+    bad "enroll"; cat "$work/enroll.txt"; exit 1
+fi
+sed -n '/^# panicord configuration snippet/,$p' "$work/enroll.txt" | tail -n +2 >"$work/snippet.toml"
+"$bin/panicor-provision" info --port "$PANICOR_PTY_LINK" >"$work/info1.txt" 2>&1 || true
+grep -q "state    Committed" "$work/info1.txt" && ok "device committed (provisioning locked)" || { bad "committed"; cat "$work/info1.txt"; }
+
+# 3. Re-provisioning is refused
+if "$bin/panicor-provision" enroll --dir "$work/pki" --port "$PANICOR_PTY_LINK" >"$work/enroll2.txt" 2>&1; then
+    bad "second enroll succeeded"
+else
+    ok "second enroll refused ($(tail -1 "$work/enroll2.txt"))"
+fi
+
+write_config "$work/panicor.toml" "$work/pki"
+
+# 4. Arm, then motion -> trigger (exit 3)
+rm -f "$PANICOR_SIM_MOTION" "$PANICOR_SIM_STALL"
+if arm "$work/panicor.toml" "$work/d-motion.log"; then
+    sleep 1
+    if kill -0 "$daemon_pid" 2>/dev/null; then ok "armed and stable for 1 s"; else bad "daemon died while armed"; fi
+    t0=$(date +%s%N)
+    touch "$PANICOR_SIM_MOTION"
+    wait_exit "$daemon_pid" 5
+    ms=$((($(date +%s%N) - t0) / 1000000))
+    rm -f "$PANICOR_SIM_MOTION"
+    [ "$rc" = 3 ] && grep -q "motion" "$work/d-motion.log" && ok "motion -> trigger in ${ms} ms" \
+        || { bad "motion trigger (rc=$rc)"; tail -5 "$work/d-motion.log"; }
+else
+    bad "arming failed"; cat "$work/d-motion.log"
+fi
+
+# 5. Sensor stall -> device reports SENSOR_FAULT -> trigger
+if arm "$work/panicor.toml" "$work/d-stall.log"; then
+    touch "$PANICOR_SIM_STALL"
+    wait_exit "$daemon_pid" 5
+    rm -f "$PANICOR_SIM_STALL"
+    [ "$rc" = 3 ] && grep -q "sensor fault" "$work/d-stall.log" && ok "sensor stall -> trigger" \
+        || { bad "stall trigger (rc=$rc)"; tail -5 "$work/d-stall.log"; }
+else
+    bad "arming failed (stall)"; cat "$work/d-stall.log"
+fi
+
+# 6. SIGTERM disarms (exit 0)
+if arm "$work/panicor.toml" "$work/d-term.log"; then
+    kill -TERM "$daemon_pid"
+    wait_exit "$daemon_pid" 5
+    [ "$rc" = 0 ] && ok "SIGTERM disarms" || { bad "SIGTERM (rc=$rc)"; tail -5 "$work/d-term.log"; }
+else
+    bad "arming failed (term)"; cat "$work/d-term.log"
+fi
+
+# 7. A host identity from another CA is rejected by the device
+"$bin/panicor-provision" init --dir "$work/pki-other" >/dev/null
+write_config "$work/other.toml" "$work/pki-other"
+# keep the real device fingerprint and CA so only the host certificate is foreign
+sed -i "s#^ca_cert = .*#ca_cert = \"$work/pki/ca.crt\"#" "$work/other.toml"
+if arm "$work/other.toml" "$work/d-other.log"; then
+    bad "foreign host identity armed"
+    kill "$daemon_pid"
+else
+    wait_exit "$daemon_pid" 10
+    [ "$rc" = 2 ] && grep -q "handshake failed" "$work/device.log" && ok "foreign host identity refused by the device" || { bad "foreign host (rc=$rc)"; tail -5 "$work/d-other.log"; }
+fi
+
+# 7b. Same CA, but not the pinned host certificate -> refused by the device's pin check
+mkdir -p "$work/pki-twin"
+cp "$work/pki/ca.crt" "$work/pki-twin/ca.crt"
+openssl ecparam -name prime256v1 -genkey -noout -out "$work/pki-twin/host.key" 2>/dev/null
+openssl req -new -key "$work/pki-twin/host.key" -subj "/CN=twin" -out "$work/pki-twin/host.csr" 2>/dev/null
+printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\nsubjectAltName=DNS:host.panicor.invalid\n' >"$work/pki-twin/ext.cnf"
+openssl x509 -req -in "$work/pki-twin/host.csr" -CA "$work/pki/ca.crt" -CAkey "$work/pki/ca.key" \
+    -CAcreateserial -days 30 -sha256 -extfile "$work/pki-twin/ext.cnf" -out "$work/pki-twin/host.crt" 2>/dev/null
+openssl pkcs8 -topk8 -nocrypt -in "$work/pki-twin/host.key" -out "$work/pki-twin/host.key.p8"
+mv "$work/pki-twin/host.key.p8" "$work/pki-twin/host.key"
+write_config "$work/twin.toml" "$work/pki-twin"
+before=$(grep -ac "handshake failed" "$work/device.log" || true)
+if arm "$work/twin.toml" "$work/d-twin.log"; then
+    bad "unpinned host certificate armed"
+    kill "$daemon_pid"
+else
+    wait_exit "$daemon_pid" 10
+    after=$(grep -ac "handshake failed" "$work/device.log" || true)
+    [ "$rc" = 2 ] && [ "$after" -gt "$before" ] && ok "same-CA host certificate without pin refused by the device" \
+        || { bad "twin host (rc=$rc)"; tail -5 "$work/d-twin.log"; }
+fi
+
+# 8. Device disappears while armed -> trigger
+if arm "$work/panicor.toml" "$work/d-kill.log"; then
+    stop_device
+    wait_exit "$daemon_pid" 5
+    [ "$rc" = 3 ] && ok "device gone -> trigger" || { bad "device gone (rc=$rc)"; tail -5 "$work/d-kill.log"; }
+else
+    bad "arming failed (kill)"; cat "$work/d-kill.log"
+fi
+
+echo "$pass passed, $fail failed (logs in $work)"
+[ "$fail" = 0 ]

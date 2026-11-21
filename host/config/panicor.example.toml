@@ -1,0 +1,46 @@
+# panicord configuration template.
+# Copy to /etc/panicor/panicor.toml (or host/config/panicor.toml, which is gitignored)
+# and fill in the values printed by `panicor-provision enroll`.
+
+# Serial device of the dongle. Use the stable by-id path.
+device = "/dev/serial/by-id/usb-panicor_panicor_XXXXXXXXXXXX-if00"
+
+# true: the trigger is only logged. Set to false only after testing in dry run.
+dry_run = true
+
+[pki]
+ca_cert = "/etc/panicor/ca.crt"
+host_cert = "/etc/panicor/host.crt"
+host_key = "/etc/panicor/host.key"
+# SHA-256 of the device certificate (printed by panicor-provision enroll)
+device_fingerprint = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[link]
+# Maximum gap between two valid telemetry frames while armed.
+timeout_ms = 300
+handshake_timeout_ms = 5000
+
+[detection]
+# Thresholds: a value of 0 disables that check (at least one must stay enabled).
+# Tune with: panicord --dry-run --telemetry > telemetry.csv
+frame_rate_hz = 50
+sensor_rate_hz = 100
+gyro_mrad_s = 150          # angular rate, 150 mrad/s = 8.6 deg/s
+accel_mm_s2 = 400          # linear acceleration without gravity
+tilt_mdeg = 3000           # change of the gravity direction since arming
+orientation_mdeg = 10000   # change of the magnetometer-referenced orientation since arming
+debounce_samples = 3       # consecutive sensor samples above a threshold
+baseline_samples = 50      # samples averaged at arming
+sensor_timeout_ms = 200    # device reports a sensor fault after this much silence
+
+[trigger]
+# "all" = every dm-crypt device present at arming, "none", or a list: ["cryptroot"]
+dm_crypt = "all"
+# Hard upper bound between trigger and power off.
+deadline_ms = 100
+
+[system]
+# Block suspend while armed (systemd-logind inhibitor). Suspend otherwise leaves the machine
+# unprotected and the resume triggers a power off.
+inhibit_suspend = false
+mlock = true

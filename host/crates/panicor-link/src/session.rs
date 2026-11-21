@@ -1,0 +1,126 @@
+//! An established TLS session carrying application messages.
+
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
+use std::sync::Arc;
+use std::time::Instant;
+
+use panicor_proto::app::{Message, MessageDecoder};
+use panicor_proto::link::Mode;
+use rustls::{ClientConfig, ClientConnection, Connection, ServerConfig, ServerConnection};
+
+use crate::framed::Framed;
+use crate::LinkError;
+
+#[derive(Debug)]
+pub struct Session<F> {
+    conn: Connection,
+    io: Framed<F>,
+    plain: MessageDecoder,
+}
+
+impl<F: Read + Write + AsRawFd> Session<F> {
+    /// Host role: HELLO(session), then TLS client handshake, both until `deadline`.
+    pub fn connect(mut io: Framed<F>, cfg: Arc<ClientConfig>, deadline: Instant) -> Result<Self, LinkError> {
+        io.hello(Mode::Session, deadline)?;
+        let conn = ClientConnection::new(cfg, crate::tls::device_server_name())?;
+        let mut s = Self { conn: conn.into(), io, plain: MessageDecoder::new() };
+        s.handshake(deadline)?;
+        Ok(s)
+    }
+
+    /// Device role (simulator): HELLO_ACK has already been sent by the caller.
+    pub fn accept(io: Framed<F>, cfg: Arc<ServerConfig>, deadline: Instant) -> Result<Self, LinkError> {
+        let conn = ServerConnection::new(cfg)?;
+        let mut s = Self { conn: conn.into(), io, plain: MessageDecoder::new() };
+        s.handshake(deadline)?;
+        Ok(s)
+    }
+
+    pub fn framed(&self) -> &Framed<F> {
+        &self.io
+    }
+
+    fn handshake(&mut self, deadline: Instant) -> Result<(), LinkError> {
+        self.io.set_deadline(Some(deadline));
+        while self.conn.is_handshaking() {
+            self.flush_tls()?;
+            if self.conn.is_handshaking() {
+                self.read_some()?;
+            }
+        }
+        self.flush_tls()
+    }
+
+    fn flush_tls(&mut self) -> Result<(), LinkError> {
+        while self.conn.wants_write() {
+            self.conn.write_tls(&mut self.io).map_err(|e| self.map_io(e))?;
+        }
+        self.io.flush().map_err(LinkError::Io)
+    }
+
+    fn map_io(&mut self, e: io::Error) -> LinkError {
+        if let Some(t) = self.io.transport_error.take() {
+            return t;
+        }
+        LinkError::from_io(e)
+    }
+
+    /// Read one chunk of TLS input and process it.
+    fn read_some(&mut self) -> Result<(), LinkError> {
+        let n = self.conn.read_tls(&mut self.io).map_err(|e| self.map_io(e))?;
+        if n == 0 {
+            return Err(LinkError::Eof);
+        }
+        match self.conn.process_new_packets() {
+            Ok(state) => {
+                if state.peer_has_closed() {
+                    return Err(LinkError::PeerClosed);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                // Best effort: tell the peer why.
+                let _ = self.flush_tls();
+                Err(LinkError::Tls(e))
+            }
+        }
+    }
+
+    pub fn send(&mut self, msg: &Message) -> Result<(), LinkError> {
+        self.conn.writer().write_all(&msg.encode()).map_err(LinkError::Io)?;
+        self.flush_tls()
+    }
+
+    /// Next application message, or `LinkError::Timeout` once `deadline` passes.
+    pub fn recv(&mut self, deadline: Instant) -> Result<Message, LinkError> {
+        self.io.set_deadline(Some(deadline));
+        loop {
+            if let Some(m) = self.plain.next_message()? {
+                return Ok(m);
+            }
+            let mut buf = [0u8; 512];
+            match self.conn.reader().read(&mut buf) {
+                Ok(0) => return Err(LinkError::PeerClosed),
+                Ok(n) => {
+                    self.plain.push(&buf[..n]);
+                    continue;
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) => return Err(LinkError::Io(e)),
+            }
+            self.read_some()?;
+        }
+    }
+
+    /// Bypass TLS and framing (test hook for protocol-error handling).
+    pub fn write_raw(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.io.port_mut().write_all(bytes)
+    }
+
+    /// Send close_notify (best effort).
+    pub fn close(&mut self) {
+        self.conn.send_close_notify();
+        let _ = self.flush_tls();
+    }
+}

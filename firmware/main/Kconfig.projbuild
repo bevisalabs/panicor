@@ -1,0 +1,24 @@
+menu "panicor"
+
+    choice PANICOR_KEYSTORE
+        prompt "Device key storage"
+        default PANICOR_KEYSTORE_ATECC608
+        help
+            Where the device's P-256 identity key lives.
+
+        config PANICOR_KEYSTORE_ATECC608
+            bool "ATECC608B secure element (Trust&Go / TrustFLEX slot 0)"
+            select ATCA_MBEDTLS_ECDSA
+            help
+                Production. The private key never leaves the secure element. The TLS key is an
+                mbedTLS pk context from atca_mbedtls_pk_init(), whose sign operation runs in
+                the chip (no global MBEDTLS_ECDSA_SIGN_ALT).
+
+        config PANICOR_KEYSTORE_SOFTWARE
+            bool "Software key in NVS (development only)"
+            help
+                The key is generated on the device and stored in NVS. Only acceptable with
+                flash and NVS encryption, and still extractable with physical access.
+    endchoice
+
+endmenu

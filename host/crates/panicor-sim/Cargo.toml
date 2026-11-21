@@ -1,0 +1,15 @@
+[package]
+name = "panicor-sim"
+description = "Software simulation of the panicor device over a pseudo-terminal, for tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+panicor-proto.workspace = true
+panicor-link.workspace = true
+panicor-pki.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+libc.workspace = true

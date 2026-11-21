@@ -1,0 +1,253 @@
+//! Daemon configuration (TOML). See `host/config/panicor.example.toml`.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// Serial device of the dongle, preferably a `/dev/serial/by-id/...` path.
+    pub device: PathBuf,
+    /// Log instead of wiping keys and powering off. Defaults to true; must be set to false
+    /// explicitly to arm for real.
+    #[serde(default = "yes")]
+    pub dry_run: bool,
+    pub pki: Pki,
+    #[serde(default)]
+    pub link: Link,
+    #[serde(default)]
+    pub detection: Detection,
+    #[serde(default)]
+    pub trigger: Trigger,
+    #[serde(default)]
+    pub system: System,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pki {
+    pub ca_cert: PathBuf,
+    pub host_cert: PathBuf,
+    pub host_key: PathBuf,
+    /// SHA-256 of the device certificate DER, hex (colons allowed).
+    pub device_fingerprint: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Link {
+    /// Maximum gap between two valid TELEMETRY frames while armed.
+    pub timeout_ms: u32,
+    /// HELLO + TLS handshake + CONFIG/STATUS.
+    pub handshake_timeout_ms: u32,
+}
+
+impl Default for Link {
+    fn default() -> Self {
+        Self { timeout_ms: 300, handshake_timeout_ms: 5000 }
+    }
+}
+
+/// Mirrors `panicor_proto::app::Config`; see docs/protocol.md for the semantics.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Detection {
+    pub frame_rate_hz: u16,
+    pub sensor_rate_hz: u16,
+    pub gyro_mrad_s: u32,
+    pub accel_mm_s2: u32,
+    pub tilt_mdeg: u32,
+    pub orientation_mdeg: u32,
+    pub debounce_samples: u16,
+    pub baseline_samples: u16,
+    pub sensor_timeout_ms: u32,
+}
+
+impl Default for Detection {
+    fn default() -> Self {
+        Self {
+            frame_rate_hz: 50,
+            sensor_rate_hz: 100,
+            gyro_mrad_s: 150,
+            accel_mm_s2: 400,
+            tilt_mdeg: 3_000,
+            orientation_mdeg: 10_000,
+            debounce_samples: 3,
+            baseline_samples: 50,
+            sensor_timeout_ms: 200,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DmCrypt {
+    None,
+    All,
+    List(Vec<String>),
+}
+
+impl<'de> Deserialize<'de> for DmCrypt {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Word(String),
+            List(Vec<String>),
+        }
+        match Raw::deserialize(d)? {
+            Raw::Word(w) if w == "all" => Ok(Self::All),
+            Raw::Word(w) if w == "none" => Ok(Self::None),
+            Raw::Word(w) => Err(serde::de::Error::custom(format!(
+                "dm_crypt must be \"all\", \"none\" or a list of device names, got \"{w}\""
+            ))),
+            Raw::List(v) => Ok(Self::List(v)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Trigger {
+    pub dm_crypt: DmCrypt,
+    /// Hard upper bound between trigger and power off.
+    pub deadline_ms: u32,
+}
+
+impl Default for Trigger {
+    fn default() -> Self {
+        Self { dm_crypt: DmCrypt::All, deadline_ms: 100 }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct System {
+    /// Hold a systemd-logind block inhibitor for sleep while armed.
+    pub inhibit_suspend: bool,
+    /// mlockall(); failing to lock is fatal unless dry_run.
+    pub mlock: bool,
+}
+
+impl Default for System {
+    fn default() -> Self {
+        Self { inhibit_suspend: false, mlock: true }
+    }
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Self::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let c: Self = toml::from_str(text).map_err(|e| e.to_string())?;
+        c.validate()?;
+        Ok(c)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        self.device_config().validate().map_err(|e| e.to_string())?;
+        self.device_pin()?;
+        let period_ms = 1000 / u32::from(self.detection.frame_rate_hz);
+        if self.link.timeout_ms < 2 * period_ms.max(5) || self.link.timeout_ms > 10_000 {
+            return Err(format!(
+                "link.timeout_ms must be between two frame periods ({} ms) and 10000",
+                2 * period_ms.max(5)
+            ));
+        }
+        if !(500..=60_000).contains(&self.link.handshake_timeout_ms) {
+            return Err("link.handshake_timeout_ms must be 500..=60000".into());
+        }
+        if !(10..=5_000).contains(&self.trigger.deadline_ms) {
+            return Err("trigger.deadline_ms must be 10..=5000".into());
+        }
+        if let DmCrypt::List(v) = &self.trigger.dm_crypt {
+            if v.is_empty() {
+                return Err("trigger.dm_crypt list is empty; use \"none\" to disable".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn device_pin(&self) -> Result<[u8; 32], String> {
+        panicor_link::parse_fingerprint(&self.pki.device_fingerprint)
+            .ok_or_else(|| "pki.device_fingerprint must be 64 hex digits (SHA-256)".to_string())
+    }
+
+    pub fn device_config(&self) -> panicor_proto::app::Config {
+        let d = &self.detection;
+        panicor_proto::app::Config {
+            frame_rate_hz: d.frame_rate_hz,
+            sensor_rate_hz: d.sensor_rate_hz,
+            gyro_mrad_s: d.gyro_mrad_s,
+            accel_mm_s2: d.accel_mm_s2,
+            tilt_mdeg: d.tilt_mdeg,
+            orientation_mdeg: d.orientation_mdeg,
+            debounce_samples: d.debounce_samples,
+            baseline_samples: d.baseline_samples,
+            sensor_timeout_ms: d.sensor_timeout_ms,
+        }
+    }
+
+    pub fn timeout(&self) -> Duration {
+        Duration::from_millis(self.link.timeout_ms.into())
+    }
+
+    pub fn handshake_timeout(&self) -> Duration {
+        Duration::from_millis(self.link.handshake_timeout_ms.into())
+    }
+
+    /// Generous bound for the BASELINE phase.
+    pub fn baseline_timeout(&self) -> Duration {
+        let d = &self.detection;
+        let ms = 1000 * u64::from(d.baseline_samples) / u64::from(d.sensor_rate_hz);
+        Duration::from_millis(ms + 2_000)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MINIMAL: &str = r#"
+        device = "/dev/ttyACM0"
+        [pki]
+        ca_cert = "ca.crt"
+        host_cert = "host.crt"
+        host_key = "host.key"
+        device_fingerprint = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+    "#;
+
+    #[test]
+    fn defaults_are_safe() {
+        let c = Config::parse(MINIMAL).unwrap();
+        assert!(c.dry_run, "dry_run must default to true");
+        assert_eq!(c.trigger.dm_crypt, DmCrypt::All);
+        assert!(!c.system.inhibit_suspend);
+    }
+
+    #[test]
+    fn dm_crypt_forms() {
+        let c = Config::parse(&format!("{MINIMAL}\n[trigger]\ndm_crypt = [\"cryptroot\"]\n")).unwrap();
+        assert_eq!(c.trigger.dm_crypt, DmCrypt::List(vec!["cryptroot".into()]));
+        let c = Config::parse(&format!("{MINIMAL}\n[trigger]\ndm_crypt = \"none\"\n")).unwrap();
+        assert_eq!(c.trigger.dm_crypt, DmCrypt::None);
+        assert!(Config::parse(&format!("{MINIMAL}\n[trigger]\ndm_crypt = \"some\"\n")).is_err());
+        assert!(Config::parse(&format!("{MINIMAL}\n[trigger]\ndm_crypt = []\n")).is_err());
+    }
+
+    #[test]
+    fn rejects_bad_values() {
+        assert!(Config::parse(&MINIMAL.replace("ff00112233", "ff0011")).is_err());
+        assert!(Config::parse(&format!("{MINIMAL}\n[link]\ntimeout_ms = 10\n")).is_err());
+        assert!(Config::parse(&format!("{MINIMAL}\n[detection]\nframe_rate_hz = 0\n")).is_err());
+        assert!(Config::parse(&format!("{MINIMAL}\nunknown_key = 1\n")).is_err());
+    }
+}

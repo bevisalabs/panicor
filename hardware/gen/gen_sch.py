@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Generate hardware/lib/panicor.kicad_sym and hardware/panicor.kicad_sch from design.py.
+
+Every connected pin gets a net label at its end, every unused pin a no-connect flag, so the
+netlist is exactly design.PARTS. Run: python3 hardware/gen/gen_sch.py
+"""
+import math
+import os
+import uuid
+
+import design
+
+HW = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
+NS = uuid.UUID("6f1b8f0e-2c55-4d0e-9a51-7a1c0c8f3a10")
+G = 2.54  # pin pitch
+PIN_LEN = 2.54
+
+
+def uid(*key):
+    return str(uuid.uuid5(NS, "/".join(key)))
+
+
+def q(s):
+    return '"' + str(s).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+FONT = "(effects (font (size 1.27 1.27)))"
+FONT_HIDE = "(effects (font (size 1.27 1.27)) (hide yes))"
+
+# ---------------------------------------------------------------- symbols
+
+
+def box(left, right, width, top=(), bottom=()):
+    """Pins: (number, name, type) or None for a gap. Returns (pins, rect) in lib units."""
+    rows = max(len(left), len(right))
+    h = (rows + 1) * G
+    pins = []
+    y0 = (rows - 1) * G / 2
+    for side, lst in (("L", left), ("R", right)):
+        for i, p in enumerate(lst):
+            if p is None:
+                continue
+            y = y0 - i * G
+            if side == "L":
+                pins.append((p, -width / 2 - PIN_LEN, y, 0))
+            else:
+                pins.append((p, width / 2 + PIN_LEN, y, 180))
+    x0 = -(len(top) - 1) * G / 2
+    for i, p in enumerate(top):
+        pins.append((p, x0 + i * G, h / 2 + PIN_LEN, 270))
+    x0 = -(len(bottom) - 1) * G / 2
+    for i, p in enumerate(bottom):
+        pins.append((p, x0 + i * G, -h / 2 - PIN_LEN, 90))
+    return pins, (-width / 2, h / 2, width / 2, -h / 2)
+
+
+def two_pin(names=("~", "~")):
+    pins = [(("1", names[0], "passive"), 0, 3.81, 270), (("2", names[1], "passive"), 0, -3.81, 90)]
+    return pins, (-1.016, 2.54, 1.016, -2.54)
+
+
+P, PI, PO, BI, IN, OUT, NC = "passive", "power_in", "power_out", "bidirectional", "input", "output", "no_connect"
+
+SYMBOLS = {}
+
+
+def sym(name, ref, pins_rect, desc, graphics=None, show_pin_numbers=True, show_pin_names=True):
+    pins, rect = pins_rect
+    SYMBOLS[name] = dict(ref=ref, pins=pins, rect=rect, desc=desc, graphics=graphics,
+                         show_numbers=show_pin_numbers, show_names=show_pin_names)
+
+
+sym("R", "R", two_pin(), "Resistor", show_pin_numbers=False, show_pin_names=False)
+sym("C", "C", two_pin(), "Capacitor", show_pin_numbers=False, show_pin_names=False,
+    graphics=["(polyline (pts (xy -1.524 0.508) (xy 1.524 0.508)) (stroke (width 0.3) (type default)) (fill (type none)))",
+              "(polyline (pts (xy -1.524 -0.508) (xy 1.524 -0.508)) (stroke (width 0.3) (type default)) (fill (type none)))",
+              "(polyline (pts (xy 0 2.54) (xy 0 0.508)) (stroke (width 0) (type default)) (fill (type none)))",
+              "(polyline (pts (xy 0 -2.54) (xy 0 -0.508)) (stroke (width 0) (type default)) (fill (type none)))"])
+sym("LED", "D", ([(("1", "K", P), 0, -3.81, 90), (("2", "A", P), 0, 3.81, 270)], (-1.016, 2.54, 1.016, -2.54)),
+    "LED (pin 1 cathode, bottom)", show_pin_names=False,
+    graphics=["(polyline (pts (xy -1.27 -0.762) (xy 1.27 -0.762)) (stroke (width 0.254) (type default)) (fill (type none)))",
+              "(polyline (pts (xy -1.27 0.762) (xy 1.27 0.762) (xy 0 -0.762) (xy -1.27 0.762)) (stroke (width 0.254) (type default)) (fill (type none)))",
+              "(polyline (pts (xy 0 2.54) (xy 0 0.762)) (stroke (width 0) (type default)) (fill (type none)))",
+              "(polyline (pts (xy 0 -2.54) (xy 0 -0.762)) (stroke (width 0) (type default)) (fill (type none)))"])
+sym("Crystal", "Y", two_pin(), "Crystal", show_pin_names=False)
+sym("TestPoint", "TP", ([(("1", "1", P), 0, -2.54, 90)], (-1.27, 1.27, 1.27, 0)), "Test pad",
+    show_pin_numbers=False, show_pin_names=False)
+sym("PWR_FLAG", "#FLG", ([(("1", "pwr", PO), 0, -2.54, 90)], (-1.27, 1.27, 1.27, 0)), "ERC power flag",
+    show_pin_numbers=False, show_pin_names=False)
+sym("USB_A", "J", box([("1", "VBUS", P), ("2", "D-", P), ("3", "D+", P), ("4", "GND", P), ("SH", "Shield", P)], [], 10.16),
+    "USB 2.0 type A plug")
+sym("USBLC6", "U", box([("1", "I/O1", P), ("3", "I/O2", P), ("5", "VBUS", P)],
+                       [("6", "I/O1", P), ("4", "I/O2", P), ("2", "GND", P)], 10.16),
+    "USBLC6-2SC6 USB ESD protection")
+sym("AP2112K", "U", box([("1", "VIN", PI), ("3", "EN", IN), None], [("5", "VOUT", PO), ("4", "NC", NC), ("2", "GND", PI)], 10.16),
+    "AP2112K-3.3 600 mA LDO")
+sym("ATECC608B", "U", box([("8", "VCC", PI), ("4", "GND", PI), ("1", "NC", NC), ("2", "NC", NC)],
+                          [("5", "SDA", BI), ("6", "SCL", IN), ("3", "NC", NC), ("7", "NC", NC)], 12.7),
+    "ATECC608B secure element, I2C, SOIC-8")
+sym("BNO085", "U", box(
+    [("3", "VDD", PI), ("28", "VDDIO", PI), ("9", "CAP", P), ("2", "GND", PI), ("25", "GND", PI), None,
+     ("10", "CLKSEL0", IN), ("27", "XIN32", IN), ("26", "XOUT32/CLKSEL1", BI), None, ("5", "PS1", IN), ("4", "BOOTN", IN)],
+    [("18", "H_CSN", IN), ("19", "H_SCL/SCK", BI), ("17", "SA0/H_MOSI", IN), ("20", "H_SDA/H_MISO", BI),
+     ("14", "H_INTN", OUT), ("11", "NRST", IN), ("6", "PS0/WAKE", IN), None, ("15", "ENV_SCL", BI), ("16", "ENV_SDA", BI)],
+    35.56,
+    bottom=[(n, "RESV", NC) for n in ("1", "7", "8", "12", "13", "21", "22", "23", "24")]),
+    "CEVA BNO085 9-axis IMU with sensor fusion, LGA-28")
+ESP_NAMES = {"1": "GND", "2": "3V3", "3": "EN", "4": "IO4", "5": "IO5", "6": "IO6", "7": "IO7", "8": "IO15", "9": "IO16",
+             "10": "IO17", "11": "IO18", "12": "IO8", "13": "IO19/USB_D-", "14": "IO20/USB_D+", "15": "IO3", "16": "IO46",
+             "17": "IO9", "18": "IO10/FSPICS0", "19": "IO11/FSPID", "20": "IO12/FSPICLK", "21": "IO13/FSPIQ", "22": "IO14",
+             "23": "IO21", "24": "IO47", "25": "IO48", "26": "IO45", "27": "IO0", "28": "IO35", "29": "IO36", "30": "IO37",
+             "31": "IO38", "32": "IO39", "33": "IO40", "34": "IO41", "35": "IO42", "36": "RXD0", "37": "TXD0", "38": "IO2",
+             "39": "IO1", "40": "GND", "41": "EPAD/GND"}
+_esp_left = ["2", "3", None, "1", "40", "41", None, "27", "15", "16", "26", None, "13", "14", None, "36", "37"]
+_esp_right = ["18", "19", "20", "21", "22", "23", "24", "25", None, "10", "11", "31", "32", None,
+              "4", "5", "6", "7", "8", "9", "12", "17", "28", "29", "30", "33", "34", "35", "38", "39"]
+
+
+def _esp_pin(n):
+    if n is None:
+        return None
+    t = PI if n in ("1", "2", "40", "41") else (IN if n == "3" else BI)
+    return (n, ESP_NAMES[n], t)
+
+
+sym("ESP32S3", "U", box([_esp_pin(n) for n in _esp_left], [_esp_pin(n) for n in _esp_right], 25.4),
+    "ESP32-S3-WROOM-1 module (N8: 8 MB flash, no PSRAM)")
+
+
+def fmt(v):
+    v = round(v, 4)
+    return ("%.4f" % v).rstrip("0").rstrip(".") if v != int(v) else str(int(v))
+
+
+def lib_symbol(name, prefix):
+    s = SYMBOLS[name]
+    full = f"{prefix}{name}"
+    x1, y1, x2, y2 = s["rect"]
+    out = [f"(symbol {q(full)}"]
+    if not s["show_numbers"]:
+        out.append("(pin_numbers (hide yes))")
+    out.append("(pin_names (offset 0.762)" + ("" if s["show_names"] else " (hide yes)") + ")")
+    out.append("(exclude_from_sim no) (in_bom yes) (on_board yes)")
+    out.append(f'(property "Reference" {q(s["ref"])} (at {fmt(x2 + 1.27)} {fmt(y1)} 0) (effects (font (size 1.27 1.27)) (justify left)))')
+    out.append(f'(property "Value" {q(name)} (at {fmt(x2 + 1.27)} {fmt(y1 - 2.54)} 0) (effects (font (size 1.27 1.27)) (justify left)))')
+    out.append(f'(property "Footprint" "" (at 0 0 0) {FONT_HIDE})')
+    out.append(f'(property "Datasheet" "" (at 0 0 0) {FONT_HIDE})')
+    out.append(f'(property "Description" {q(s["desc"])} (at 0 0 0) {FONT_HIDE})')
+    body = s["graphics"] or [f"(rectangle (start {fmt(x1)} {fmt(y1)}) (end {fmt(x2)} {fmt(y2)}) (stroke (width 0.254) (type default)) (fill (type background)))"]
+    out.append(f'(symbol {q(name + "_0_1")} ' + " ".join(body) + ")")
+    pins = []
+    for (num, pname, ptype), x, y, ang in s["pins"]:
+        hide = " (hide yes)" if ptype == NC and name == "BNO085" else ""
+        length = PIN_LEN if name not in ("R", "C", "LED", "Crystal", "TestPoint", "PWR_FLAG") else 1.27
+        pins.append(f"(pin {ptype} line (at {fmt(x)} {fmt(y)} {ang}) (length {fmt(length)}){hide} "
+                    f"(name {q(pname)} {FONT}) (number {q(num)} {FONT}))")
+    out.append(f'(symbol {q(name + "_1_1")} ' + " ".join(pins) + ")")
+    out.append("(embedded_fonts no))")
+    return " ".join(out)
+
+
+def write_symbol_library():
+    body = "\n".join(lib_symbol(n, "") for n in SYMBOLS)
+    path = os.path.join(HW, "lib", "panicor.kicad_sym")
+    with open(path, "w") as f:
+        f.write(f'(kicad_symbol_lib (version 20241209) (generator "panicor-gen") (generator_version "9.0")\n{body}\n)\n')
+
+
+# ---------------------------------------------------------------- placement (schematic, mm)
+
+PLACE = {
+    "J1": (45.72, 66.04, 0), "#FLG01": (25.4, 45.72, 0), "#FLG02": (25.4, 101.6, 0),
+    "U2": (99.06, 66.04, 0), "U3": (99.06, 111.76, 0),
+    "C1": (78.74, 139.7, 0), "C2": (91.44, 139.7, 0), "C3": (104.14, 139.7, 0), "C4": (116.84, 139.7, 0),
+    "R1": (78.74, 172.72, 0), "C5": (91.44, 172.72, 0),
+    "U1": (198.12, 116.84, 0),
+    "U4": (330.2, 88.9, 0),
+    "C6": (284.48, 152.4, 0), "C7": (297.18, 152.4, 0), "C8": (309.88, 152.4, 0),
+    "Y1": (330.2, 152.4, 90), "C9": (322.58, 172.72, 0), "C10": (337.82, 172.72, 0),
+    "R2": (360.68, 152.4, 0), "R3": (373.38, 152.4, 0), "R4": (386.08, 152.4, 0),
+    "R8": (360.68, 177.8, 0), "R9": (373.38, 177.8, 0), "R10": (386.08, 177.8, 0),
+    "U5": (322.58, 228.6, 0), "C11": (287.02, 228.6, 0), "R5": (360.68, 228.6, 0), "R6": (373.38, 228.6, 0),
+    "R7": (99.06, 215.9, 0), "D1": (99.06, 236.22, 0),
+    "TP1": (45.72, 210.82, 0), "TP2": (58.42, 210.82, 0), "TP3": (45.72, 233.68, 0), "TP4": (58.42, 233.68, 0),
+    "TP5": (71.12, 233.68, 0), "TP6": (45.72, 256.54, 0), "TP7": (58.42, 256.54, 0), "TP8": (71.12, 256.54, 0),
+}
+
+
+def pin_world(x, y, ang, sx, sy, rot):
+    r = math.radians(rot)
+    xr = x * math.cos(r) - y * math.sin(r)
+    yr = x * math.sin(r) + y * math.cos(r)
+    return sx + xr, sy - yr, (ang + rot) % 360
+
+
+def label(net, x, y, outward):
+    """Global label, so net names are exactly the design.py names (no sheet prefix)."""
+    just = "left" if outward in (0, 90) else "right"
+    return (f"(global_label {q(net)} (shape passive) (at {fmt(x)} {fmt(y)} {outward}) (fields_autoplaced yes) "
+            f"(effects (font (size 1.27 1.27)) (justify {just})) (uuid {q(uid('label', net, fmt(x), fmt(y)))}) "
+            f'(property "Intersheetrefs" "${{INTERSHEET_REFS}}" (at {fmt(x)} {fmt(y)} 0) {FONT_HIDE}))')
+
+
+def placed_symbol(p, root):
+    sx, sy, rot = PLACE[p["ref"]]
+    s = SYMBOLS[p["symbol"]]
+    x1, y1, x2, y2 = s["rect"]
+    u = uid("sym", p["ref"])
+    fp = f"panicor:{p['footprint']}" if p["footprint"] else ""
+    if p["symbol"] in ("R", "C", "LED", "Crystal", "TestPoint", "PWR_FLAG"):
+        ref_xy = (sx + x2 + 2.54, sy - y1) if rot == 0 else (sx + 3.81, sy - 3.81)
+        val_xy = (ref_xy[0], ref_xy[1] + 2.54)
+    else:  # boxes: above the body, clear of the pin labels
+        top = sy - y1 - 1.27 - (PIN_LEN if any(a == 270 for *_, a in s["pins"]) else 0)
+        ref_xy = (sx + x1, top - 2.54)
+        val_xy = (sx + x1, top)
+    props = [
+        f'(property "Reference" {q(p["ref"])} (at {fmt(ref_xy[0])} {fmt(ref_xy[1])} 0) (effects (font (size 1.27 1.27)) (justify left)))',
+        f'(property "Value" {q(p["value"])} (at {fmt(val_xy[0])} {fmt(val_xy[1])} 0) (effects (font (size 1.27 1.27)) (justify left)))',
+        f'(property "Footprint" {q(fp)} (at {fmt(sx)} {fmt(sy)} 0) {FONT_HIDE})',
+        f'(property "Datasheet" "" (at {fmt(sx)} {fmt(sy)} 0) {FONT_HIDE})',
+        f'(property "Description" {q(s["desc"])} (at {fmt(sx)} {fmt(sy)} 0) {FONT_HIDE})',
+    ]
+    if p["lcsc"]:
+        props.append(f'(property "LCSC" {q(p["lcsc"])} (at {fmt(sx)} {fmt(sy)} 0) {FONT_HIDE})')
+    if p["mpn"]:
+        props.append(f'(property "MPN" {q(p["mpn"])} (at {fmt(sx)} {fmt(sy)} 0) {FONT_HIDE})')
+    pin_uuids = " ".join(f'(pin {q(num)} (uuid {q(uid("pin", p["ref"], num))}))' for (num, _, _), *_ in s["pins"])
+    yesno = lambda b: "yes" if b else "no"
+    return (f'(symbol (lib_id {q("panicor:" + p["symbol"])}) (at {fmt(sx)} {fmt(sy)} {rot}) (unit 1) '
+            f'(exclude_from_sim no) (in_bom {yesno(p["bom"])}) (on_board {yesno(p["board"])}) (dnp no) '
+            f'(fields_autoplaced yes) (uuid {q(u)}) ' + " ".join(props) + f" {pin_uuids} "
+            f'(instances (project "panicor" (path {q("/" + root)} (reference {q(p["ref"])}) (unit 1)))))')
+
+
+def write_schematic():
+    root = uid("root")
+    items = []
+    for p in design.PARTS:
+        items.append(placed_symbol(p, root))
+        sx, sy, rot = PLACE[p["ref"]]
+        for (num, _, ptype), x, y, ang in SYMBOLS[p["symbol"]]["pins"]:
+            if num not in p["pins"]:
+                raise SystemExit(f"{p['ref']}: pin {num} missing in design.py")
+            net = p["pins"][num]
+            wx, wy, wang = pin_world(x, y, ang, sx, sy, rot)
+            if net:
+                items.append(label(net, wx, wy, (wang + 180) % 360))
+            elif ptype != NC:
+                items.append(f"(no_connect (at {fmt(wx)} {fmt(wy)}) (uuid {q(uid('nc', p['ref'], num))}))")
+        extra = set(p["pins"]) - {num for (num, _, _), *_ in SYMBOLS[p["symbol"]]["pins"]}
+        if extra:
+            raise SystemExit(f"{p['ref']}: pins {extra} not in symbol {p['symbol']}")
+    used = sorted({p["symbol"] for p in design.PARTS})
+    libs = "\n".join(lib_symbol(n, "panicor:") for n in used)
+    notes = [
+        ("panicor USB-A dongle. Pin map = firmware/main/board.h. Generated by hardware/gen/gen_sch.py from design.py; edit design.py, not this file.", 20.32, 20.32),
+        ("BNO085: SPI mode = PS1 high + PS0/WAKE high through reset (R8). ENV_SCL/SDA pulled up although unused (datasheet note 7).", 274.32, 40.64),
+        ("ATECC608B-TNGTLSS (Trust&Go): factory key in slot 0, nothing to lock. I2C 7-bit 0x35.", 274.32, 205.74),
+        ("Test pads: EN, BOOT (IO0, hold low at reset = ROM download), UART0, TAMPER (switch to GND), GND, 3V3.", 20.32, 195.58),
+    ]
+    for text, x, y in notes:
+        items.append(f"(text {q(text)} (exclude_from_sim no) (at {fmt(x)} {fmt(y)} 0) "
+                     f"(effects (font (size 1.27 1.27)) (justify left bottom)) (uuid {q(uid('text', text))}))")
+    sch = (f'(kicad_sch (version 20250114) (generator "panicor-gen") (generator_version "9.0") (uuid {q(root)}) (paper "A3")\n'
+           f'(title_block (title "panicor - USB-A motion dongle") (date "2026-11-15") (rev "0.1") '
+           f'(comment 1 "ESP32-S3-WROOM-1-N8, BNO085 (SPI), ATECC608B-TNGTLSS") (comment 2 "Review before fabrication"))\n'
+           f"(lib_symbols\n{libs}\n)\n" + "\n".join(items) +
+           '\n(sheet_instances (path "/" (page "1")))\n(embedded_fonts no)\n)\n')
+    with open(os.path.join(HW, "panicor.kicad_sch"), "w") as f:
+        f.write(sch)
+    return root
+
+
+if __name__ == "__main__":
+    write_symbol_library()
+    write_schematic()
+    print("wrote lib/panicor.kicad_sym and panicor.kicad_sch")

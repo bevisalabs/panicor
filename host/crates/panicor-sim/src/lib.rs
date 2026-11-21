@@ -1,0 +1,485 @@
+//! Software simulation of a panicor device, speaking the real protocol over a pseudo-terminal.
+//!
+//! Used by the integration tests of `panicord` and `panicor-provision`, and by the
+//! `panicor-sim` binary for manual testing. The device key is a software key here; everything
+//! else (link framing, provisioning, TLS 1.3 with pinning, CONFIG/STATUS, TELEMETRY) follows
+//! `docs/protocol.md`.
+
+pub mod pty;
+pub mod testpki;
+
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use panicor_link::framed::Framed;
+use panicor_link::serial::Port;
+use panicor_link::session::Session;
+use panicor_link::tls::Identity;
+use panicor_link::LinkError;
+use panicor_proto::app::{reason, status_result, Config, DeviceState, Message, Status, Telemetry};
+use panicor_proto::link::{ack, HelloAck, Kind};
+use panicor_proto::prov::{self, DeviceProvState, Info, KeyBackend};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+
+pub const FIRMWARE: [u8; 3] = [0, 1, 0];
+pub const SERIAL: [u8; 6] = [0x5a, 0x11, 0x00, 0x00, 0x00, 0x01];
+
+/// Faults and events the test injects into a running session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    /// Next TELEMETRY reports MOTION (gyro).
+    Motion,
+    /// Next TELEMETRY reports SENSOR_FAULT.
+    SensorFault,
+    /// Keep the session open but stop sending TELEMETRY.
+    Stall,
+    /// Skip one sequence number.
+    SkipSeq,
+    /// Send one TELEMETRY again with the previous sequence number.
+    RepeatSeq,
+    /// Send a BASELINE frame after the device was quiet.
+    Baseline,
+    /// Send TLS close_notify.
+    CloseTls,
+    /// Close the pty master (like pulling the dongle).
+    Disconnect,
+    /// Write bytes that are not a valid link frame.
+    Garbage,
+}
+
+/// Static misbehaviour switches, set before the session starts.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Quirks {
+    /// STATUS echoes a modified CONFIG.
+    pub bad_echo: bool,
+    /// STATUS result is "invalid config" regardless of input.
+    pub reject_config: bool,
+    /// Never leave BASELINE.
+    pub stuck_in_baseline: bool,
+}
+
+/// Device-side persistent state (what the firmware keeps in NVS / secure element).
+#[derive(Default)]
+pub struct Store {
+    pub key: Option<panicor_pki::SoftwareKey>,
+    pub cert: Option<Vec<u8>>,
+    pub ca: Option<Vec<u8>>,
+    pub host_pin: Option<[u8; 32]>,
+    pub committed: bool,
+}
+
+impl Store {
+    /// A store that is already provisioned (skips the provisioning protocol).
+    pub fn provisioned(key_pkcs8: Vec<u8>, public_raw: Vec<u8>, cert: Vec<u8>, ca: Vec<u8>, host_pin: [u8; 32]) -> Self {
+        Self {
+            key: Some(panicor_pki::SoftwareKey { pkcs8_der: key_pkcs8, public_raw }),
+            cert: Some(cert),
+            ca: Some(ca),
+            host_pin: Some(host_pin),
+            committed: true,
+        }
+    }
+
+    fn state(&self) -> DeviceProvState {
+        if self.committed {
+            DeviceProvState::Committed
+        } else if self.key.is_some() {
+            DeviceProvState::Key
+        } else {
+            DeviceProvState::Empty
+        }
+    }
+
+    fn identity(&self) -> Option<Identity> {
+        Some(Identity {
+            ca: CertificateDer::from(self.ca.clone()?),
+            cert: CertificateDer::from(self.cert.clone()?),
+            key: PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.key.as_ref()?.pkcs8_der.clone())),
+            peer_pin: self.host_pin?,
+        })
+    }
+}
+
+/// What happened on the device side; tests use it to synchronise and to assert.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    Hello(u8),
+    HandshakeOk,
+    HandshakeFailed(String),
+    ConfigReceived(Config),
+    Telemetry(u32, DeviceState),
+    SessionEnded(String),
+    Provisioned,
+}
+
+pub struct SimHandle {
+    pub path: PathBuf,
+    pub commands: Sender<Command>,
+    pub events: Receiver<Event>,
+    pub store: Arc<Mutex<Store>>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl SimHandle {
+    /// Wait for an event matching `pred`, failing after `timeout`.
+    pub fn wait_for(&self, timeout: Duration, mut pred: impl FnMut(&Event) -> bool) -> Option<Event> {
+        let end = Instant::now() + timeout;
+        loop {
+            let left = end.checked_duration_since(Instant::now())?;
+            match self.events.recv_timeout(left) {
+                Ok(e) if pred(&e) => return Some(e),
+                Ok(_) => continue,
+                Err(_) => return None,
+            }
+        }
+    }
+
+    pub fn send(&self, c: Command) {
+        let _ = self.commands.send(c);
+    }
+}
+
+impl Drop for SimHandle {
+    fn drop(&mut self) {
+        let _ = self.commands.send(Command::Disconnect);
+        // Join only if the thread already finished; a thread blocked writing into a full pty
+        // (client gone) must not hang the test.
+        if let Some(j) = self.join.take() {
+            let end = Instant::now() + Duration::from_millis(500);
+            while !j.is_finished() && Instant::now() < end {
+                thread::sleep(Duration::from_millis(5));
+            }
+            if j.is_finished() {
+                let _ = j.join();
+            }
+        }
+    }
+}
+
+/// Start a simulated device. Returns once the pty exists.
+pub fn spawn(store: Store, quirks: Quirks) -> std::io::Result<SimHandle> {
+    let pty = pty::open()?;
+    let path = pty.slave_path.clone();
+    let (ctx, crx) = mpsc::channel();
+    let (etx, erx) = mpsc::channel();
+    let store = Arc::new(Mutex::new(store));
+    let st = store.clone();
+    let join = thread::spawn(move || {
+        let keep = pty.slave_keepalive;
+        let mut dev = Device {
+            slave_fd: std::os::fd::AsRawFd::as_raw_fd(&keep), pending: None, framed: Some(Framed::new(Port::new(pty.master))), store: st, quirks, cmds: crx, events: etx };
+        dev.run();
+    });
+    Ok(SimHandle { path, commands: ctx, events: erx, store, join: Some(join) })
+}
+
+struct Device {
+    /// The simulator's own slave fd keeps the tty alive, which would also keep TIOCEXCL set
+    /// after a client closes; it is cleared whenever the device waits for a new HELLO.
+    slave_fd: std::os::fd::RawFd,
+    pending: Option<panicor_proto::link::Frame>,
+    framed: Option<Framed<File>>,
+    store: Arc<Mutex<Store>>,
+    quirks: Quirks,
+    cmds: Receiver<Command>,
+    events: Sender<Event>,
+}
+
+enum Next {
+    Continue,
+    Stop,
+}
+
+impl Device {
+    fn io(&mut self) -> &mut Framed<File> {
+        self.framed.as_mut().expect("transport present outside sessions")
+    }
+
+    fn emit(&self, e: Event) {
+        let _ = self.events.send(e);
+    }
+
+    fn disconnect_requested(&self) -> bool {
+        matches!(self.cmds.try_recv(), Ok(Command::Disconnect) | Err(TryRecvError::Disconnected))
+    }
+
+    fn run(&mut self) {
+        loop {
+            // Poll for HELLO in short slices so a Disconnect command is noticed.
+            self.io().set_deadline(Some(Instant::now() + Duration::from_millis(50)));
+            let next = match self.pending.take() {
+                Some(f) => Ok(f),
+                None => self.io().recv(),
+            };
+            let frame = match next {
+                Ok(f) => f,
+                Err(LinkError::Timeout) | Err(LinkError::Interrupted) => {
+                    // SAFETY: TIOCNXCL takes no argument; slave_fd is open for the thread's life.
+                    unsafe { libc::ioctl(self.slave_fd, libc::TIOCNXCL) };
+                    if self.disconnect_requested() {
+                        return;
+                    }
+                    continue;
+                }
+                Err(_) => return,
+            };
+            if frame.kind != Kind::Hello || frame.payload.len() != 2 {
+                continue;
+            }
+            self.emit(Event::Hello(frame.payload[1]));
+            let next = match frame.payload[1] {
+                1 => self.session(),
+                2 => self.provisioning(),
+                _ => {
+                    let _ = self.ack(frame.payload[1], ack::UNSUPPORTED_MODE);
+                    Next::Continue
+                }
+            };
+            if let Next::Stop = next {
+                return;
+            }
+        }
+    }
+
+    fn ack(&mut self, mode: u8, status: u8) -> Result<(), LinkError> {
+        let a = HelloAck { version: panicor_proto::PROTOCOL_VERSION, mode, status };
+        self.io().send(Kind::HelloAck, &a.encode())
+    }
+
+    fn provisioning(&mut self) -> Next {
+        if self.store.lock().unwrap().committed {
+            let _ = self.ack(2, ack::LOCKED);
+            return Next::Continue;
+        }
+        if self.ack(2, ack::OK).is_err() {
+            return Next::Stop;
+        }
+        let mut idle_since = Instant::now();
+        loop {
+            self.io().set_deadline(Some(Instant::now() + Duration::from_millis(50)));
+            let f = match self.io().recv() {
+                Ok(f) => f,
+                Err(LinkError::Timeout) if idle_since.elapsed() < Duration::from_secs(10) => {
+                    // SAFETY: see run().
+                    unsafe { libc::ioctl(self.slave_fd, libc::TIOCNXCL) };
+                    continue;
+                }
+                Err(_) => return Next::Continue,
+            };
+            idle_since = Instant::now();
+            if f.kind == Kind::Hello {
+                // A new HELLO restarts; re-dispatch it through run().
+                self.pending = Some(f);
+                return Next::Continue;
+            }
+            if f.kind != Kind::ProvReq || f.payload.is_empty() {
+                return Next::Continue;
+            }
+            let cmd = f.payload[0];
+            let (status, data) = self.prov_command(cmd, &f.payload[1..]);
+            let mut rsp = vec![cmd, status];
+            rsp.extend_from_slice(&data);
+            if self.io().send(Kind::ProvRsp, &rsp).is_err() {
+                return Next::Stop;
+            }
+        }
+    }
+
+    fn prov_command(&mut self, cmd: u8, data: &[u8]) -> (u8, Vec<u8>) {
+        let mut s = self.store.lock().unwrap();
+        if s.committed && cmd != prov::CMD_INFO {
+            return (prov::status::LOCKED, vec![]);
+        }
+        match cmd {
+            prov::CMD_INFO => {
+                let info = Info { firmware: FIRMWARE, state: s.state(), backend: KeyBackend::Software, serial: SERIAL };
+                (prov::status::OK, info.encode().to_vec())
+            }
+            prov::CMD_GENKEY => match panicor_pki::generate_software_key() {
+                Ok(k) => {
+                    let pubkey = k.public_raw.clone();
+                    s.key = Some(k);
+                    s.cert = None;
+                    (prov::status::OK, pubkey)
+                }
+                Err(_) => (prov::status::INTERNAL, vec![]),
+            },
+            prov::CMD_SET_CERT | prov::CMD_SET_CA => {
+                if data.is_empty() || data.len() > prov::MAX_CERT_LEN {
+                    return (prov::status::BAD_REQUEST, vec![]);
+                }
+                if cmd == prov::CMD_SET_CERT {
+                    s.cert = Some(data.to_vec());
+                } else {
+                    s.ca = Some(data.to_vec());
+                }
+                (prov::status::OK, vec![])
+            }
+            prov::CMD_SET_HOST_PIN => match <[u8; 32]>::try_from(data) {
+                Ok(pin) => {
+                    s.host_pin = Some(pin);
+                    (prov::status::OK, vec![])
+                }
+                Err(_) => (prov::status::BAD_REQUEST, vec![]),
+            },
+            prov::CMD_COMMIT => {
+                let (Some(k), Some(cert), Some(_), Some(_)) = (&s.key, &s.cert, &s.ca, &s.host_pin) else {
+                    return (prov::status::WRONG_STATE, vec![]);
+                };
+                // The firmware parses the certificate; containment is sufficient for the sim.
+                if !cert.windows(k.public_raw.len()).any(|w| w == k.public_raw.as_slice()) {
+                    return (prov::status::BAD_REQUEST, vec![]);
+                }
+                s.committed = true;
+                drop(s);
+                self.emit(Event::Provisioned);
+                (prov::status::OK, vec![])
+            }
+            _ => (prov::status::BAD_REQUEST, vec![]),
+        }
+    }
+
+    fn session(&mut self) -> Next {
+        let identity = {
+            let s = self.store.lock().unwrap();
+            if s.committed { s.identity() } else { None }
+        };
+        let Some(identity) = identity else {
+            let _ = self.ack(1, ack::NOT_PROVISIONED);
+            return Next::Continue;
+        };
+        if self.ack(1, ack::OK).is_err() {
+            return Next::Stop;
+        }
+        let cfg = match panicor_link::tls::server_config(&identity) {
+            Ok(c) => c,
+            Err(e) => {
+                self.emit(Event::HandshakeFailed(e.to_string()));
+                return Next::Stop;
+            }
+        };
+        let framed = self.framed.take().expect("transport present");
+        let mut s = match Session::accept(framed, cfg, Instant::now() + Duration::from_secs(5)) {
+            Ok(s) => s,
+            Err(e) => {
+                self.emit(Event::HandshakeFailed(e.to_string()));
+                return Next::Stop;
+            }
+        };
+        self.emit(Event::HandshakeOk);
+        let r = self.serve(&mut s);
+        self.emit(Event::SessionEnded(match &r {
+            Ok(()) => "ended".into(),
+            Err(e) => e.to_string(),
+        }));
+        // The simulator does not reuse the transport after a session: one session per spawn
+        // keeps the tests deterministic.
+        Next::Stop
+    }
+
+    fn serve(&mut self, s: &mut Session<File>) -> Result<(), LinkError> {
+        let cfg = match s.recv(Instant::now() + Duration::from_secs(5))? {
+            Message::Config(c) => c,
+            _ => return Err(LinkError::Unexpected("expected CONFIG")),
+        };
+        self.emit(Event::ConfigReceived(cfg));
+        let valid = cfg.validate().is_ok() && !self.quirks.reject_config;
+        let mut echo = cfg.encode();
+        if self.quirks.bad_echo {
+            echo[4] ^= 1;
+        }
+        let result = if valid { status_result::OK } else { status_result::INVALID_CONFIG };
+        s.send(&Message::Status(Status { result, firmware: FIRMWARE, config_echo: echo }))?;
+        if !valid {
+            // Like the firmware: keep the session until the host hangs up, so the STATUS is
+            // not lost when the transport goes away.
+            let _ = s.recv(Instant::now() + Duration::from_secs(5));
+            return Ok(());
+        }
+
+        let period = Duration::from_micros(1_000_000 / u64::from(cfg.frame_rate_hz));
+        let samples_per_frame = (cfg.sensor_rate_hz / cfg.frame_rate_hz).max(1);
+        let baseline_frames = u32::from(cfg.baseline_samples).div_ceil(u32::from(samples_per_frame));
+        let start = Instant::now();
+        let mut seq: u32 = 0;
+        let mut state = DeviceState::Baseline;
+        let mut reasons = 0u8;
+        let mut stalled = false;
+        let mut next_tick = Instant::now();
+        // One-off modifications apply to the next frame sent.
+        let mut override_seq = None;
+        let mut one_off_state = None;
+        loop {
+            let mut send_now = false;
+            loop {
+                match self.cmds.try_recv() {
+                    Ok(Command::Motion) => {
+                        state = DeviceState::Motion;
+                        reasons |= reason::GYRO;
+                        send_now = true;
+                    }
+                    Ok(Command::SensorFault) => {
+                        state = DeviceState::SensorFault;
+                        reasons |= reason::SENSOR_TIMEOUT;
+                        send_now = true;
+                    }
+                    Ok(Command::Stall) => stalled = true,
+                    Ok(Command::SkipSeq) => seq = seq.wrapping_add(1),
+                    Ok(Command::RepeatSeq) => override_seq = Some(seq.wrapping_sub(1)),
+                    Ok(Command::Baseline) => one_off_state = Some(DeviceState::Baseline),
+                    Ok(Command::CloseTls) => {
+                        s.close();
+                        // Keep the transport until the host hangs up, so it sees the close.
+                        let _ = s.recv(Instant::now() + Duration::from_secs(5));
+                        return Ok(());
+                    }
+                    Ok(Command::Garbage) => {
+                        s.write_raw(b"garbage!").map_err(LinkError::Io)?;
+                    }
+                    Ok(Command::Disconnect) | Err(TryRecvError::Disconnected) => return Ok(()),
+                    Err(TryRecvError::Empty) => break,
+                }
+            }
+            let now = Instant::now();
+            if !stalled && (send_now || now >= next_tick) {
+                if state == DeviceState::Baseline && seq >= baseline_frames && !self.quirks.stuck_in_baseline {
+                    state = DeviceState::Quiet;
+                }
+                let t = Telemetry {
+                    seq: override_seq.unwrap_or(seq),
+                    uptime_ms: start.elapsed().as_millis() as u32,
+                    state: one_off_state.unwrap_or(state),
+                    reasons,
+                    samples: samples_per_frame,
+                    gyro_max_mrad_s: if state == DeviceState::Motion { cfg.gyro_mrad_s + 100 } else { 3 },
+                    accel_max_mm_s2: 10,
+                    tilt_max_mdeg: 50,
+                    orientation_max_mdeg: 80,
+                    gyro_mrad_s: [1, -2, 3],
+                    accel_mm_s2: [4, -5, 6],
+                    mag_cut: [2500, -300, 4100],
+                    rotation_q14: [0, 0, 0, 16384],
+                };
+                s.send(&Message::Telemetry(t))?;
+                self.emit(Event::Telemetry(t.seq, t.state));
+                if override_seq.take().is_none() {
+                    seq = seq.wrapping_add(1);
+                }
+                one_off_state = None;
+                next_tick = now + period;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// Write a full set of PKI files for tests into `dir` and return a provisioned device store.
+pub fn provisioned_store(dir: &Path) -> (testpki::TestPki, Store) {
+    let pki = testpki::TestPki::generate(dir);
+    let store = pki.device_store();
+    (pki, store)
+}

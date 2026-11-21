@@ -1,0 +1,34 @@
+# Release hardening, layered on sdkconfig.defaults. See docs/hardening.md before using it:
+# the first boot of such an image burns eFuses irreversibly.
+#
+#   idf.py -B build-release -D SDKCONFIG=build-release/sdkconfig \
+#          -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.release" build
+
+# Secure Boot v2 (RSA-3072 on the ESP32-S3). Images are signed offline with espsecure.py,
+# so the signing key never has to be on the build machine.
+CONFIG_SECURE_BOOT=y
+CONFIG_SECURE_BOOT_V2_ENABLED=y
+CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES=n
+CONFIG_SECURE_BOOT_ENABLE_AGGRESSIVE_KEY_REVOKE=y
+
+# Flash encryption, release mode (no plaintext reflash, JTAG and cache-based reads disabled).
+CONFIG_SECURE_FLASH_ENC_ENABLED=y
+CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE=y
+CONFIG_SECURE_FLASH_ENCRYPTION_AES256=y
+
+# NVS encryption with keys in the encrypted nvs_keys partition.
+CONFIG_NVS_ENCRYPTION=y
+CONFIG_NVS_SEC_KEY_PROTECT_USING_FLASH_ENC=y
+
+# ROM download mode: only the restricted "secure download mode" remains.
+CONFIG_SECURE_ENABLE_SECURE_ROM_DL_MODE=y
+
+# Larger bootloader with Secure Boot and flash encryption.
+CONFIG_PARTITION_TABLE_OFFSET=0x10000
+
+# Fewer diagnostics on the UART test pads.
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y
+
+# Panic: reboot without printing registers or a backtrace.
+CONFIG_ESP_SYSTEM_PANIC_SILENT_REBOOT=y

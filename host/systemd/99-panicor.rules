@@ -1,0 +1,4 @@
+# Give the dongle a stable name and a systemd device unit (dev-panicor.device).
+# VID/PID must match firmware/main/Kconfig.projbuild (PANICOR_USB_VID / PANICOR_USB_PID).
+SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="4002", ATTRS{product}=="panicor", \
+  SYMLINK+="panicor", TAG+="systemd", MODE="0600"

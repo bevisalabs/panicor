@@ -1,0 +1,19 @@
+[package]
+name = "panicord"
+description = "panicor host daemon: arms on start, powers the machine off on motion or link loss"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+panicor-proto.workspace = true
+panicor-link.workspace = true
+rustls.workspace = true
+libc.workspace = true
+serde.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+panicor-sim.workspace = true
+panicor-pki.workspace = true

@@ -1,0 +1,25 @@
+/* Sensor task: drives the BNO085 and feeds motion detection while a session is active.
+ *
+ * Between sessions the sensor is held in reset. sensor_start() resets it, enables the
+ * reports at the configured rate and starts detection; sensor_stop() holds it in reset
+ * again. Each gyro report is one detection sample. */
+#pragma once
+
+#include <stdbool.h>
+
+#include "esp_err.h"
+#include "pc_app.h"
+
+/* Create the task. `on_latch` is called (from the sensor task) when detection latches
+ * MOTION or SENSOR_FAULT. */
+esp_err_t sensor_init(void (*on_latch)(void));
+
+/* Start a detection run with `cfg` (already validated). Blocks until the sensor is
+ * configured; ESP_OK when reports are enabled. */
+esp_err_t sensor_start(const pc_config_t *cfg);
+
+void sensor_stop(void);
+
+/* Fill the detection fields of `t` and reset the per-frame aggregates. Also checks the
+ * sensor timeout, so a stalled sensor task cannot hide a fault. */
+void sensor_snapshot(pc_telemetry_t *t);

@@ -1,0 +1,546 @@
+/* Host-run unit tests for panicor_core and the portable part of bno08x.
+ * Build and run: make -C firmware/components/panicor_core/test */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "bno08x_proto.h"
+#include "pc_app.h"
+#include "pc_detect.h"
+#include "pc_link.h"
+
+#ifndef VECTORS_PATH
+#error "VECTORS_PATH must point to docs/test-vectors/vectors.txt"
+#endif
+
+static int failures;
+static int checks;
+
+#define CHECK(cond)                                                                                \
+    do {                                                                                           \
+        checks++;                                                                                  \
+        if (!(cond)) {                                                                             \
+            failures++;                                                                            \
+            fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond);               \
+        }                                                                                          \
+    } while (0)
+
+/* ---------- test vectors ---------- */
+
+static int load_vector(const char *name, uint8_t *out, size_t cap)
+{
+    FILE *f = fopen(VECTORS_PATH, "r");
+    if (!f) {
+        perror(VECTORS_PATH);
+        exit(2);
+    }
+    char line[1024];
+    size_t nlen = strlen(name);
+    int result = -1;
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, name, nlen) != 0 || strncmp(line + nlen, " = ", 3) != 0) {
+            continue;
+        }
+        const char *h = line + nlen + 3;
+        size_t n = 0;
+        while (h[0] && h[1] && h[0] != '\n') {
+            unsigned v;
+            if (n >= cap || sscanf(h, "%2x", &v) != 1) {
+                fclose(f);
+                return -1;
+            }
+            out[n++] = (uint8_t)v;
+            h += 2;
+        }
+        result = (int)n;
+        break;
+    }
+    fclose(f);
+    if (result < 0) {
+        fprintf(stderr, "vector %s not found\n", name);
+        exit(2);
+    }
+    return result;
+}
+
+static int feed_frame(pc_link_rx_t *rx, pc_frame_t *f, const uint8_t *b, size_t n)
+{
+    int got = 0;
+    for (size_t i = 0; i < n; i++) {
+        got += pc_link_rx_byte(rx, f, b[i]);
+    }
+    return got;
+}
+
+static void test_link_vectors(void)
+{
+    static const struct {
+        const char *name;
+        uint8_t kind;
+    } cases[] = {
+        {"link_hello_session", PC_KIND_HELLO},  {"link_hello_provision", PC_KIND_HELLO},
+        {"link_hello_ack_ok", PC_KIND_HELLO_ACK}, {"link_tls_3", PC_KIND_TLS},
+        {"link_prov_req_info", PC_KIND_PROV_REQ},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        uint8_t v[64], enc[64];
+        int n = load_vector(cases[c].name, v, sizeof(v));
+        CHECK(n > PC_LINK_HEADER_LEN);
+        pc_link_rx_t rx;
+        static pc_frame_t f;
+        pc_link_rx_init(&rx);
+        CHECK(feed_frame(&rx, &f, v, (size_t)n) == 1);
+        CHECK(f.kind == cases[c].kind);
+        CHECK(f.len == n - PC_LINK_HEADER_LEN);
+        size_t m = pc_link_encode(f.kind, f.payload, f.len, enc, sizeof(enc));
+        CHECK(m == (size_t)n && memcmp(enc, v, m) == 0);
+    }
+}
+
+static void test_link_resync(void)
+{
+    uint8_t v[64];
+    int n = load_vector("link_hello_session", v, sizeof(v));
+    pc_link_rx_t rx;
+    static pc_frame_t f;
+    pc_link_rx_init(&rx);
+
+    /* Garbage, a false magic start, bad kind, oversize length, then a valid frame. */
+    const uint8_t junk[] = {0x00, 'P', 'P', 'X', 'P', 'K', 0x77, 'P', 'K', 0x03, 0x01, 0x04};
+    CHECK(feed_frame(&rx, &f, junk, sizeof(junk)) == 0);
+    CHECK(rx.errors >= 3);
+    CHECK(feed_frame(&rx, &f, v, (size_t)n) == 1);
+    CHECK(f.kind == PC_KIND_HELLO && f.len == 2 && f.payload[0] == 1 && f.payload[1] == 1);
+
+    /* "PPK" must still sync. */
+    pc_link_rx_init(&rx);
+    const uint8_t ppk[] = {'P'};
+    feed_frame(&rx, &f, ppk, 1);
+    CHECK(feed_frame(&rx, &f, v, (size_t)n) == 1);
+
+    /* Zero-length frame and maximum length. */
+    pc_link_rx_init(&rx);
+    const uint8_t empty[] = {'P', 'K', PC_KIND_PROV_REQ, 0, 0};
+    CHECK(feed_frame(&rx, &f, empty, sizeof(empty)) == 1 && f.len == 0);
+    static uint8_t big[PC_LINK_HEADER_LEN + PC_LINK_MAX_PAYLOAD + 1];
+    static uint8_t payload[PC_LINK_MAX_PAYLOAD + 1];
+    memset(payload, 0xA5, sizeof(payload));
+    size_t m = pc_link_encode(PC_KIND_TLS, payload, PC_LINK_MAX_PAYLOAD, big, sizeof(big));
+    CHECK(m == PC_LINK_HEADER_LEN + PC_LINK_MAX_PAYLOAD);
+    CHECK(feed_frame(&rx, &f, big, m) == 1 && f.len == PC_LINK_MAX_PAYLOAD);
+    CHECK(pc_link_encode(PC_KIND_TLS, payload, PC_LINK_MAX_PAYLOAD + 1, big, sizeof(big)) == 0);
+    CHECK(pc_link_encode(PC_KIND_TLS, payload, 10, big, 14) == 0);
+}
+
+/* ---------- application messages ---------- */
+
+static pc_config_t vector_config(void)
+{
+    pc_config_t c = {
+        .frame_rate_hz = 50,
+        .sensor_rate_hz = 100,
+        .gyro_mrad_s = 150,
+        .accel_mm_s2 = 400,
+        .tilt_mdeg = 3000,
+        .orientation_mdeg = 10000,
+        .debounce_samples = 3,
+        .baseline_samples = 50,
+        .sensor_timeout_ms = 200,
+    };
+    return c;
+}
+
+static void test_messages(void)
+{
+    uint8_t v[128], enc[128];
+
+    /* CONFIG: decode through the strict stream decoder, in two chunks. */
+    int n = load_vector("msg_config", v, sizeof(v));
+    CHECK(n == 2 + PC_CONFIG_LEN);
+    pc_msg_rx_t rx;
+    pc_msg_rx_init(&rx);
+    pc_config_t c;
+    size_t used;
+    CHECK(pc_msg_rx_push(&rx, v, 7, &used, &c) == PC_MSG_RX_MORE && used == 7);
+    CHECK(pc_msg_rx_push(&rx, v + 7, (size_t)n - 7, &used, &c) == PC_MSG_RX_CONFIG);
+    CHECK(used == (size_t)n - 7);
+    pc_config_t want = vector_config();
+    CHECK(memcmp(&c, &want, sizeof(c)) == 0);
+    CHECK(pc_config_valid(&c));
+    pc_config_encode(&c, enc);
+    CHECK(memcmp(enc, v + 2, PC_CONFIG_LEN) == 0);
+
+    /* The decoder rejects other types and lengths. */
+    pc_msg_rx_init(&rx);
+    const uint8_t wrong_type[] = {PC_MSG_TELEMETRY};
+    CHECK(pc_msg_rx_push(&rx, wrong_type, 1, &used, &c) == PC_MSG_RX_ERROR);
+    pc_msg_rx_init(&rx);
+    const uint8_t wrong_len[] = {PC_MSG_CONFIG, PC_CONFIG_LEN + 1};
+    CHECK(pc_msg_rx_push(&rx, wrong_len, 2, &used, &c) == PC_MSG_RX_ERROR);
+
+    /* STATUS */
+    n = load_vector("msg_status", v, sizeof(v));
+    pc_status_t s = {.result = 0, .firmware = {1, 2, 3}};
+    pc_config_encode(&want, s.config_echo);
+    CHECK(pc_msg_status(&s, enc) == (size_t)n && memcmp(enc, v, (size_t)n) == 0);
+
+    /* TELEMETRY: decode, compare fields, re-encode. */
+    static const char *const tv[] = {"msg_telemetry", "msg_telemetry_motion"};
+    for (int i = 0; i < 2; i++) {
+        n = load_vector(tv[i], v, sizeof(v));
+        CHECK(n == 2 + PC_TELEMETRY_LEN && v[0] == PC_MSG_TELEMETRY && v[1] == PC_TELEMETRY_LEN);
+        pc_telemetry_t t;
+        pc_telemetry_decode(v + 2, &t);
+        CHECK(pc_msg_telemetry(&t, enc) == (size_t)n && memcmp(enc, v, (size_t)n) == 0);
+        if (i == 0) {
+            CHECK(t.seq == 0x01020304 && t.uptime_ms == 123456 && t.state == PC_STATE_QUIET);
+            CHECK(t.samples == 2 && t.orientation_max_mdeg == 7800);
+            CHECK(t.gyro_mrad_s[0] == -5 && t.accel_mm_s2[1] == -200 && t.mag_cut[1] == -1250);
+            CHECK(t.rotation_q14[2] == 16383 && t.rotation_q14[3] == -1);
+        } else {
+            CHECK(t.state == PC_STATE_MOTION && t.reasons == (PC_REASON_GYRO | PC_REASON_TILT));
+            CHECK(t.tilt_max_mdeg == 4100 && t.rotation_q14[3] == 16380);
+        }
+    }
+}
+
+static void test_config_validation(void)
+{
+    pc_config_t base = vector_config();
+    pc_config_t c;
+    CHECK(pc_config_valid(&base));
+
+#define BAD(field, value)                                                                          \
+    do {                                                                                           \
+        c = base;                                                                                  \
+        c.field = value;                                                                           \
+        CHECK(!pc_config_valid(&c));                                                               \
+    } while (0)
+#define GOOD(field, value)                                                                         \
+    do {                                                                                           \
+        c = base;                                                                                  \
+        c.field = value;                                                                           \
+        CHECK(pc_config_valid(&c));                                                                \
+    } while (0)
+
+    BAD(frame_rate_hz, 0);
+    BAD(frame_rate_hz, 201);
+    GOOD(frame_rate_hz, 1);
+    BAD(sensor_rate_hz, 9);
+    BAD(sensor_rate_hz, 401);
+    BAD(sensor_rate_hz, 40); /* below frame rate 50 */
+    GOOD(sensor_rate_hz, 50);
+    BAD(debounce_samples, 0);
+    BAD(debounce_samples, 1001);
+    BAD(baseline_samples, 0);
+    BAD(sensor_timeout_ms, 9);
+    BAD(sensor_timeout_ms, 10001);
+    BAD(gyro_mrad_s, 35001);
+    BAD(tilt_mdeg, 180001);
+
+    c = base;
+    c.gyro_mrad_s = c.accel_mm_s2 = c.tilt_mdeg = c.orientation_mdeg = 0;
+    CHECK(!pc_config_valid(&c)); /* at least one detector must be enabled */
+    c.tilt_mdeg = 1;
+    CHECK(pc_config_valid(&c));
+#undef BAD
+#undef GOOD
+}
+
+/* ---------- detection ---------- */
+
+#define DEG2RAD 0.01745329252f
+
+static pc_sample_t still(void)
+{
+    pc_sample_t s;
+    memset(&s, 0, sizeof(s));
+    s.gravity[2] = 9.81f;
+    s.quat[3] = 1.0f;
+    s.mag[0] = 30.0f;
+    return s;
+}
+
+/* Rotation of `deg` about the z axis (heading change). */
+static void quat_z(float deg, float q[4])
+{
+    float h = deg * DEG2RAD / 2.0f;
+    q[0] = 0.0f;
+    q[1] = 0.0f;
+    q[2] = sinf(h);
+    q[3] = cosf(h);
+}
+
+static pc_detect_t armed(pc_config_t cfg)
+{
+    pc_detect_t d;
+    pc_detect_init(&d, &cfg);
+    pc_sample_t s = still();
+    for (uint16_t i = 0; i < cfg.baseline_samples; i++) {
+        CHECK(pc_detect_sample(&d, &s) == (i + 1u < cfg.baseline_samples ? PC_STATE_BASELINE : PC_STATE_QUIET));
+    }
+    return d;
+}
+
+static void test_detect_quiet_and_debounce(void)
+{
+    pc_detect_t d = armed(vector_config());
+    CHECK(d.state == PC_STATE_QUIET && d.reasons == 0);
+
+    pc_sample_t s = still();
+    for (int i = 0; i < 200; i++) {
+        /* Noise below every threshold. */
+        s.gyro[0] = (i & 1) ? 0.05f : -0.05f;
+        s.lin_accel[1] = (i & 1) ? 0.1f : -0.1f;
+        CHECK(pc_detect_sample(&d, &s) == PC_STATE_QUIET);
+    }
+
+    /* Two samples over the gyro threshold, then one below: no trigger (debounce 3). */
+    s = still();
+    s.gyro[2] = 0.2f;
+    CHECK(pc_detect_sample(&d, &s) == PC_STATE_QUIET);
+    CHECK(pc_detect_sample(&d, &s) == PC_STATE_QUIET);
+    pc_sample_t calm = still();
+    CHECK(pc_detect_sample(&d, &calm) == PC_STATE_QUIET);
+
+    /* Three consecutive: MOTION with the gyro reason, latched afterwards. */
+    CHECK(pc_detect_sample(&d, &s) == PC_STATE_QUIET);
+    CHECK(pc_detect_sample(&d, &s) == PC_STATE_QUIET);
+    CHECK(pc_detect_sample(&d, &s) == PC_STATE_MOTION);
+    CHECK(d.reasons == PC_REASON_GYRO);
+    for (int i = 0; i < 10; i++) {
+        CHECK(pc_detect_sample(&d, &calm) == PC_STATE_MOTION);
+    }
+
+    pc_telemetry_t t;
+    memset(&t, 0, sizeof(t));
+    pc_detect_snapshot(&d, &t);
+    CHECK(t.state == PC_STATE_MOTION && t.reasons == PC_REASON_GYRO);
+    CHECK(t.gyro_max_mrad_s >= 199 && t.gyro_max_mrad_s <= 201);
+    CHECK(t.rotation_q14[3] == 16384 && t.mag_cut[0] == 3000);
+    CHECK(d.samples == 0 && d.gyro_max == 0); /* aggregates reset */
+}
+
+static void test_detect_accel(void)
+{
+    pc_config_t cfg = vector_config();
+    cfg.debounce_samples = 1;
+    pc_detect_t d = armed(cfg);
+    pc_sample_t s = still();
+    s.lin_accel[0] = 0.3f;
+    s.lin_accel[1] = 0.3f; /* |a| = 0.424 > 0.4 */
+    CHECK(pc_detect_sample(&d, &s) == PC_STATE_MOTION);
+    CHECK(d.reasons == PC_REASON_ACCEL);
+}
+
+static void test_detect_motion_during_baseline(void)
+{
+    pc_config_t cfg = vector_config();
+    pc_detect_t d;
+    pc_detect_init(&d, &cfg);
+    pc_sample_t s = still();
+    s.gyro[0] = 1.0f;
+    pc_detect_sample(&d, &s);
+    pc_detect_sample(&d, &s);
+    CHECK(pc_detect_sample(&d, &s) == PC_STATE_MOTION);
+    CHECK(d.reasons == PC_REASON_GYRO);
+}
+
+/* A slow tilt never exceeds the rate thresholds but crosses the tilt threshold. */
+static void test_detect_slow_tilt(void)
+{
+    pc_config_t cfg = vector_config();
+    cfg.orientation_mdeg = 0;
+    pc_detect_t d = armed(cfg);
+    pc_state_t st = PC_STATE_QUIET;
+    float deg = 0.0f;
+    int steps = 0;
+    while (st == PC_STATE_QUIET && steps < 1000) {
+        deg += 0.01f; /* 1 deg/s at 100 Hz */
+        pc_sample_t s = still();
+        s.gyro[0] = 1.0f * DEG2RAD;
+        s.gravity[1] = 9.81f * sinf(deg * DEG2RAD);
+        s.gravity[2] = 9.81f * cosf(deg * DEG2RAD);
+        st = pc_detect_sample(&d, &s);
+        steps++;
+    }
+    CHECK(st == PC_STATE_MOTION);
+    CHECK(d.reasons == PC_REASON_TILT);
+    CHECK(deg > 3.0f && deg < 3.1f);
+}
+
+/* Rotating about the vertical axis leaves gravity unchanged: only orientation catches it. */
+static void test_detect_heading(void)
+{
+    pc_config_t cfg = vector_config();
+    cfg.gyro_mrad_s = 0;
+    pc_detect_t d = armed(cfg);
+    pc_state_t st = PC_STATE_QUIET;
+    float deg = 0.0f;
+    while (st == PC_STATE_QUIET && deg < 30.0f) {
+        deg += 0.1f;
+        pc_sample_t s = still();
+        quat_z(deg, s.quat);
+        st = pc_detect_sample(&d, &s);
+    }
+    CHECK(st == PC_STATE_MOTION);
+    CHECK(d.reasons == PC_REASON_ORIENTATION);
+    CHECK(deg > 10.0f && deg < 10.6f);
+}
+
+static void test_detect_quat_sign(void)
+{
+    /* q and -q are the same rotation: no orientation change. */
+    pc_detect_t d = armed(vector_config());
+    pc_sample_t s = still();
+    s.quat[3] = -1.0f;
+    for (int i = 0; i < 10; i++) {
+        CHECK(pc_detect_sample(&d, &s) == PC_STATE_QUIET);
+    }
+    float a[4], b[4];
+    quat_z(20.0f, a);
+    quat_z(20.0f, b);
+    for (int i = 0; i < 4; i++) {
+        b[i] = -b[i];
+    }
+    CHECK(pc_angle_between_quats_deg(a, b) < 0.1f);
+    float z[4] = {0};
+    CHECK(pc_angle_between_quats_deg(a, z) == 180.0f);
+    float g[3] = {0, 0, 9.81f}, g0[3] = {0};
+    CHECK(pc_angle_between_vectors_deg(g, g0) == 180.0f);
+}
+
+static void test_detect_fault(void)
+{
+    pc_detect_t d = armed(vector_config());
+    pc_detect_fault(&d, PC_REASON_SENSOR_TIMEOUT);
+    CHECK(d.state == PC_STATE_SENSOR_FAULT && d.reasons == PC_REASON_SENSOR_TIMEOUT);
+    pc_sample_t s = still();
+    s.gyro[0] = 5.0f;
+    for (int i = 0; i < 5; i++) {
+        CHECK(pc_detect_sample(&d, &s) == PC_STATE_SENSOR_FAULT);
+    }
+
+    /* A fault after motion keeps MOTION but adds the reason. */
+    pc_config_t cfg = vector_config();
+    cfg.debounce_samples = 1;
+    d = armed(cfg);
+    CHECK(pc_detect_sample(&d, &s) == PC_STATE_MOTION);
+    pc_detect_fault(&d, PC_REASON_SENSOR_RESET);
+    CHECK(d.state == PC_STATE_MOTION && d.reasons == (PC_REASON_GYRO | PC_REASON_SENSOR_RESET));
+}
+
+static void test_detect_nan(void)
+{
+    /* NaN must not hide motion in the angle metrics nor crash the converters. */
+    pc_detect_t d = armed(vector_config());
+    pc_sample_t s = still();
+    s.gyro[0] = NAN;
+    s.quat[0] = NAN;
+    pc_detect_sample(&d, &s);
+    pc_telemetry_t t;
+    pc_detect_snapshot(&d, &t);
+    CHECK(t.gyro_mrad_s[0] == 0);
+}
+
+/* ---------- SH-2 parsing ---------- */
+
+static void put16(uint8_t *p, int16_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)((uint16_t)v >> 8);
+}
+
+static int cb_count;
+static uint8_t cb_ids[8];
+
+static void count_cb(void *ctx, uint8_t id, const sh2_values_t *v)
+{
+    (void)ctx;
+    (void)v;
+    if (cb_count < 8) {
+        cb_ids[cb_count] = id;
+    }
+    cb_count++;
+}
+
+static void test_sh2(void)
+{
+    uint8_t hdr_bytes[4] = {0x15, 0x80, 0x03, 0x07};
+    shtp_header_t h;
+    CHECK(shtp_parse_header(hdr_bytes, &h));
+    CHECK(h.length == 0x15 && h.continuation && h.channel == 3 && h.seq == 7);
+    uint8_t ffff[4] = {0xFF, 0xFF, 0, 0};
+    CHECK(!shtp_parse_header(ffff, &h));
+
+    uint8_t pkt[32];
+    const uint8_t cargo[2] = {SH2_PRODUCT_ID_REQUEST, 0};
+    CHECK(shtp_build(2, 9, cargo, 2, pkt, sizeof(pkt)) == 6);
+    CHECK(pkt[0] == 6 && pkt[1] == 0 && pkt[2] == 2 && pkt[3] == 9 && pkt[4] == 0xF9);
+    CHECK(shtp_build(2, 9, cargo, 2, pkt, 5) == 0);
+
+    uint8_t sf[17];
+    sh2_set_feature(SH2_GYRO_CAL, 10000, sf);
+    CHECK(sf[0] == 0xFD && sf[1] == 0x02 && sf[5] == 0x10 && sf[6] == 0x27 && sf[7] == 0 && sf[8] == 0);
+    CHECK(sf[2] == 0 && sf[3] == 0 && sf[4] == 0 && sf[9] == 0 && sf[16] == 0);
+
+    /* base timestamp + gyro + rotation vector + gravity in one cargo */
+    uint8_t c[64];
+    size_t n = 0;
+    c[n++] = SH2_BASE_TIMESTAMP;
+    n += 4;
+    uint8_t *g = c + n;
+    memset(g, 0, 10);
+    g[0] = SH2_GYRO_CAL;
+    put16(g + 4, 512);  /* 1.0 rad/s (Q9) */
+    put16(g + 6, -256); /* -0.5 */
+    put16(g + 8, 0);
+    n += 10;
+    uint8_t *r = c + n;
+    memset(r, 0, 14);
+    r[0] = SH2_ROTATION_VECTOR;
+    r[2] = 0x03; /* accuracy high */
+    put16(r + 10, 16384); /* real = 1.0 (Q14) */
+    n += 14;
+    uint8_t *gr = c + n;
+    memset(gr, 0, 10);
+    gr[0] = SH2_GRAVITY;
+    put16(gr + 8, (int16_t)(9.8f * 256)); /* Q8 */
+    n += 10;
+
+    sh2_values_t v;
+    memset(&v, 0, sizeof(v));
+    cb_count = 0;
+    CHECK(sh2_parse_input_reports(c, n, &v, count_cb, NULL) == 3);
+    CHECK(cb_count == 3 && cb_ids[0] == SH2_GYRO_CAL && cb_ids[1] == SH2_ROTATION_VECTOR &&
+          cb_ids[2] == SH2_GRAVITY);
+    CHECK(v.gyro[0] == 1.0f && v.gyro[1] == -0.5f && v.gyro[2] == 0.0f);
+    CHECK(v.quat[3] == 1.0f && v.accuracy_quat == 3);
+    CHECK(fabsf(v.gravity[2] - 9.8f) < 0.01f);
+
+    /* Truncated last report and unknown ids cannot be delimited. */
+    CHECK(sh2_parse_input_reports(c, n - 1, &v, NULL, NULL) == -1);
+    uint8_t unknown[10] = {0x42};
+    CHECK(sh2_parse_input_reports(unknown, sizeof(unknown), &v, NULL, NULL) == -1);
+    CHECK(sh2_parse_input_reports(c, 0, &v, NULL, NULL) == 0);
+}
+
+int main(void)
+{
+    test_link_vectors();
+    test_link_resync();
+    test_messages();
+    test_config_validation();
+    test_detect_quiet_and_debounce();
+    test_detect_accel();
+    test_detect_motion_during_baseline();
+    test_detect_slow_tilt();
+    test_detect_heading();
+    test_detect_quat_sign();
+    test_detect_fault();
+    test_detect_nan();
+    test_sh2();
+    printf("%d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+}

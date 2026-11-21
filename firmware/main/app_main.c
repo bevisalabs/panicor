@@ -1,0 +1,156 @@
+/* panicor firmware: link dispatcher (docs/protocol.md section 1).
+ *
+ * Tasks: TinyUSB (driver), link (this file + session.c + provision.c), sensor (sensor.c). */
+#include <string.h>
+
+#include "board.h"
+#include "esp_log.h"
+#include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "keystore.h"
+#include "pc_link.h"
+#include "provision.h"
+#include "rng.h"
+#include "sensor.h"
+#include "session.h"
+#include "store.h"
+#include "usb_link.h"
+
+static const char *TAG = "panicor";
+
+#define PROV_IDLE_MS 10000
+#define ACK_TIMEOUT_MS 1000
+
+static void led(bool on)
+{
+    gpio_set_level(BOARD_LED, on);
+}
+
+static esp_err_t send_ack(uint8_t mode, uint8_t status)
+{
+    const uint8_t ack[3] = {PC_PROTOCOL_VERSION, mode, status};
+    return usb_link_send(PC_KIND_HELLO_ACK, ack, sizeof(ack), pdMS_TO_TICKS(ACK_TIMEOUT_MS));
+}
+
+/* Provisioning mode. Returns a HELLO frame if one ended it, else NULL. */
+static const pc_frame_t *provisioning(void)
+{
+    static pc_frame_t hello;
+    for (;;) {
+        const pc_frame_t *f;
+        usb_link_result_t r = usb_link_recv(xTaskGetTickCount() + pdMS_TO_TICKS(PROV_IDLE_MS), &f);
+        if (r == USB_LINK_WOKEN) {
+            continue;
+        }
+        if (r != USB_LINK_FRAME) {
+            return NULL;
+        }
+        if (f->kind == PC_KIND_HELLO) {
+            memcpy(&hello, f, sizeof(hello));
+            return &hello;
+        }
+        if (f->kind != PC_KIND_PROV_REQ) {
+            return NULL; /* protocol error: drop back to waiting for HELLO */
+        }
+        uint8_t rsp[2 + PROV_RSP_DATA_MAX];
+        size_t n = prov_handle(f->payload, f->len, rsp);
+        if (usb_link_send(PC_KIND_PROV_RSP, rsp, n, pdMS_TO_TICKS(ACK_TIMEOUT_MS)) != ESP_OK) {
+            return NULL;
+        }
+    }
+}
+
+/* Handle one HELLO. Returns the next HELLO if the mode ended with one. */
+static const pc_frame_t *dispatch(const pc_frame_t *hello)
+{
+    if (hello->len != 2) {
+        return NULL;
+    }
+    uint8_t version = hello->payload[0], mode = hello->payload[1];
+    if (version != PC_PROTOCOL_VERSION) {
+        send_ack(mode, PC_ACK_UNSUPPORTED_VERSION);
+        return NULL;
+    }
+    switch (mode) {
+    case PC_MODE_SESSION:
+        if (!store_committed()) {
+            send_ack(mode, PC_ACK_NOT_PROVISIONED);
+            return NULL;
+        }
+        if (send_ack(mode, PC_ACK_OK) != ESP_OK) {
+            return NULL;
+        }
+        led(true);
+        bool again = session_run();
+        led(false);
+        return again ? session_pending_hello() : NULL;
+    case PC_MODE_PROVISION:
+        if (store_committed()) {
+            send_ack(mode, PC_ACK_LOCKED);
+            return NULL;
+        }
+        if (send_ack(mode, PC_ACK_OK) != ESP_OK) {
+            return NULL;
+        }
+        return provisioning();
+    default:
+        send_ack(mode, PC_ACK_UNSUPPORTED_MODE);
+        return NULL;
+    }
+}
+
+static void link_task(void *arg)
+{
+    (void)arg;
+    static pc_frame_t pending;
+    bool have_pending = false;
+    for (;;) {
+        const pc_frame_t *f = NULL;
+        if (have_pending) {
+            f = &pending;
+            have_pending = false;
+        } else {
+            usb_link_reset();
+            usb_link_result_t r;
+            do {
+                r = usb_link_recv(USB_LINK_FOREVER, &f);
+                if (r == USB_LINK_HANGUP) {
+                    usb_link_reset();
+                }
+            } while (r != USB_LINK_FRAME || f->kind != PC_KIND_HELLO);
+        }
+        const pc_frame_t *next = dispatch(f);
+        if (next) {
+            /* Copy: the source buffer is reused by the next receive. */
+            memcpy(&pending, next, sizeof(pending));
+            have_pending = true;
+        }
+    }
+}
+
+void app_main(void)
+{
+    ESP_LOGI(TAG, "starting");
+    gpio_config_t io = {.pin_bit_mask = 1ULL << BOARD_LED, .mode = GPIO_MODE_OUTPUT};
+    gpio_config(&io);
+    led(false);
+
+    ESP_ERROR_CHECK(rng_init());
+    ESP_ERROR_CHECK(store_init());
+    esp_err_t ks = ks_init();
+    if (ks != ESP_OK) {
+        /* Without the identity key no session can be established; provisioning INFO still
+         * works so the problem is visible from the host. */
+        ESP_LOGE(TAG, "keystore unavailable: %s", esp_err_to_name(ks));
+    }
+    ESP_ERROR_CHECK(sensor_init(session_notify_latch));
+
+    TaskHandle_t link;
+    BaseType_t ok = xTaskCreate(link_task, "link", 8192, NULL, 5, &link);
+    if (ok != pdPASS) {
+        esp_restart();
+    }
+    ESP_ERROR_CHECK(usb_link_init(link));
+    ESP_LOGI(TAG, "ready, committed=%d backend=%u", store_committed(), ks_backend());
+}

@@ -1,0 +1,39 @@
+[Unit]
+Description=panicor motion dongle: power off on movement or link loss
+Documentation=file:///usr/share/doc/panicor/README.md
+# Arm once the dongle is present.
+After=dev-panicor.device
+Wants=dev-panicor.device
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/panicord --config /etc/panicor/panicor.toml
+# Exit code 2 = arming failed (machine not protected): retry instead of staying unarmed.
+Restart=on-failure
+RestartSec=2s
+RestartPreventExitStatus=1 3
+# A stop (SIGTERM) disarms cleanly.
+KillSignal=SIGTERM
+TimeoutStopSec=5s
+
+# Needs root for reboot(2), /dev/mapper/control and mlockall; everything else is locked down.
+User=root
+LimitMEMLOCK=infinity
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictRealtime=no
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=CAP_SYS_BOOT CAP_SYS_ADMIN CAP_IPC_LOCK CAP_DAC_OVERRIDE
+DeviceAllow=/dev/mapper/control rw
+DeviceAllow=char-ttyACM rw
+ReadOnlyPaths=/etc/panicor
+
+[Install]
+WantedBy=multi-user.target

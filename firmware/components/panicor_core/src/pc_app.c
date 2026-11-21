@@ -1,0 +1,171 @@
+#include "pc_app.h"
+
+#include <string.h>
+
+static void w16(uint8_t *b, uint16_t v)
+{
+    b[0] = (uint8_t)v;
+    b[1] = (uint8_t)(v >> 8);
+}
+
+static void w32(uint8_t *b, uint32_t v)
+{
+    b[0] = (uint8_t)v;
+    b[1] = (uint8_t)(v >> 8);
+    b[2] = (uint8_t)(v >> 16);
+    b[3] = (uint8_t)(v >> 24);
+}
+
+static uint16_t r16(const uint8_t *b)
+{
+    return (uint16_t)(b[0] | (b[1] << 8));
+}
+
+static uint32_t r32(const uint8_t *b)
+{
+    return (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
+}
+
+static bool in_range(uint32_t v, uint32_t lo, uint32_t hi)
+{
+    return v >= lo && v <= hi;
+}
+
+bool pc_config_valid(const pc_config_t *c)
+{
+    if (!in_range(c->frame_rate_hz, 1, 200)) {
+        return false;
+    }
+    if (!in_range(c->sensor_rate_hz, 10, 400) || c->sensor_rate_hz < c->frame_rate_hz) {
+        return false;
+    }
+    if (c->gyro_mrad_s > 35000 || c->accel_mm_s2 > 160000 || c->tilt_mdeg > 180000 ||
+        c->orientation_mdeg > 180000) {
+        return false;
+    }
+    if (!c->gyro_mrad_s && !c->accel_mm_s2 && !c->tilt_mdeg && !c->orientation_mdeg) {
+        return false;
+    }
+    return in_range(c->debounce_samples, 1, 1000) && in_range(c->baseline_samples, 1, 1000) &&
+           in_range(c->sensor_timeout_ms, 10, 10000);
+}
+
+void pc_config_encode(const pc_config_t *c, uint8_t b[PC_CONFIG_LEN])
+{
+    w16(b + 0, c->frame_rate_hz);
+    w16(b + 2, c->sensor_rate_hz);
+    w32(b + 4, c->gyro_mrad_s);
+    w32(b + 8, c->accel_mm_s2);
+    w32(b + 12, c->tilt_mdeg);
+    w32(b + 16, c->orientation_mdeg);
+    w16(b + 20, c->debounce_samples);
+    w16(b + 22, c->baseline_samples);
+    w32(b + 24, c->sensor_timeout_ms);
+}
+
+void pc_config_decode(const uint8_t b[PC_CONFIG_LEN], pc_config_t *c)
+{
+    c->frame_rate_hz = r16(b + 0);
+    c->sensor_rate_hz = r16(b + 2);
+    c->gyro_mrad_s = r32(b + 4);
+    c->accel_mm_s2 = r32(b + 8);
+    c->tilt_mdeg = r32(b + 12);
+    c->orientation_mdeg = r32(b + 16);
+    c->debounce_samples = r16(b + 20);
+    c->baseline_samples = r16(b + 22);
+    c->sensor_timeout_ms = r32(b + 24);
+}
+
+void pc_status_encode(const pc_status_t *s, uint8_t b[PC_STATUS_LEN])
+{
+    b[0] = s->result;
+    memcpy(b + 1, s->firmware, 3);
+    memcpy(b + 4, s->config_echo, PC_CONFIG_LEN);
+}
+
+void pc_telemetry_encode(const pc_telemetry_t *t, uint8_t b[PC_TELEMETRY_LEN])
+{
+    w32(b + 0, t->seq);
+    w32(b + 4, t->uptime_ms);
+    b[8] = t->state;
+    b[9] = t->reasons;
+    w16(b + 10, t->samples);
+    w32(b + 12, t->gyro_max_mrad_s);
+    w32(b + 16, t->accel_max_mm_s2);
+    w32(b + 20, t->tilt_max_mdeg);
+    w32(b + 24, t->orientation_max_mdeg);
+    for (int i = 0; i < 3; i++) {
+        w32(b + 28 + 4 * i, (uint32_t)t->gyro_mrad_s[i]);
+        w32(b + 40 + 4 * i, (uint32_t)t->accel_mm_s2[i]);
+        w32(b + 52 + 4 * i, (uint32_t)t->mag_cut[i]);
+    }
+    for (int i = 0; i < 4; i++) {
+        w16(b + 64 + 2 * i, (uint16_t)t->rotation_q14[i]);
+    }
+}
+
+void pc_telemetry_decode(const uint8_t b[PC_TELEMETRY_LEN], pc_telemetry_t *t)
+{
+    t->seq = r32(b + 0);
+    t->uptime_ms = r32(b + 4);
+    t->state = b[8];
+    t->reasons = b[9];
+    t->samples = r16(b + 10);
+    t->gyro_max_mrad_s = r32(b + 12);
+    t->accel_max_mm_s2 = r32(b + 16);
+    t->tilt_max_mdeg = r32(b + 20);
+    t->orientation_max_mdeg = r32(b + 24);
+    for (int i = 0; i < 3; i++) {
+        t->gyro_mrad_s[i] = (int32_t)r32(b + 28 + 4 * i);
+        t->accel_mm_s2[i] = (int32_t)r32(b + 40 + 4 * i);
+        t->mag_cut[i] = (int32_t)r32(b + 52 + 4 * i);
+    }
+    for (int i = 0; i < 4; i++) {
+        t->rotation_q14[i] = (int16_t)r16(b + 64 + 2 * i);
+    }
+}
+
+size_t pc_msg_status(const pc_status_t *s, uint8_t out[2 + PC_STATUS_LEN])
+{
+    out[0] = PC_MSG_STATUS;
+    out[1] = PC_STATUS_LEN;
+    pc_status_encode(s, out + 2);
+    return 2 + PC_STATUS_LEN;
+}
+
+size_t pc_msg_telemetry(const pc_telemetry_t *t, uint8_t out[2 + PC_TELEMETRY_LEN])
+{
+    out[0] = PC_MSG_TELEMETRY;
+    out[1] = PC_TELEMETRY_LEN;
+    pc_telemetry_encode(t, out + 2);
+    return 2 + PC_TELEMETRY_LEN;
+}
+
+void pc_msg_rx_init(pc_msg_rx_t *rx)
+{
+    rx->have = 0;
+}
+
+pc_msg_rx_result_t pc_msg_rx_push(pc_msg_rx_t *rx, const uint8_t *data, size_t len, size_t *consumed,
+                                  pc_config_t *out)
+{
+    size_t i = 0;
+    *consumed = 0;
+    while (i < len) {
+        rx->buf[rx->have++] = data[i++];
+        if (rx->have == 1 && rx->buf[0] != PC_MSG_CONFIG) {
+            return PC_MSG_RX_ERROR;
+        }
+        if (rx->have == 2 && rx->buf[1] != PC_CONFIG_LEN) {
+            return PC_MSG_RX_ERROR;
+        }
+        if (rx->have == 2 + PC_CONFIG_LEN) {
+            pc_config_decode(rx->buf + 2, out);
+            rx->have = 0;
+            *consumed = i;
+            return PC_MSG_RX_CONFIG;
+        }
+    }
+    *consumed = i;
+    return PC_MSG_RX_MORE;
+}
