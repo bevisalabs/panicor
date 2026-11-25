@@ -2,7 +2,7 @@
 //! Power-off is a probe; dm-crypt is disabled; nothing here can affect the test machine.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -64,8 +64,14 @@ struct Run {
     daemon: JoinHandle<Result<Outcome, ArmError>>,
     events: mpsc::Receiver<Event>,
     stop: Arc<AtomicBool>,
+    /// What the shutdown probe answers: NOT_SHUTTING_DOWN, SHUTTING_DOWN or UNKNOWN.
+    shutdown: Arc<AtomicU8>,
     power_offs: Arc<AtomicUsize>,
 }
+
+const NOT_SHUTTING_DOWN: u8 = 0;
+const SHUTTING_DOWN: u8 = 1;
+const UNKNOWN: u8 = 2;
 
 fn start(name: &str, store: impl FnOnce(&TestPki) -> Store, quirks: Quirks, pin: Option<&str>) -> Run {
     let pki = TestPki::generate(&tmp(name));
@@ -74,14 +80,21 @@ fn start(name: &str, store: impl FnOnce(&TestPki) -> Store, quirks: Quirks, pin:
     let (etx, erx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let power_offs = Arc::new(AtomicUsize::new(0));
+    let shutdown = Arc::new(AtomicU8::new(NOT_SHUTTING_DOWN));
+    let answer = shutdown.clone();
     let deps = Deps {
         power: Box::new(Probe(power_offs.clone())),
         stop: stop.clone(),
+        shutdown: Box::new(move || match answer.load(Ordering::SeqCst) {
+            NOT_SHUTTING_DOWN => Ok(false),
+            SHUTTING_DOWN => Ok(true),
+            _ => Err(std::io::Error::other("test: state unknown")),
+        }),
         events: Some(etx),
         telemetry_out: None,
     };
     let daemon = thread::spawn(move || daemon::run(&cfg, deps));
-    Run { sim, daemon, events: erx, stop, power_offs }
+    Run { sim, daemon, events: erx, stop, shutdown, power_offs }
 }
 
 fn armed(name: &str) -> Run {
@@ -140,6 +153,26 @@ fn arms_and_disarms_cleanly() {
     let (res, n) = outcome(r);
     assert_eq!(res.unwrap(), Outcome::Stopped);
     assert_eq!(n, 0, "a clean stop must not power off");
+}
+
+fn stop_while(name: &str, state: u8) {
+    let r = armed(name);
+    settle(&r);
+    r.shutdown.store(state, Ordering::SeqCst);
+    r.stop.store(true, Ordering::SeqCst);
+    let (res, n) = outcome(r);
+    assert_eq!(res.unwrap(), Outcome::Triggered(Reason::Shutdown), "{name}");
+    assert_eq!(n, 1, "{name}: exactly one power off");
+}
+
+#[test]
+fn stop_during_system_shutdown_triggers() {
+    stop_while("stop-in-shutdown", SHUTTING_DOWN);
+}
+
+#[test]
+fn stop_with_unknown_shutdown_state_triggers() {
+    stop_while("stop-state-unknown", UNKNOWN);
 }
 
 #[test]

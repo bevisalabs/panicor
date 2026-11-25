@@ -7,6 +7,7 @@ use panicord::checks::{self, Level};
 use panicord::config::Config;
 use panicord::daemon::{self, Deps, Outcome};
 use panicord::log;
+use panicord::shutdown;
 use panicord::trigger::{DryRunPowerOff, PowerOff, RealPowerOff};
 
 const EXIT_CONFIG: u8 = 1;
@@ -22,7 +23,8 @@ usage: panicord [--config PATH] [--dry-run] [--telemetry] [--check]
   --check         validate the configuration, run the system checks, exit
 
 Exit codes: 0 disarmed by SIGTERM/SIGINT, 1 configuration error,
-            2 arming failed (machine NOT protected), 3 triggered in dry run.";
+            2 arming failed (machine NOT protected), 3 triggered in dry run.
+While armed, SIGTERM/SIGINT during a system shutdown or reboot triggers instead of disarming.";
 
 /// Set once before the handlers are installed; the handler only does an atomic load + store.
 static STOP: OnceLock<Arc<AtomicBool>> = OnceLock::new();
@@ -131,6 +133,7 @@ fn main() -> ExitCode {
     let deps = Deps {
         power,
         stop,
+        shutdown: Box::new(shutdown::systemd),
         events: None,
         telemetry_out: args.telemetry.then(|| Box::new(std::io::stdout()) as Box<dyn std::io::Write + Send>),
     };

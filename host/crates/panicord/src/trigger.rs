@@ -28,6 +28,7 @@ pub enum Reason {
     UnexpectedBaseline = 8,
     Clock = 9,
     PeerClosed = 10,
+    Shutdown = 11,
 }
 
 impl Reason {
@@ -43,6 +44,7 @@ impl Reason {
             Self::UnexpectedBaseline => "device re-entered baseline while armed",
             Self::Clock => "device uptime went backwards",
             Self::PeerClosed => "device closed the session",
+            Self::Shutdown => "stop signal during a system shutdown or reboot (or not ruled out)",
         }
     }
 
@@ -58,6 +60,7 @@ impl Reason {
             8 => Self::UnexpectedBaseline,
             9 => Self::Clock,
             10 => Self::PeerClosed,
+            11 => Self::Shutdown,
             _ => return None,
         })
     }

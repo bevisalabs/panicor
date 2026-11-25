@@ -3,6 +3,7 @@
 //! ```text
 //! start ── ARMING (open, HELLO, TLS, CONFIG/STATUS, BASELINE) ──► ARMED ──► TRIGGERED
 //!            │ any failure: exit, no trigger                        │ SIGTERM/SIGINT: disarm
+//!                                                                   │ (trigger if part of a shutdown)
 //! ```
 
 use std::io::Write;
@@ -20,7 +21,7 @@ use panicor_proto::app::{reason, status_result, DeviceState, Message, Telemetry}
 
 use crate::config::Config;
 use crate::trigger::{PowerOff, Reason, Trigger, WipeStage};
-use crate::{clock, inhibit, log};
+use crate::{clock, inhibit, log, shutdown};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -63,6 +64,8 @@ pub enum Event {
 pub struct Deps {
     pub power: Box<dyn PowerOff>,
     pub stop: Arc<AtomicBool>,
+    /// Asked when a stop arrives while armed; only a stop outside a system shutdown disarms.
+    pub shutdown: shutdown::Probe,
     pub events: Option<Sender<Event>>,
     /// CSV telemetry log for threshold tuning.
     pub telemetry_out: Option<Box<dyn Write + Send>>,
@@ -232,6 +235,19 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
     loop {
         if deps.stop.load(Ordering::SeqCst) {
             monitor.stop();
+            // systemd sends this same SIGTERM for every reboot and power off, including ones
+            // started without root, and a reboot keeps the keys in RAM.
+            match (deps.shutdown)() {
+                Ok(false) => {}
+                Ok(true) => {
+                    log::warn("stop signal is part of a system shutdown or reboot: not a disarm");
+                    return fire(Reason::Shutdown);
+                }
+                Err(e) => {
+                    log::warn(&format!("cannot rule out a system shutdown ({e}): not a disarm"));
+                    return fire(Reason::Shutdown);
+                }
+            }
             log::info("stop requested: disarmed");
             session.close();
             return Ok(Outcome::Stopped);

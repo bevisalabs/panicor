@@ -170,6 +170,10 @@ Fixed-size binary frames, little-endian:
   - In `ARMED`, there is no reconnect grace period: session loss is a trigger.
   - A clean stop (SIGTERM/SIGINT from root) disarms. Any other way the process dies leaves the
     machine unprotected unless the optional watchdog is used; document this.
+  - A stop that is part of a system shutdown or reboot is not a disarm: systemd sends the same
+    SIGTERM then, also for reboots started without root (Ctrl-Alt-Del, reboot key, greeter).
+    While armed, the daemon asks systemd (`systemctl is-system-running` reports `stopping`) and
+    triggers instead; if it cannot tell, it triggers as well. Disarm before a planned reboot.
 - **Suspend/resume:** while the machine sleeps the daemon does not run, so it is unprotected,
   and on resume the link has usually dropped, which triggers a shutdown.
   - Always: print a warning about this at startup and document it.

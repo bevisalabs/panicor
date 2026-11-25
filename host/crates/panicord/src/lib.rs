@@ -1,4 +1,5 @@
-//! panicor host daemon. Starting the process arms, a clean stop (SIGTERM/SIGINT) disarms.
+//! panicor host daemon. Starting the process arms, a clean stop (SIGTERM/SIGINT outside a
+//! system shutdown or reboot) disarms.
 //! While armed, motion, any link anomaly or loss of the authenticated session triggers:
 //! dm-crypt key wipe, then immediate power off.
 
@@ -9,4 +10,5 @@ pub mod daemon;
 pub mod dmcrypt;
 pub mod inhibit;
 pub mod log;
+pub mod shutdown;
 pub mod trigger;

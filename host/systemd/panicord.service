@@ -12,7 +12,8 @@ ExecStart=/usr/local/bin/panicord --config /etc/panicor/panicor.toml
 Restart=on-failure
 RestartSec=2s
 RestartPreventExitStatus=1 3
-# A stop (SIGTERM) disarms cleanly.
+# A stop (SIGTERM) disarms cleanly, except while systemd is shutting down or rebooting: then
+# it triggers. Stop the unit before a planned reboot or power off.
 KillSignal=SIGTERM
 TimeoutStopSec=5s
 

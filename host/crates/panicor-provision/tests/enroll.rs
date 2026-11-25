@@ -41,7 +41,13 @@ fn enroll_then_arm() {
     .unwrap();
     let (etx, erx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
-    let deps = Deps { power: Box::new(panicord::trigger::DryRunPowerOff), stop: stop.clone(), events: Some(etx), telemetry_out: None };
+    let deps = Deps {
+        power: Box::new(panicord::trigger::DryRunPowerOff),
+        stop: stop.clone(),
+        shutdown: Box::new(|| Ok(false)),
+        events: Some(etx),
+        telemetry_out: None,
+    };
     let h = std::thread::spawn(move || daemon::run(&cfg, deps));
     let armed = (0..500).any(|_| matches!(erx.recv_timeout(Duration::from_secs(10)), Ok(Event::Armed)));
     assert!(armed, "daemon armed against the freshly enrolled device");
