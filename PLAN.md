@@ -24,6 +24,184 @@ flowchart LR
   P -. "config" .-> D
 ```
 
+## Current task: ESP32-H2 with an eFuse ECDSA key replaces ESP32-S3 + ATECC608B; X25519-only key exchange
+
+### Goal
+
+- Remove the ATECC608B and move the dongle to the **ESP32-H2**.
+- The device identity becomes a **P-256 key in the H2's ECDSA peripheral**: it lives in an
+  eFuse key block, read-protected, generated on the chip, and only this die can use it.
+- The die only boots signed firmware.
+- **All keys stay P-256** (CA, host, device). The host keeps ring as its only crypto
+  library, and P-256 is mandatory in every TPM 2.0, so the host key can move there later.
+- TLS 1.3 key exchange becomes **X25519 only**.
+- The USB link moves from TinyUSB (S3 USB-OTG) to the H2's fixed-function
+  **USB-Serial-JTAG** (CDC-ACM).
+
+Why:
+- With Trust&Go, the ATECC608B signs for any MCU. A clone with a genuine identity only needs
+  the SOIC-8 desoldered and moved to a dummy board.
+- The S3 alternative (DS peripheral) is RSA-only.
+- The H2 binds a P-256 key to the Secure Boot–protected die, and the protocol keeps its key
+  format.
+
+Design goal (whole device): **smallest practical package**. The PCB uses either the
+ESP32-H2-MINI-1 module or the bare ESP32-H2FH4S (QFN, flash in the package). The choice is
+made after C0.
+
+```mermaid
+flowchart LR
+  subgraph Dongle["USB-A dongle"]
+    IMU["BNO085<br/>(SPI)"] --> MCU["ESP32-H2<br/>Secure Boot v2, flash enc.<br/>ECDSA peripheral:<br/>P-256 device key in eFuse"]
+  end
+  MCU -- "USB-Serial-JTAG (CDC-ACM)<br/>TLS 1.3, X25519<br/>ecdsa_secp256r1_sha256 both ways" --> D["panicord (Rust, ring)<br/>P-256 host key<br/>(file, later TPM)"]
+```
+
+### Development setup and test strategy
+
+- **Development hardware** (ordered 2026-11-25):
+  - Ulegqin ESP32-H2 board with the ESP32-H2FH4S;
+  - Ulegqin BNO085 breakout, wired over SPI (PS0/PS1 strapped for SPI);
+  - also available: an ESP32-C6 board. It has no ECDSA peripheral, but it can test
+    everything else on the same driver stack: USB-Serial-JTAG, the BNO085 over SPI, and TLS
+    with the software key. No ESP32-C5 is available.
+- **Board pinouts are unverified.** Both boards are third-party, and their pinouts are
+  checked when they arrive (silkscreen, photo, or vendor pinout). `board.h` avoids the H2
+  strapping pins (GPIO2, 3, 8, 9, 25), the USB pins (GPIO26/27) and the in-package flash pins
+  (VERIFY against the H2 datasheet). The BNO085 breakout must expose the SPI pins (MOSI
+  usually shares a pad with the address pin, MISO with SDA, SCK with SCL), plus CS, INT, RST
+  and PS0/WAKE.
+- **No QEMU.** Espressif's QEMU covers only ESP32, S3 and C3.
+- Tests by layer:
+  - linux target (`firmware/test/linux-device`): software P-256 key; link, session and
+    provisioning against the real host tools.
+  - devkit: ECDSA peripheral, eFuse burn, USB-Serial-JTAG, sensor.
+- **Reusing a devkit after the burn.**
+  - The eFuse key block keeps the key. `GENKEY` on a device that already has a key returns
+    that key, like the ATECC's factory key did.
+  - The H2 cannot export the public key from the eFuse key. It is computed at generation
+    time and stored in NVS.
+  - If the flash is erased, the firmware recovers the public key from two hardware signatures
+    over known messages, using ECDSA public-key recovery (VERIFY effort in C0). That keeps
+    the module usable for later enrolments.
+  - Burning the key does not enable Secure Boot or flash encryption, so the module stays
+    reflashable.
+
+### Steps
+
+- [x] C-1. Apply the F1 patch (`CLAUDE-SECURITY-20261121-223757/patches/F1.patch`), then run
+      `cargo test --workspace` (all pass: panicord lib 10, simulated_device 19, enroll 1,
+      proto 6+2, pki 2). `HISTORY.md` entry added.
+- [ ] C0. **Go/no-go spike on the H2 devkit.**
+  - [ ] a. Read the ESP-IDF 5.5 sources (no hardware needed): can a key loaded from the eFuse
+        ECDSA key (`esp_ecdsa_privkey_load_pk_context`) serve as the own key of an mbedTLS
+        TLS 1.3 **server** (`CertificateVerify`)? The documented path is `esp_tls` as a
+        client.
+  - [ ] b. Can the firmware generate the key on the chip? It would draw the scalar from the
+        TRNG, compute the public key, burn the key with `ESP_EFUSE_KEY_PURPOSE_ECDSA_KEY`,
+        read-protect it, and wipe it from RAM. Also try public-key recovery from signatures.
+  - [ ] c. USB-Serial-JTAG as the link:
+    - throughput at 50 Hz telemetry;
+    - behaviour when the host closes and reopens the port;
+    - **check that opening the port toggles neither DTR nor RTS**, which can reset the chip
+      or put it into download mode (`serial.rs`).
+  - [ ] d. eFuse key-block budget (6): Secure Boot digest (1), XTS-AES-128 flash encryption
+        (1), ECDSA key (1).
+  - [ ] e. BNO085 over SPI plus a TLS session on the 96 MHz single core: CPU load and
+        latency.
+  - C0c and C0e can also run on the ESP32-C6 board if the H2 board is late.
+  - No-go fallbacks, in order:
+    1. **ESP32-C6 + DS (on hand).** The device key is RSA-3072 in the DS peripheral (max 3072
+       bits on the C6), encrypted under an eFuse HMAC key. CA and host keys stay P-256, and
+       the host stays ring-only. Device signature `rsa_pss_rsae_sha256`, host signature
+       `ecdsa_secp256r1_sha256`. `GENKEY` returns a 384-byte modulus. A development host
+       HMAC key keeps the board reusable. Risk: RSA-PSS through DS for a TLS 1.3 server.
+    2. ESP32-C5 (ECDSA peripheral, 240 MHz, public-key export; not on hand, would need
+       ordering).
+    3. ESP32-S3 + DS (RSA-3072 device key, see the git history of this file).
+- [ ] C1. **Protocol** (`docs/protocol.md`, `docs/test-vectors/gen.py`, both codecs,
+      simulator):
+  - TLS: group `x25519` only; signature scheme `ecdsa_secp256r1_sha256`, unchanged.
+  - `GENKEY` carries the explicit burn confirmation. If a key already exists, it returns
+    that key and burns nothing.
+  - Transport section: USB-Serial-JTAG (`303a:1001`), identified by its serial number.
+  - Bump `PC_PROTOCOL_VERSION`.
+- [ ] C2. **Host** (`panicor-link`, `panicor-provision`, `systemd/`):
+  - `kx_groups` becomes `[X25519]` (it currently also offers `SECP256R1`). Keys and schemes
+    are unchanged; ring stays the only crypto library.
+  - `enroll --burn-ecdsa-key` is the explicit confirmation for the irreversible burn. Without
+    it, `enroll` refuses on a device that has no key yet.
+  - `serial.rs`: open the port without touching DTR/RTS (per C0c).
+  - udev rule: match USB-Serial-JTAG by serial number. `enroll` prints the matching rule.
+  - Keep the host key behind a signer interface, so that a TPM-backed signer can replace
+    the key file later.
+- [ ] C3. **Simulator** (`panicor-sim`): X25519 only and the new burn flag.
+- [ ] C4. **Firmware**: port to the `esp32h2` target.
+  - `board.h`: H2 pin map for the devkit wiring (BNO085 SPI, INT, RST, WAKE, LED).
+  - `sdkconfig.defaults` / `.release` for the H2:
+    - Secure Boot v2 with ECDSA-P256;
+    - flash encryption XTS-AES-128;
+    - NVS encryption;
+    - USB JTAG disabled, USB serial kept;
+    - secure download mode.
+  - `usb_link.c` moves from TinyUSB to the `usb_serial_jtag` driver; remove `esp_tinyusb`
+    and the VID/PID Kconfig.
+  - New `keystore_ecdsa.c` behind `keystore.h`: generate and burn behind the confirmation
+    flag, reuse an existing key, keep the public key in NVS (recovery per C0b), and provide
+    `ks_tls_key` from the eFuse key.
+  - `keystore_sw.c` stays for the linux target and development.
+  - Delete `keystore_atecc.c`, `esp-cryptoauthlib` and the ATECC Kconfig and pins.
+  - `session.c`: `GROUPS` becomes X25519 only.
+  - `rng.c`: H2 entropy source with the radio off (VERIFY in the H2 TRM).
+- [ ] C5. **Interop**: the linux-device target adapted to the transport change;
+      `run-interop.sh`.
+- [ ] C6. **Hardware**, after C0 says go:
+  - SoC footprint: ESP32-H2-MINI-1 or bare ESP32-H2FH4S. The bare chip needs a 32 MHz
+    crystal and RF pin handling (VERIFY); its QFN needs hot air, like the BNO085.
+  - Remove U5 (ATECC608B) with its pull-ups and decoupling.
+  - New pin map, keeping `board.h` in sync; regenerate `design.py` / `gen_*`, footprints,
+    `fab.sh`; update `BOM.md` and `hardware/README.md`.
+  - Shrink the outline per the size goal.
+- [ ] C7. **Docs**:
+  - `CONCEPT.md` §3/§4/§7/§11;
+  - `docs/hardening.md` (H2 release config, eFuse budget, burn step, threat table);
+  - `docs/sensor-wiring.md` (H2 devkit + BNO085 breakout);
+  - `README.md`, the goal and architecture sections of this file, steps 13–21 below;
+  - a `HISTORY.md` entry, because the change is motivated by security.
+- [ ] C8. **Tests**:
+  - `cargo test --workspace`;
+  - `make -C firmware/components/panicor_core/test`;
+  - `run-interop.sh`;
+  - devkit smoke test: enrol, arm in dry run, move it, unplug it.
+
+### Breaking changes
+
+- Devices enrolled so far no longer work: re-run `enroll`. The CA and host keys can stay;
+  developer mode, so there is no compatibility layer.
+- ESP32-S3 firmware target, TinyUSB and the ATECC608B are dropped. The S3 devkit wiring
+  becomes obsolete.
+- The udev rule changes (USB-Serial-JTAG identity instead of a custom VID/PID).
+- The unrouted S3 PCB layout is redone for the H2.
+
+### Decisions (2026-11-25)
+
+1. Irreversible key burn only with an explicit enrolment flag (`enroll --burn-ecdsa-key`).
+2. All keys P-256; the host stays ring-only, and the host key can move to a TPM later.
+3. SoC: ESP32-H2 (ECDSA peripheral). Development hardware: Ulegqin ESP32-H2 board
+   (ESP32-H2FH4S) and Ulegqin BNO085 breakout; an ESP32-C6 board is also available for the
+   tests that do not need ECDSA.
+4. F1 is applied before this change (C-1).
+5. **Design goal for the whole device: smallest practical package** (MINI module or bare
+   chip with flash in the package rather than WROOM-size modules). This applies to the SoC
+   choice and the PCB outline.
+
+### Open questions
+
+1. **Board pinouts** of the Ulegqin H2 board and BNO085 breakout: check them when the
+   boards arrive. The `board.h` pin map is provisional until then.
+2. **PCB SoC package** (MINI-1 module or bare ESP32-H2FH4S): decided after C0. The bare chip
+   is smallest but adds a crystal and RF handling.
+
 ## Steps
 
 ### Repository and tooling
