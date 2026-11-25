@@ -93,13 +93,44 @@ flowchart LR
       `cargo test --workspace` (all pass: panicord lib 10, simulated_device 19, enroll 1,
       proto 6+2, pki 2). `HISTORY.md` entry added.
 - [ ] C0. **Go/no-go spike on the H2 devkit.**
-  - [ ] a. Read the ESP-IDF 5.5 sources (no hardware needed): can a key loaded from the eFuse
-        ECDSA key (`esp_ecdsa_privkey_load_pk_context`) serve as the own key of an mbedTLS
-        TLS 1.3 **server** (`CertificateVerify`)? The documented path is `esp_tls` as a
-        client.
+  - [x] a. Read the ESP-IDF 5.5 sources (no hardware needed): can a key loaded from the eFuse
+        ECDSA key serve as the own key of an mbedTLS TLS 1.3 **server**
+        (`CertificateVerify`)? **Yes, according to the source; to be confirmed on the
+        devkit.**
+    - Call chain:
+      1. `ssl_tls13_generic.c:1027` `mbedtls_pk_sign_ext`
+      2. `pk_wrap.c:826-831` `ecdsa_sign_wrap`, the branch without PSA
+      3. `mbedtls_ecdsa_write_signature`
+      4. linker-wrapped by `ecdsa_alt.c:967`, which uses the hardware when `d` carries
+         `ECDSA_KEY_MAGIC`.
+    - Requirements:
+      - `CONFIG_MBEDTLS_HARDWARE_ECDSA_SIGN=y` (adds the `--wrap` flags,
+        `components/mbedtls/CMakeLists.txt:323`).
+      - `MBEDTLS_USE_PSA_CRYPTO` must **stay undefined**. ESP-IDF's `esp_config.h` does not
+        define it. With it, `pk_wrap.c` signs through `psa_sign_hash`, skips the wrap, and
+        fails.
+      - Build the key with **`esp_ecdsa_set_pk_context`** (`grp_id = SECP256R1`), not just
+        `esp_ecdsa_privkey_load_pk_context`. TLS 1.3 matches the signature algorithm to the
+        key by its curve (`mbedtls_ssl_tls13_check_sig_alg_cert_key_match`), and only
+        `set_pk_context` loads the group.
+    - The H2 cannot export the public key (`SOC_ECDSA_SUPPORT_EXPORT_PUBKEY` is absent).
+      Signing does not need it; the public key comes from the device certificate.
   - [ ] b. Can the firmware generate the key on the chip? It would draw the scalar from the
         TRNG, compute the public key, burn the key with `ESP_EFUSE_KEY_PURPOSE_ECDSA_KEY`,
         read-protect it, and wipe it from RAM. Also try public-key recovery from signatures.
+    - Source reading (`esp_efuse_api_key.c:270-345`):
+      - `esp_efuse_write_key(blk, ESP_EFUSE_KEY_PURPOSE_ECDSA_KEY, key, 32)` from firmware
+        read-protects the block, sets and write-protects the purpose, and commits in one
+        batch.
+      - The key must be written **little-endian** (byte-reverse the mbedTLS big-endian
+        scalar).
+      - **Not into BLOCK9/KEY5**: the H2 quirk rejects ECDSA there. Use
+        `esp_efuse_find_unused_key_block` and skip KEY5.
+      - On H2 revisions up to v1.2 the write also permanently forces hardware-TRNG `k`, so
+        there are no deterministic signatures (no effect on TLS).
+      - Compute the public key as Q = d·G in software before the burn, store it in NVS,
+        then wipe `d`.
+    - Still to do on the devkit: the actual burn and the public-key recovery test.
   - [ ] c. USB-Serial-JTAG as the link:
     - throughput at 50 Hz telemetry;
     - behaviour when the host closes and reopens the port;
