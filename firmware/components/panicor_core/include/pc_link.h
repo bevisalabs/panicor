@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define PC_PROTOCOL_VERSION 4
+#define PC_PROTOCOL_VERSION 5
 #define PC_LINK_HEADER_LEN 5
 #define PC_LINK_MAX_PAYLOAD 1024
 

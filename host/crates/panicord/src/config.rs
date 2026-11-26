@@ -50,11 +50,14 @@ pub struct Link {
     pub timeout_ms: u32,
     /// HELLO + TLS handshake + CONFIG/STATUS.
     pub handshake_timeout_ms: u32,
+    /// Epoch key challenge while armed (PLAN.md C17): interval and answer time.
+    pub challenge_interval_ms: u32,
+    pub challenge_timeout_ms: u32,
 }
 
 impl Default for Link {
     fn default() -> Self {
-        Self { timeout_ms: 300, handshake_timeout_ms: 5000 }
+        Self { timeout_ms: 300, handshake_timeout_ms: 5000, challenge_interval_ms: 5000, challenge_timeout_ms: 2000 }
     }
 }
 
@@ -175,7 +178,7 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        self.device_config().validate().map_err(|e| e.to_string())?;
+        self.device_config([0; 16]).validate().map_err(|e| e.to_string())?;
         if !(2..=60).contains(&self.system.watchdog_timeout_s) {
             return Err("system.watchdog_timeout_s must be 2..=60".into());
         }
@@ -189,6 +192,12 @@ impl Config {
         }
         if !(500..=60_000).contains(&self.link.handshake_timeout_ms) {
             return Err("link.handshake_timeout_ms must be 500..=60000".into());
+        }
+        if !(500..=60_000).contains(&self.link.challenge_timeout_ms) {
+            return Err("link.challenge_timeout_ms must be 500..=60000".into());
+        }
+        if self.link.challenge_interval_ms < self.link.challenge_timeout_ms || self.link.challenge_interval_ms > 600_000 {
+            return Err("link.challenge_interval_ms must be between link.challenge_timeout_ms and 600000".into());
         }
         if !(10..=5_000).contains(&self.trigger.deadline_ms) {
             return Err("trigger.deadline_ms must be 10..=5000".into());
@@ -206,7 +215,8 @@ impl Config {
             .ok_or_else(|| "pki.device_identity must be 64 hex digits (SHA-256)".to_string())
     }
 
-    pub fn device_config(&self) -> panicor_proto::app::Config {
+    /// The device configuration for one session (`nonce`: PLAN.md C17).
+    pub fn device_config(&self, nonce: [u8; 16]) -> panicor_proto::app::Config {
         let d = &self.detection;
         panicor_proto::app::Config {
             frame_rate_hz: d.frame_rate_hz,
@@ -219,11 +229,20 @@ impl Config {
             baseline_samples: d.baseline_samples,
             sensor_timeout_ms: d.sensor_timeout_ms,
             mag_delta_cut: d.mag_delta_cut,
+            nonce,
         }
     }
 
     pub fn timeout(&self) -> Duration {
         Duration::from_millis(self.link.timeout_ms.into())
+    }
+
+    pub fn challenge_interval(&self) -> Duration {
+        Duration::from_millis(self.link.challenge_interval_ms.into())
+    }
+
+    pub fn challenge_timeout(&self) -> Duration {
+        Duration::from_millis(self.link.challenge_timeout_ms.into())
     }
 
     pub fn handshake_timeout(&self) -> Duration {

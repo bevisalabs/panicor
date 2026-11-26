@@ -22,6 +22,10 @@ device_identity = "0000000000000000000000000000000000000000000000000000000000000
 # Maximum gap between two valid telemetry frames while armed.
 timeout_ms = 300
 handshake_timeout_ms = 5000
+# The device proves every interval that its epoch key still answers (signature over a
+# random challenge); no correct answer within the timeout is a trigger.
+challenge_interval_ms = 5000
+challenge_timeout_ms = 2000
 
 [detection]
 # Thresholds: a value of 0 disables that check (at least one must stay enabled).

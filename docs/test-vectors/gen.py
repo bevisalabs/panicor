@@ -31,13 +31,21 @@ CONFIG = struct.pack(
     50,      # baseline_samples
     200,     # sensor_timeout_ms
     1000,    # mag_delta_cut (0.01 uT)
-)
-assert len(CONFIG) == 32
+) + bytes(range(0xA0, 0xB0))  # session nonce
+assert len(CONFIG) == 48
 
 STATE = struct.pack("<IIIHxx", 7, 42, 0, 0x003E)  # boot, session, tamper, flags
-STATUS = struct.pack("<B3B", 0, 1, 2, 3) + CONFIG + STATE
-assert len(STATUS) == 52
-STATUS_TAMPERED = struct.pack("<B3B", 3, 1, 2, 3) + CONFIG + struct.pack("<IIIHxx", 7, 43, 1, 0x003F)
+CHAIN = bytes(range(0x40, 0x60))  # chain before this session
+RECENT = struct.pack("<8I", 0, 0, 5, 6, 6, 6, 7, 7)  # boot counts of the last sessions
+STATUS = struct.pack("<B3B", 0, 1, 2, 3) + CONFIG + STATE + CHAIN + RECENT
+assert len(STATUS) == 132
+STATUS_TAMPERED = (struct.pack("<B3B", 3, 1, 2, 3) + CONFIG + struct.pack("<IIIHxx", 7, 43, 1, 0x003F)
+                   + bytes(32) + bytes(32))
+
+CHALLENGE = bytes(range(0x00, 0x20))
+SIG = bytes([0x30, 0x44, 0x02, 0x20]) + bytes([0x11] * 32) + bytes([0x02, 0x20]) + bytes([0x22] * 32)
+RESPONSE = bytes([len(SIG)]) + SIG + bytes(72 - len(SIG))
+assert len(RESPONSE) == 73
 
 
 def telemetry(seq, uptime, state, reasons, samples, maxima, gyro, accel, mag, rot):
@@ -63,7 +71,7 @@ TELEMETRY_TAMPER = telemetry(78, 9020, 3, 0x80, 2, (3, 10, 50, 80, 0),
 TELEMETRY_MAGNETIC = telemetry(79, 9040, 2, 0x0100, 2, (3, 10, 50, 80, 1234),
                                (1, -2, 3), (4, -5, 6), (2600, -300, 4100), (0, 0, 0, 16384))
 
-VERSION = 4
+VERSION = 5
 
 VECTORS = [
     ("link_hello_session", link(0x01, bytes([VERSION, 1]))),
@@ -76,6 +84,8 @@ VECTORS = [
     ("msg_config", msg(0x10, CONFIG)),
     ("msg_status", msg(0x02, STATUS)),
     ("msg_status_tampered", msg(0x02, STATUS_TAMPERED)),
+    ("msg_challenge", msg(0x11, CHALLENGE)),
+    ("msg_response", msg(0x03, RESPONSE)),
     ("msg_telemetry", msg(0x01, TELEMETRY)),
     ("msg_telemetry_motion", msg(0x01, TELEMETRY_MOTION)),
     ("msg_telemetry_tamper", msg(0x01, TELEMETRY_TAMPER)),

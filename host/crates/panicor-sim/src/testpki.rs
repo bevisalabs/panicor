@@ -98,15 +98,7 @@ impl TestPki {
 
         let identity = key_id(&device.ik.public_raw);
         let record_dir = p("records");
-        Record {
-            identity,
-            epoch: key_id(&device.ek.public_raw),
-            boot_count: 0,
-            session_count: 0,
-            tamper_count: 0,
-            tamper_marker_accepted: false,
-            enrol_count: 1,
-        }
+        Record::new(identity, key_id(&device.ek.public_raw), 1, false)
         .store(&record_dir)
         .expect("record");
         Self {

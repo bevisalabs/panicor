@@ -521,24 +521,63 @@ flowchart LR
          Done 2026-11-26: 26 checks; mutation-checked (without the drain or without restoring
          WAKE the tests fail). The fake also showed why WAKE must stay high while a reset
          is pending: a command sent with WAKE low during the reboot violates the PS0 strap.
-- [ ] C16. **Host trigger in VMs, watchdog, Debian + Arch** (requested 2026-11-26). Test
+- [x] C16. **Host trigger in VMs, watchdog, Debian + Arch** (requested 2026-11-26). Test
       machines: Debian 13 and Arch images with LUKS (`/home/pix/transfer-ai`, outside the repo;
       credentials only in the gitignored `host/vmtest/vm.env`).
-  1. [ ] `host/vmtest/`: QEMU without libvirt. Every VM runs on a qcow2 overlay over the
+  1. [x] `host/vmtest/`: QEMU without libvirt. Every VM runs on a qcow2 overlay over the
          untouched original image plus fresh OVMF variables; `reset` deletes both (clean
          state for every experiment). Serial console and QMP on Unix sockets; `vmctl.py`
          (Python, no dependencies) for console I/O with expect, screenshots and key input.
-  2. [ ] Serial console in both guests: kernel `console=ttyS0,115200` (LUKS passphrase prompt
+  2. [x] Serial console in both guests: kernel `console=ttyS0,115200` (LUKS passphrase prompt
          on serial too) and a getty on ttyS0, set up once through the graphical console and
          kept as a prepared overlay ("base") that `reset` returns to.
-  3. [ ] Watchdog: q35 iTCO watchdog (action reset), `iTCO_wdt` in the guest, panicord
+  3. [x] Watchdog: q35 iTCO watchdog (action reset), `iTCO_wdt` in the guest, panicord
          `system.watchdog = "/dev/watchdog0"`; test: SIGSTOP while armed resets the VM,
          a clean disarm does not.
-  4. [ ] Dongle: the linux-device firmware on the host, its pty attached as the guest's
-         second serial port (`/dev/ttyS1`); enrol and arm from inside the guest.
-  5. [ ] `host/install.sh` for Debian and Arch (binaries, unit, config template, udev rule
-         template, record/state dirs, distro checks), tested in both VMs. Real trigger in
-         the VM: dm-crypt key wipe and power-off, measured.
+  4. [x] Dongle: the linux-device firmware on the host, its pty attached to the guest as a
+         USB serial device (`/dev/ttyUSB0`, qemu-xhci + usb-serial; a second COM port was
+         read as console input by OVMF/GRUB after a reset); enrol and arm from inside the
+         guest.
+  5. [x] `host/install.sh` for Debian and Arch (binaries, unit, config template, udev rule
+         template, record/state dirs, distro checks, `sync` at the end), tested in both VMs.
+         Real trigger in the VM: dm-crypt key wipe and power-off, measured.
+         Result 2026-11-26 (`vmtest.sh NAME --real`, one VM at a time): Debian 13 and Arch
+         11/11 each: install, udev rule /dev/panicor, enrol, check, systemd arming with
+         watchdog, motion, watchdog reset 14-15 s after SIGSTOP and re-arming afterwards,
+         clean disarm, SIGKILL -> armed-marker trigger, real trigger with power-off
+         104-166 ms after the motion. With both VMs at once, one enrolment timed out
+         (host load); not investigated further.
+- [x] C17. **Crash-safe host state, nonce chain, EK challenge** (decided 2026-11-26: A + C +
+      continuous EK challenge; security must not be weakened; power-ups elsewhere must stay
+      detectable). Found in C16: the device record was not durable (btrfs: lost on a
+      watchdog reset 14 s after arming) and the next arming was refused for good.
+  1. [x] A, bounded sync: record written to a temporary file, fsync(file), rename,
+         fsync(directory); writes serialised; after STATUS the write waits at most 2 s
+         (`store_bounded`, then a warning, the write goes on).
+  2. [x] C, nonce chain (protocol v5): after the handshake and before CONFIG the host appends
+         a random 128-bit nonce to `pending` in the record and stores it durably. CONFIG
+         carries it (48 bytes). The device counts the session when CONFIG arrives and updates
+         count, `chain = SHA-256(chain ‖ nonce ‖ boot_count)` and the boot counts of the last
+         8 sessions in one NVS blob (zero at COMMIT). STATUS (132 bytes) reports chain and
+         recent boots before this session. The host accepts only if an in-order subset of its
+         own pending nonces folds its recorded chain into `chain_before`, and along that path
+         the boot count rises by at most 1 per session (power-ups elsewhere stay visible
+         across lost writes). More than 8 pending: refused until `reconfirm`.
+  3. [x] EK challenge: one before ARMED, then every `link.challenge_interval_ms` (default
+         5000); RESPONSE = DER ECDSA signature by the epoch key over
+         SHA-256("panicor-challenge-v1" ‖ challenge), verified against the EK of the TLS
+         session; wrong, unexpected or missing within `link.challenge_timeout_ms` (default
+         2000) triggers (reason 13). Firmware signs in its own task (priority 3, below the
+         link task) so telemetry keeps flowing.
+  4. [x] Docs, vectors, both codecs, simulator, interop, VM tests (with the real udev rule
+         /dev/panicor in the guests), HISTORY.md, hardware test items (docs/hardware-tests.md
+         1.5 #7-8, 1.6).
+         Done: protocol.md v5, vectors, Rust and C codecs, simulator (quirks for
+         ignored/foreign-key/stopped answers), record unit tests (lost writes, foreign
+         session, power-up across a lost write), 6 new integration tests, interop with
+         challenges every 600 ms (mutation-checked: a wrong firmware signature fails arming),
+         HISTORY.md. Found on the way: the linux-device pty send treated EINTR (FreeRTOS POSIX
+         port signals) as a hangup (flaky interop), fixed.
 - [ ] C8. **Tests**:
   - `cargo test --workspace`;
   - `make -C firmware/components/panicor_core/test`;

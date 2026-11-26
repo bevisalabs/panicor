@@ -151,36 +151,58 @@ static pc_config_t vector_config(void)
         .sensor_timeout_ms = 200,
         .mag_delta_cut = 1000,
     };
+    for (int i = 0; i < PC_NONCE_LEN; i++) {
+        c.nonce[i] = (uint8_t)(0xA0 + i);
+    }
     return c;
 }
 
 static void test_messages(void)
 {
-    uint8_t v[128], enc[128];
+    uint8_t v[160], enc[160];
 
     /* CONFIG: decode through the strict stream decoder, in two chunks. */
     int n = load_vector("msg_config", v, sizeof(v));
     CHECK(n == 2 + PC_CONFIG_LEN);
     pc_msg_rx_t rx;
     pc_msg_rx_init(&rx);
-    pc_config_t c;
+    pc_host_msg_t hm;
     size_t used;
-    CHECK(pc_msg_rx_push(&rx, v, 7, &used, &c) == PC_MSG_RX_MORE && used == 7);
-    CHECK(pc_msg_rx_push(&rx, v + 7, (size_t)n - 7, &used, &c) == PC_MSG_RX_CONFIG);
+    CHECK(pc_msg_rx_push(&rx, v, 7, &used, &hm) == PC_MSG_RX_MORE && used == 7);
+    CHECK(pc_msg_rx_push(&rx, v + 7, (size_t)n - 7, &used, &hm) == PC_MSG_RX_CONFIG);
     CHECK(used == (size_t)n - 7);
     pc_config_t want = vector_config();
-    CHECK(memcmp(&c, &want, sizeof(c)) == 0);
-    CHECK(pc_config_valid(&c));
-    pc_config_encode(&c, enc);
+    CHECK(memcmp(&hm.config, &want, sizeof(want)) == 0);
+    CHECK(pc_config_valid(&hm.config));
+    pc_config_encode(&hm.config, enc);
     CHECK(memcmp(enc, v + 2, PC_CONFIG_LEN) == 0);
+
+    /* CHALLENGE after a CONFIG in the same chunk: one message per call. */
+    uint8_t two[2 + PC_CONFIG_LEN + 2 + PC_CHALLENGE_LEN];
+    memcpy(two, v, (size_t)n);
+    int m = load_vector("msg_challenge", two + n, sizeof(two) - (size_t)n);
+    CHECK(m == 2 + PC_CHALLENGE_LEN);
+    pc_msg_rx_init(&rx);
+    CHECK(pc_msg_rx_push(&rx, two, sizeof(two), &used, &hm) == PC_MSG_RX_CONFIG && used == (size_t)n);
+    CHECK(pc_msg_rx_push(&rx, two + used, sizeof(two) - used, &used, &hm) == PC_MSG_RX_CHALLENGE);
+    CHECK(hm.challenge[0] == 0x00 && hm.challenge[31] == 0x1F);
+
+    /* RESPONSE: 70-byte DER signature, padded. */
+    n = load_vector("msg_response", v, sizeof(v));
+    CHECK(n == 2 + PC_RESPONSE_LEN);
+    CHECK(pc_msg_response(v + 3, v[2], enc) == (size_t)n && memcmp(enc, v, (size_t)n) == 0);
+    CHECK(pc_msg_response(v + 3, 0, enc) == 0 && pc_msg_response(v + 3, PC_SIG_MAX + 1, enc) == 0);
 
     /* The decoder rejects other types and lengths. */
     pc_msg_rx_init(&rx);
     const uint8_t wrong_type[] = {PC_MSG_TELEMETRY};
-    CHECK(pc_msg_rx_push(&rx, wrong_type, 1, &used, &c) == PC_MSG_RX_ERROR);
+    CHECK(pc_msg_rx_push(&rx, wrong_type, 1, &used, &hm) == PC_MSG_RX_ERROR);
     pc_msg_rx_init(&rx);
     const uint8_t wrong_len[] = {PC_MSG_CONFIG, PC_CONFIG_LEN + 1};
-    CHECK(pc_msg_rx_push(&rx, wrong_len, 2, &used, &c) == PC_MSG_RX_ERROR);
+    CHECK(pc_msg_rx_push(&rx, wrong_len, 2, &used, &hm) == PC_MSG_RX_ERROR);
+    pc_msg_rx_init(&rx);
+    const uint8_t wrong_clen[] = {PC_MSG_CHALLENGE, PC_CHALLENGE_LEN - 1};
+    CHECK(pc_msg_rx_push(&rx, wrong_clen, 2, &used, &hm) == PC_MSG_RX_ERROR);
 
     /* STATUS */
     n = load_vector("msg_status", v, sizeof(v));
@@ -188,8 +210,15 @@ static void test_messages(void)
                      .flags = PC_STATE_FLAG_SECURE_BOOT | PC_STATE_FLAG_FLASH_ENCRYPTION | PC_STATE_FLAG_JTAG_DISABLED |
                               PC_STATE_FLAG_SECURE_DOWNLOAD | PC_STATE_FLAG_EFUSE_IDENTITY};
     pc_config_encode(&want, s.config_echo);
+    static const uint32_t recent[PC_RECENT_BOOTS] = {0, 0, 5, 6, 6, 6, 7, 7};
+    for (int i = 0; i < PC_CHAIN_LEN; i++) {
+        s.chain_before[i] = (uint8_t)(0x40 + i);
+    }
+    memcpy(s.recent_boots, recent, sizeof(recent));
     CHECK(pc_msg_status(&s, enc) == (size_t)n && memcmp(enc, v, (size_t)n) == 0);
     n = load_vector("msg_status_tampered", v, sizeof(v));
+    memset(s.chain_before, 0, sizeof(s.chain_before));
+    memset(s.recent_boots, 0, sizeof(s.recent_boots));
     s.result = PC_STATUS_TAMPERED;
     s.session_count = 43;
     s.tamper_count = 1;

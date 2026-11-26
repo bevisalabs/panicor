@@ -4,7 +4,14 @@ use crate::{rd_i16, rd_i32, rd_u16, rd_u32, ProtoError};
 
 pub const TYPE_TELEMETRY: u8 = 0x01;
 pub const TYPE_STATUS: u8 = 0x02;
+pub const TYPE_RESPONSE: u8 = 0x03;
 pub const TYPE_CONFIG: u8 = 0x10;
+pub const TYPE_CHALLENGE: u8 = 0x11;
+
+/// Signed by the epoch key in a RESPONSE: SHA-256(CHALLENGE_DOMAIN ‖ challenge).
+pub const CHALLENGE_DOMAIN: &[u8] = b"panicor-challenge-v1";
+/// Session chain: chain = SHA-256(chain ‖ nonce ‖ boot_count u32 LE), zero at COMMIT.
+pub const RECENT_BOOTS: usize = 8;
 
 /// Device-side detection and timing configuration, pushed by the host at arming.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,10 +27,13 @@ pub struct Config {
     pub sensor_timeout_ms: u32,
     /// Magnetic field change against the baseline, 0.01 µT (0 = off).
     pub mag_delta_cut: u32,
+    /// Session nonce (random, written to the host's record before HELLO); the device folds it
+    /// into its session chain.
+    pub nonce: [u8; 16],
 }
 
 impl Config {
-    pub const LEN: usize = 32;
+    pub const LEN: usize = 48;
 
     pub fn validate(&self) -> Result<(), ProtoError> {
         let in_range = |v: u32, lo: u32, hi: u32| (lo..=hi).contains(&v);
@@ -72,6 +82,7 @@ impl Config {
         b[22..24].copy_from_slice(&self.baseline_samples.to_le_bytes());
         b[24..28].copy_from_slice(&self.sensor_timeout_ms.to_le_bytes());
         b[28..32].copy_from_slice(&self.mag_delta_cut.to_le_bytes());
+        b[32..48].copy_from_slice(&self.nonce);
         b
     }
 
@@ -89,6 +100,7 @@ impl Config {
             baseline_samples: rd_u16(b, 22),
             sensor_timeout_ms: rd_u32(b, 24),
             mag_delta_cut: rd_u32(b, 28),
+            nonce: b[32..48].try_into().expect("16 bytes"),
         })
     }
 }
@@ -118,6 +130,10 @@ pub struct Status {
     pub config_echo: [u8; Config::LEN],
     /// Device state since the current epoch (PLAN.md C14); reset to 0 at every COMMIT.
     pub state: DeviceCounters,
+    /// Session chain before this session (PLAN.md C17).
+    pub chain_before: [u8; 32],
+    /// Boot counts of the previous counted sessions, oldest first, newest last (0 = none).
+    pub recent_boots: [u32; RECENT_BOOTS],
 }
 
 /// Counters and security flags the device reports in STATUS, authenticated by the TLS session
@@ -155,7 +171,7 @@ pub mod state_flag {
 }
 
 impl Status {
-    pub const LEN: usize = 4 + Config::LEN + 16;
+    pub const LEN: usize = 4 + Config::LEN + 16 + 32 + 4 * RECENT_BOOTS;
 
     pub fn encode(&self) -> [u8; Self::LEN] {
         let mut b = [0u8; Self::LEN];
@@ -167,6 +183,10 @@ impl Status {
         b[o + 4..o + 8].copy_from_slice(&self.state.session_count.to_le_bytes());
         b[o + 8..o + 12].copy_from_slice(&self.state.tamper_count.to_le_bytes());
         b[o + 12..o + 14].copy_from_slice(&self.state.flags.to_le_bytes());
+        b[o + 16..o + 48].copy_from_slice(&self.chain_before);
+        for (i, v) in self.recent_boots.iter().enumerate() {
+            b[o + 48 + 4 * i..o + 52 + 4 * i].copy_from_slice(&v.to_le_bytes());
+        }
         b
     }
 
@@ -185,6 +205,8 @@ impl Status {
                 tamper_count: rd_u32(b, o + 8),
                 flags: rd_u16(b, o + 12),
             },
+            chain_before: b[o + 16..o + 48].try_into().expect("32 bytes"),
+            recent_boots: std::array::from_fn(|i| rd_u32(b, o + 48 + 4 * i)),
         })
     }
 }
@@ -313,12 +335,19 @@ impl Telemetry {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
     Telemetry(Telemetry),
     Status(Status),
     Config(Config),
+    /// Host -> device while armed: 32 random bytes the epoch key must sign.
+    Challenge([u8; 32]),
+    /// Device -> host: DER ECDSA P-256 signature over SHA-256(CHALLENGE_DOMAIN ‖ challenge).
+    Response(Vec<u8>),
 }
+
+/// RESPONSE body: signature length, then the DER signature padded to 72 bytes.
+pub const RESPONSE_LEN: usize = 73;
 
 impl Message {
     pub fn encode(&self) -> Vec<u8> {
@@ -326,6 +355,14 @@ impl Message {
             Self::Telemetry(m) => (TYPE_TELEMETRY, m.encode().to_vec()),
             Self::Status(m) => (TYPE_STATUS, m.encode().to_vec()),
             Self::Config(m) => (TYPE_CONFIG, m.encode().to_vec()),
+            Self::Challenge(c) => (TYPE_CHALLENGE, c.to_vec()),
+            Self::Response(sig) => {
+                let mut b = vec![0u8; RESPONSE_LEN];
+                let n = sig.len().min(RESPONSE_LEN - 1);
+                b[0] = n as u8;
+                b[1..1 + n].copy_from_slice(&sig[..n]);
+                (TYPE_RESPONSE, b)
+            }
         };
         let mut out = Vec::with_capacity(2 + body.len());
         out.push(t);
@@ -340,6 +377,8 @@ fn expected_len(t: u8) -> Result<usize, ProtoError> {
         TYPE_TELEMETRY => Ok(Telemetry::LEN),
         TYPE_STATUS => Ok(Status::LEN),
         TYPE_CONFIG => Ok(Config::LEN),
+        TYPE_CHALLENGE => Ok(32),
+        TYPE_RESPONSE => Ok(RESPONSE_LEN),
         other => Err(ProtoError::UnknownType(other)),
     }
 }
@@ -386,6 +425,14 @@ impl MessageDecoder {
         Ok(Some(match t {
             TYPE_TELEMETRY => Message::Telemetry(Telemetry::decode(&body)?),
             TYPE_STATUS => Message::Status(Status::decode(&body)?),
+            TYPE_CHALLENGE => Message::Challenge(body[..].try_into().expect("32 bytes")),
+            TYPE_RESPONSE => {
+                let n = body[0] as usize;
+                if n == 0 || n > RESPONSE_LEN - 1 {
+                    return Err(ProtoError::BadValue("RESPONSE signature length"));
+                }
+                Message::Response(body[1..1 + n].to_vec())
+            }
             _ => Message::Config(Config::decode(&body)?),
         }))
     }
@@ -407,6 +454,7 @@ mod tests {
             baseline_samples: 50,
             sensor_timeout_ms: 200,
             mag_delta_cut: 1000,
+            nonce: [0xA5; 16],
         }
     }
 
@@ -427,7 +475,7 @@ mod tests {
     #[test]
     fn decoder_rejects_wrong_length_and_type() {
         let mut d = MessageDecoder::new();
-        d.push(&[TYPE_CONFIG, 27]);
+        d.push(&[TYPE_CONFIG, 47]);
         assert!(d.next_message().is_err());
         let mut d = MessageDecoder::new();
         d.push(&[0x7f]);

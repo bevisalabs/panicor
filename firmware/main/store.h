@@ -17,11 +17,24 @@
 typedef enum { STORE_CERT = 0, STORE_CA = 1, STORE_EK_CERT = 2, STORE_EK_KEY = 3 } store_blob_t;
 
 /* Counters since COMMIT (reported in STATUS, docs/protocol.md). */
-typedef enum { STORE_CNT_BOOT = 0, STORE_CNT_SESSION = 1, STORE_CNT_TAMPER = 2 } store_counter_t;
+typedef enum { STORE_CNT_BOOT = 0, STORE_CNT_TAMPER = 1 } store_counter_t;
 uint32_t store_counter(store_counter_t which);
 /* Add one and commit; returns the new value (0 if writing failed). */
 uint32_t store_counter_inc(store_counter_t which);
+/* Boot and tamper counters to 0, session state cleared (COMMIT). */
 esp_err_t store_reset_counters(void);
+
+/* Session state since COMMIT (PLAN.md C17): count, chain and the boot counts of the last
+ * sessions (newest last, 0 = none). One NVS entry, so a power loss cannot separate them. */
+#define STORE_RECENT_BOOTS 8
+typedef struct {
+    uint32_t count;
+    uint8_t chain[32];
+    uint32_t boots[STORE_RECENT_BOOTS];
+} store_session_t;
+/* All zero before the first session. */
+esp_err_t store_get_session(store_session_t *s);
+esp_err_t store_set_session(const store_session_t *s);
 
 esp_err_t store_init(void);
 

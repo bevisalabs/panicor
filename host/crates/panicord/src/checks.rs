@@ -22,7 +22,7 @@ fn cmdline_has(cmdline: &str, opt: &str) -> bool {
     cmdline.split_whitespace().any(|w| w == opt)
 }
 
-pub fn run(inhibit_suspend: bool) -> Vec<Finding> {
+pub fn run(inhibit_suspend: bool, watchdog: Option<&std::path::Path>) -> Vec<Finding> {
     let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
     let cpuinfo = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     let flags: Vec<&str> = cpuinfo
@@ -100,7 +100,44 @@ pub fn run(inhibit_suspend: bool) -> Vec<Finding> {
         }
     });
 
+    out.push(watchdog_finding(watchdog));
     out
+}
+
+/// Hardware watchdog (TODO-SEC 5): configured, usable, and what a disarm does with it.
+fn watchdog_finding(configured: Option<&std::path::Path>) -> Finding {
+    let what = "watchdog";
+    let Some(dev) = configured else {
+        let present = fs::metadata("/dev/watchdog0").is_ok();
+        return Finding {
+            level: Level::Warn,
+            what,
+            detail: if present {
+                "not used: /dev/watchdog0 exists; system.watchdog = \"/dev/watchdog0\" resets the machine if \
+                 panicord dies or freezes while armed"
+                    .into()
+            } else {
+                "none configured: a killed or frozen panicord is only noticed when it restarts".into()
+            },
+        };
+    };
+    let name = dev.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let sys = std::path::Path::new("/sys/class/watchdog").join(name);
+    if fs::metadata(dev).is_err() {
+        return Finding { level: Level::Warn, what, detail: format!("{} does not exist: arming will fail", dev.display()) };
+    }
+    let read = |f: &str| fs::read_to_string(sys.join(f)).map(|s| s.trim().to_string()).unwrap_or_default();
+    let mut notes = vec![format!("{} ({})", dev.display(), read("identity"))];
+    let mut level = Level::Ok;
+    if read("state") == "active" {
+        level = Level::Warn;
+        notes.push("already active: another user (systemd RuntimeWatchdogSec?) holds it, arming will fail".into());
+    }
+    if read("nowayout") == "1" {
+        level = Level::Warn;
+        notes.push("nowayout: every disarm or clean stop ends in a reset after the timeout".into());
+    }
+    Finding { level, what, detail: notes.join("; ") }
 }
 
 #[cfg(test)]

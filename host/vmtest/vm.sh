@@ -13,7 +13,8 @@
 #
 # Layers: original image (never written) <- base.qcow2 (prepared: serial console) <- run.qcow2
 # Sockets in $VM_WORK/NAME: serial.sock (ttyS0 console, also logged to serial.log),
-# qmp.sock. The dongle: PANICOR_DONGLE=/dev/pts/N (a linux-device pty) becomes ttyS1.
+# qmp.sock. The dongle: PANICOR_DONGLE=/dev/pts/N (a linux-device pty) becomes a USB
+# serial device in the guest (/dev/ttyUSB0).
 # Shared folder: $VM_WORK/NAME/share, mount in the guest with
 #   mount -t 9p -o trans=virtio,version=9p2000.L host /mnt
 set -euo pipefail
@@ -55,7 +56,11 @@ start)
     [ -f "$w/run.qcow2" ] || "$0" reset "$name"
     dongle=()
     if [ -n "${PANICOR_DONGLE:-}" ]; then
-        dongle=(-chardev "serial,id=dongle,path=$PANICOR_DONGLE" -device isa-serial,chardev=dongle,index=1)
+        # A USB serial adapter like the real (USB) dongle: unlike a second COM port it is not
+        # used as console input by the firmware or the boot loader.
+        # fixed PCI slot: an automatic one would shift the disk and break path-based boot entries
+        dongle=(-device qemu-xhci,id=xhci,addr=0x10 -chardev "serial,id=dongle,path=$PANICOR_DONGLE"
+                -device usb-serial,bus=xhci.0,chardev=dongle)
     fi
     rm -f "$w/serial.sock" "$w/qmp.sock"
     qemu-system-x86_64 \

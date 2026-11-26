@@ -93,7 +93,7 @@ fn main() -> ExitCode {
         cfg.dry_run = true;
     }
 
-    for f in checks::run(cfg.system.inhibit_suspend) {
+    for f in checks::run(cfg.system.inhibit_suspend, cfg.system.watchdog.as_deref()) {
         let line = format!("check {}: {}", f.what, f.detail);
         match f.level {
             Level::Ok => log::info(&line),

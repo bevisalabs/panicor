@@ -13,3 +13,4 @@ panicor-pki.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
 libc.workspace = true
+ring.workspace = true

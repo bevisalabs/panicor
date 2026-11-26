@@ -2,6 +2,23 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2026-11-26 — Crash-safe device record, session chain, epoch key challenge (PLAN C17, protocol v5)
+
+**Before:** the host wrote its device record without syncing the directory, so a reset or
+power loss shortly after arming could lose it (seen on btrfs in the VM tests). The host
+then refused the device for good ("unknown session"), and the rule "session = recorded + 1"
+could not tell such a lost write from a session by someone with a copy of the host key. The
+epoch key was only proven once, in the TLS handshake.
+
+**Now:**
+- Record writes: temporary file, fsync, rename, fsync of the directory.
+- Before CONFIG the host durably notes a random nonce; the device folds every session's nonce
+  and boot count into a hash chain. The host accepts unrecorded sessions only if its own
+  nonces explain the chain, and checks the boot steps along it, so lost writes are recovered
+  while foreign sessions and power-ups elsewhere are still refused.
+- While armed, the host challenges the epoch key every 5 s (signature over a random
+  challenge); a wrong or missing answer is a trigger.
+
 ## 2026-11-26 — Trust epoch: a device reset destroys the trust (TODO-SEC 1, PLAN C14, protocol v4)
 
 **Before:** the tamper flag and the "committed" lock lived only in NVS. Erasing NVS (ROM

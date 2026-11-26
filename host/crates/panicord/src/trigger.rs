@@ -30,6 +30,7 @@ pub enum Reason {
     PeerClosed = 10,
     Shutdown = 11,
     DaemonDied = 12,
+    Challenge = 13,
 }
 
 impl Reason {
@@ -47,6 +48,7 @@ impl Reason {
             Self::PeerClosed => "device closed the session",
             Self::Shutdown => "stop signal during a system shutdown or reboot (or not ruled out)",
             Self::DaemonDied => "previous panicord ended while armed (crash, kill or OOM)",
+            Self::Challenge => "epoch key challenge not answered correctly in time",
         }
     }
 
@@ -64,6 +66,7 @@ impl Reason {
             10 => Self::PeerClosed,
             11 => Self::Shutdown,
             12 => Self::DaemonDied,
+            13 => Self::Challenge,
             _ => return None,
         })
     }

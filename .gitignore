@@ -49,3 +49,4 @@ __pycache__/
 
 # VM test credentials and state (host/vmtest/vm.env.example is the template)
 /host/vmtest/vm.env
+/host/dist

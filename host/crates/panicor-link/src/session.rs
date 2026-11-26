@@ -44,6 +44,11 @@ impl<F: Read + Write + AsRawFd> Session<F> {
         }
     }
 
+    /// The peer's end-entity public key (host side: the device's epoch key).
+    pub fn peer_point(&self) -> Option<[u8; 65]> {
+        crate::ids::cert_point(self.conn.peer_certificates()?.first()?)
+    }
+
     pub fn framed(&self) -> &Framed<F> {
         &self.io
     }

@@ -1,4 +1,4 @@
-//! panicor wire protocol, version 4. See `docs/protocol.md`.
+//! panicor wire protocol, version 5. See `docs/protocol.md`.
 //!
 //! Pure data handling without I/O, so it can be tested against the shared test vectors.
 
@@ -9,7 +9,7 @@ pub mod prov;
 use std::fmt;
 
 /// Protocol version carried in HELLO / HELLO_ACK.
-pub const PROTOCOL_VERSION: u8 = 4;
+pub const PROTOCOL_VERSION: u8 = 5;
 
 /// Errors while decoding or validating protocol data.
 #[derive(Debug, Clone, PartialEq, Eq)]

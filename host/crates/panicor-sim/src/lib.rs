@@ -20,7 +20,10 @@ use panicor_link::serial::Port;
 use panicor_link::session::Session;
 use panicor_link::tls::Identity;
 use panicor_link::LinkError;
-use panicor_proto::app::{reason, state_flag, status_result, Config, DeviceCounters, DeviceState, Message, Status, Telemetry};
+use panicor_proto::app::{
+    reason, state_flag, status_result, Config, DeviceCounters, DeviceState, Message, Status, Telemetry, RECENT_BOOTS,
+};
+use ring::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
 use panicor_proto::link::{ack, HelloAck, Kind};
 use panicor_proto::prov::{self, DeviceProvState, Info, KeyBackend};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -66,6 +69,14 @@ pub struct Quirks {
     pub stuck_in_baseline: bool,
     /// The tamper flag is latched: STATUS result is "tampered".
     pub tampered: bool,
+    /// Before the first HELLO_ACK, write the start of a frame whose header announces more
+    /// bytes than follow (an aborted send of the previous session).
+    pub truncated_frame_before_ack: bool,
+    /// Epoch key challenges: never answered / answered with a signature by another key /
+    /// answered from the first challenge onwards only until the n-th (0 = always).
+    pub ignore_challenge: bool,
+    pub wrong_challenge_key: bool,
+    pub answer_challenges: u32,
 }
 
 /// Device-side persistent state (what the firmware keeps in eFuse and NVS), PLAN.md C14.
@@ -83,6 +94,9 @@ pub struct Store {
     pub ek_cert: Option<Vec<u8>>,
     /// Counters since COMMIT; `flags` is derived, not stored.
     pub counters: DeviceCounters,
+    /// Session chain and the boot counts of the counted sessions (newest last), PLAN.md C17.
+    pub chain: [u8; 32],
+    pub session_boots: Vec<u32>,
     /// One-time eFuse tamper marker.
     pub tamper_marker: bool,
     /// Behave like the eFuse ECDSA backend: the first GENKEY "burns" the key and needs the
@@ -134,6 +148,8 @@ impl Store {
         self.ek = Some(ek);
         self.ek_cert = Some(ek_cert.cert_der.to_vec());
         self.counters = DeviceCounters::default();
+        self.chain = [0; 32];
+        self.session_boots.clear();
         self.committed = true;
         Ok(())
     }
@@ -319,6 +335,12 @@ impl Device {
     }
 
     fn ack(&mut self, mode: u8, status: u8) -> Result<(), LinkError> {
+        if std::mem::take(&mut self.quirks.truncated_frame_before_ack) {
+            let mut stale = Vec::new();
+            panicor_proto::link::encode(Kind::Tls, &[0x17; 200], &mut stale)?;
+            stale.truncate(40);
+            std::io::Write::write_all(self.io().port_mut(), &stale).map_err(LinkError::Io)?;
+        }
         let a = HelloAck { version: panicor_proto::PROTOCOL_VERSION, mode, status };
         self.io().send(Kind::HelloAck, &a.encode())
     }
@@ -454,7 +476,6 @@ impl Device {
                 return Next::Continue;
             }
         };
-        self.store.lock().unwrap().counters.session_count += 1;
         self.emit(Event::HandshakeOk);
         let r = self.serve(&mut s);
         let ended = matches!(r, Ok(())) && !self.unplugged;
@@ -478,6 +499,30 @@ impl Device {
             _ => return Err(LinkError::Unexpected("expected CONFIG")),
         };
         self.emit(Event::ConfigReceived(cfg));
+        // Counted at CONFIG, like the firmware: chain and recent boots as before this session.
+        let (state, chain_before, recent_boots, ek) = {
+            let mut st = self.store.lock().unwrap();
+            let before = st.chain;
+            let mut recent = [0u32; RECENT_BOOTS];
+            let tail: Vec<u32> = st.session_boots.iter().rev().take(RECENT_BOOTS).rev().copied().collect();
+            recent[RECENT_BOOTS - tail.len()..].copy_from_slice(&tail);
+            st.counters.session_count += 1;
+            let boot = st.counters.boot_count;
+            st.chain = panicor_link::record::chain_step(&before, &cfg.nonce, boot);
+            st.session_boots.push(boot);
+            (st.report(), before, recent, st.ek.as_ref().map(|k| k.pkcs8_der.clone()))
+        };
+        let ek = ek.ok_or(LinkError::Unexpected("no epoch key"))?;
+        let rng = ring::rand::SystemRandom::new();
+        let signer = |key: &[u8], c: &[u8; 32]| -> Result<Vec<u8>, LinkError> {
+            let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, key, &rng)
+                .map_err(|_| LinkError::Unexpected("epoch key"))?;
+            kp.sign(&rng, &panicor_link::challenge::message(c))
+                .map(|s| s.as_ref().to_vec())
+                .map_err(|_| LinkError::Unexpected("signing"))
+        };
+        let other_key = panicor_pki::generate_software_key().map_err(|_| LinkError::Unexpected("key"))?.pkcs8_der;
+        let mut answered = 0u32;
         let valid = cfg.validate().is_ok() && !self.quirks.reject_config;
         let mut echo = cfg.encode();
         if self.quirks.bad_echo {
@@ -490,8 +535,14 @@ impl Device {
         } else {
             status_result::INVALID_CONFIG
         };
-        let state = self.store.lock().unwrap().report();
-        s.send(&Message::Status(Status { result, firmware: FIRMWARE, config_echo: echo, state }))?;
+        s.send(&Message::Status(Status {
+            result,
+            firmware: FIRMWARE,
+            config_echo: echo,
+            state,
+            chain_before,
+            recent_boots,
+        }))?;
         if result != status_result::OK {
             // Like the firmware: keep the session until the host hangs up, so the STATUS is
             // not lost when the transport goes away.
@@ -512,10 +563,19 @@ impl Device {
         let mut override_seq = None;
         let mut one_off_state = None;
         loop {
-            // The host never sends after CONFIG: input means it closed the session (TLS
-            // close_notify) or the port. Then wait for the next HELLO, like the firmware.
+            // After CONFIG the host only sends CHALLENGE; anything else, a TLS close_notify or
+            // a closed port ends the session. Then wait for the next HELLO, like the firmware.
             match s.recv(Instant::now()) {
                 Err(LinkError::Timeout) | Err(LinkError::Interrupted) => {}
+                Ok(Message::Challenge(c)) => {
+                    let q = self.quirks;
+                    answered += 1;
+                    let cut = q.answer_challenges != 0 && answered > q.answer_challenges;
+                    if !q.ignore_challenge && !cut {
+                        let key = if q.wrong_challenge_key { &other_key } else { &ek };
+                        s.send(&Message::Response(signer(key, &c)?))?;
+                    }
+                }
                 Ok(_) => return Err(LinkError::Unexpected("message after CONFIG")),
                 Err(LinkError::PeerClosed) | Err(LinkError::Eof) => return Ok(()),
                 Err(e) => return Err(e),

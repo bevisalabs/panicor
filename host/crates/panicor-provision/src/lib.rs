@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use panicor_link::framed::Framed;
 use panicor_link::ids::{key_id, short_id};
-use panicor_link::record::Record;
+use panicor_link::record::{chain_step, new_nonce, Record};
 use panicor_link::session::Session;
 use panicor_link::tls::{client_config, EpochPin, Identity};
 use panicor_link::LinkError;
@@ -178,7 +178,7 @@ fn host_identity(dir: &Path) -> Result<Identity, String> {
 }
 
 /// A configuration the device accepts, for the enrolment and reconfirm sessions.
-fn probe_config() -> panicor_proto::app::Config {
+fn probe_config(nonce: [u8; 16]) -> panicor_proto::app::Config {
     panicor_proto::app::Config {
         frame_rate_hz: 10,
         sensor_rate_hz: 50,
@@ -190,26 +190,30 @@ fn probe_config() -> panicor_proto::app::Config {
         baseline_samples: 50,
         sensor_timeout_ms: 1000,
         mag_delta_cut: 1000,
+        nonce,
     }
 }
 
 /// One session (HELLO, TLS, CONFIG, STATUS), then close: the device's state as it reports
-/// it, authenticated by the TLS session.
+/// it, authenticated by the TLS session, and the session chain after this session.
 fn session_state<F: Read + Write + AsRawFd>(
     io: Framed<F>,
     host: &Identity,
     device: [u8; 32],
     epoch: EpochPin,
-) -> Result<DeviceCounters, String> {
+) -> Result<(DeviceCounters, [u8; 32]), String> {
     let tls = client_config(host, device, epoch).map_err(|e| e.to_string())?;
     let deadline = Instant::now() + TIMEOUT;
     let mut s = Session::connect(io, tls, deadline).map_err(|e| e.to_string())?;
-    s.send(&Message::Config(probe_config())).map_err(|e| e.to_string())?;
+    let nonce = new_nonce();
+    s.send(&Message::Config(probe_config(nonce))).map_err(|e| e.to_string())?;
     let r = match s.recv(deadline).map_err(|e| e.to_string())? {
         Message::Status(st) if st.result == status_result::TAMPERED => {
             Err("device reports tampering (tamper flag set); do not trust it".to_string())
         }
-        Message::Status(st) if st.result == status_result::OK => Ok(st.state),
+        Message::Status(st) if st.result == status_result::OK => {
+            Ok((st.state, chain_step(&st.chain_before, &nonce, st.state.boot_count)))
+        }
         Message::Status(st) => Err(format!("device: {}", status_result::describe(st.result))),
         _ => Err("expected STATUS".into()),
     };
@@ -274,7 +278,7 @@ pub fn enroll<F: Read + Write + AsRawFd>(
     // First session: learn the epoch key (issued by the pinned identity key) and the counters.
     let seen = Arc::new(Mutex::new(None));
     std::thread::sleep(Duration::from_millis(150)); // let the device's tty lock drop
-    let state = session_state(open()?, &host, identity, EpochPin::Learn(seen.clone()))?;
+    let (state, chain) = session_state(open()?, &host, identity, EpochPin::Learn(seen.clone()))?;
     let epoch = (*seen.lock().unwrap()).ok_or("device did not present an epoch key")?;
     if state.flags & state_flag::TAMPER_MARKER != 0 && !opts.accept_tampered {
         return Err("device carries the eFuse tamper marker (it was tampered with before); \
@@ -282,16 +286,13 @@ pub fn enroll<F: Read + Write + AsRawFd>(
             .into());
     }
     let previous = Record::load(record_dir, &identity).ok();
-    let mut record = Record {
+    let mut record = Record::new(
         identity,
         epoch,
-        boot_count: 0,
-        session_count: 0,
-        tamper_count: 0,
-        tamper_marker_accepted: opts.accept_tampered,
-        enrol_count: previous.as_ref().map(|r| r.enrol_count + 1).unwrap_or(1),
-    };
-    record.accept(&state);
+        previous.as_ref().map(|r| r.enrol_count + 1).unwrap_or(1),
+        opts.accept_tampered,
+    );
+    record.accept(&state, chain);
     record.store(record_dir)?;
     record.log(
         record_dir,
@@ -316,7 +317,7 @@ pub fn reconfirm<F: Read + Write + AsRawFd>(
 ) -> Result<Record, String> {
     let host = host_identity(dir)?;
     let mut record = Record::load(record_dir, identity)?;
-    let state = session_state(io, &host, *identity, EpochPin::Expect(record.epoch))?;
+    let (state, chain) = session_state(io, &host, *identity, EpochPin::Expect(record.epoch))?;
     let tamper = state.tamper_count != record.tamper_count
         || (state.flags & state_flag::TAMPER_MARKER != 0 && !record.tamper_marker_accepted);
     if tamper && !accept_tampered {
@@ -327,7 +328,7 @@ pub fn reconfirm<F: Read + Write + AsRawFd>(
         ));
     }
     let before = (record.boot_count, record.session_count, record.tamper_count);
-    record.accept(&state);
+    record.accept(&state, chain);
     record.tamper_marker_accepted |= accept_tampered && state.flags & state_flag::TAMPER_MARKER != 0;
     record.store(record_dir)?;
     record.log(

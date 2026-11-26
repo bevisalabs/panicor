@@ -13,9 +13,10 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use panicor_link::challenge;
 use panicor_link::framed::Framed;
+use panicor_link::record::{new_nonce, Record};
 use panicor_link::session::Session;
-use panicor_link::record::Record;
 use panicor_link::tls::{client_config, EpochPin, Identity};
 use panicor_link::LinkError;
 use panicor_proto::app::{reason, state_flag, status_result, DeviceState, Message, Telemetry};
@@ -161,11 +162,25 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
         if cfg.pki.ca_cert.is_some() { ", project CA chain" } else { "" }
     ));
 
-    let device_cfg = cfg.device_config();
+    let ek = session.peer_point().ok_or_else(|| ArmError::Device("device presented no P-256 epoch key".into()))?;
+
+    // The nonce is durable before the device can count this session (PLAN.md C17): after a
+    // crash at any later point, this host can still show that the session was its own.
+    let nonce = new_nonce();
+    if let Err(r) = record.begin(nonce) {
+        record.log(&cfg.system.record_dir, &format!("refused: {r}"));
+        session.close();
+        return Err(ArmError::Device(r.to_string()));
+    }
+    if let Err(e) = record.store(&cfg.system.record_dir) {
+        session.close();
+        return Err(ArmError::Setup(e));
+    }
+    let device_cfg = cfg.device_config(nonce);
     session.send(&Message::Config(device_cfg))?;
     // Refusals end the session with a TLS close, so the device sees an orderly end.
     let status = session.recv(deadline)?;
-    if let Err(e) = check_status(cfg, &mut record, status, &device_cfg) {
+    if let Err(e) = check_status(cfg, &mut record, status, &device_cfg, &nonce) {
         session.close();
         return Err(e);
     }
@@ -219,6 +234,29 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
         return Ok(Outcome::Stopped);
     }
 
+    // --- first epoch key challenge, before arming ---
+    let c = challenge::new_challenge();
+    session.send(&Message::Challenge(c))?;
+    let c_deadline = Instant::now() + cfg.challenge_timeout();
+    loop {
+        match session.recv((Instant::now() + cfg.timeout()).min(c_deadline)) {
+            Ok(Message::Telemetry(t)) => {
+                tracker.check(&t).map_err(|r| ArmError::Device(r.as_str().into()))?;
+                if t.state != DeviceState::Quiet {
+                    return Err(ArmError::Device(format!("device reported {:?} before arming", t.state)));
+                }
+                log_frame(&t);
+            }
+            Ok(Message::Response(sig)) if challenge::verify(&ek, &c, &sig) => break,
+            Ok(_) => return Err(ArmError::Device("wrong answer to the epoch key challenge".into())),
+            Err(LinkError::Interrupted) => continue,
+            Err(LinkError::Timeout) if Instant::now() >= c_deadline => {
+                return Err(ArmError::Device("epoch key challenge not answered in time".into()));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+
     // --- armed ---
     // Watchdog before the marker: if it cannot be opened, nothing is left behind.
     let watchdog: Option<Arc<dyn Watchdog>> = match &cfg.system.watchdog {
@@ -255,6 +293,10 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
     }
 
     let mut last_ok = Instant::now();
+    // Epoch key challenge: at most one outstanding, a new one `challenge_interval` after the
+    // last correct answer.
+    let mut open_challenge: Option<([u8; 32], Instant)> = None;
+    let mut next_challenge = Instant::now() + cfg.challenge_interval();
     let fire = |r: Reason| {
         monitor.stop();
         trigger.fire(r);
@@ -286,6 +328,22 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
             monitor.stop();
             return Ok(Outcome::Triggered(r));
         }
+        let now = Instant::now();
+        match open_challenge {
+            Some((_, until)) if now >= until => {
+                log::warn("epoch key challenge not answered in time");
+                return fire(Reason::Challenge);
+            }
+            None if now >= next_challenge => {
+                let c = challenge::new_challenge();
+                if let Err(e) = session.send(&Message::Challenge(c)) {
+                    log::warn(&format!("link: {e}"));
+                    return fire(link_reason(&e));
+                }
+                open_challenge = Some((c, now + cfg.challenge_timeout()));
+            }
+            _ => {}
+        }
         let msg = match session.recv(last_ok + cfg.timeout()) {
             Ok(m) => m,
             Err(LinkError::Interrupted) => continue,
@@ -296,6 +354,16 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
         };
         let t = match msg {
             Message::Telemetry(t) => t,
+            Message::Response(sig) => match open_challenge.take() {
+                Some((c, _)) if challenge::verify(&ek, &c, &sig) => {
+                    next_challenge = Instant::now() + cfg.challenge_interval();
+                    continue;
+                }
+                _ => {
+                    log::warn("wrong or unexpected answer to the epoch key challenge");
+                    return fire(Reason::Challenge);
+                }
+            },
             _ => return fire(Reason::Protocol),
         };
         if let Err(r) = tracker.check(&t) {
@@ -328,6 +396,8 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
     outcome
 }
 
+const RECORD_SYNC_LIMIT: Duration = Duration::from_secs(2);
+
 /// STATUS: device result, configuration echo, then the device state against the record
 /// (PLAN.md C14). An accepted state is written to the record.
 fn check_status(
@@ -335,6 +405,7 @@ fn check_status(
     record: &mut Record,
     status: Message,
     device_cfg: &panicor_proto::app::Config,
+    nonce: &[u8; 16],
 ) -> Result<(), ArmError> {
     match status {
         Message::Status(s) if s.result != status_result::OK => {
@@ -354,12 +425,21 @@ fn check_status(
                 s.state.tamper_count,
                 state_flag::describe(s.state.flags)
             ));
-            if let Err(r) = record.check(&s.state) {
-                record.log(&cfg.system.record_dir, &format!("refused: {r}"));
-                return Err(ArmError::Device(r.to_string()));
+            let chain = match record.check(&s, nonce) {
+                Ok(c) => c,
+                Err(r) => {
+                    record.log(&cfg.system.record_dir, &format!("refused: {r}"));
+                    return Err(ArmError::Device(r.to_string()));
+                }
+            };
+            record.accept(&s.state, chain);
+            // Bounded (PLAN.md C17): a hanging disk must not block arming; if the write is
+            // lost, the pending nonce on disk still explains this session next time.
+            match record.store_bounded(&cfg.system.record_dir, RECORD_SYNC_LIMIT) {
+                Ok(true) => {}
+                Ok(false) => log::warn("device record not yet on disk after 2 s (the write goes on)"),
+                Err(e) => return Err(ArmError::Setup(e)),
             }
-            record.accept(&s.state);
-            record.store(&cfg.system.record_dir).map_err(ArmError::Setup)?;
         }
         _ => return Err(ArmError::Device("expected STATUS".into())),
     }

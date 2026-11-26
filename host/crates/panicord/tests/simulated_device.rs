@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use panicor_link::record::{chain_step, Record};
 use panicor_sim::testpki::TestPki;
 use panicor_sim::{Command, Quirks, SimHandle, Store};
 use panicord::config::Config;
@@ -46,6 +47,8 @@ device_identity = "{identity}"
 [link]
 timeout_ms = 120
 handshake_timeout_ms = 5000
+challenge_interval_ms = 600
+challenge_timeout_ms = 500
 [detection]
 frame_rate_hz = 50
 sensor_rate_hz = 100
@@ -357,7 +360,71 @@ fn unknown_session_refuses() {
         Quirks::default(),
         None,
     );
-    assert!(e.contains("session this host does not know"), "{e}");
+    assert!(e.contains("session this host did not start"), "{e}");
+}
+
+/// The record as a crash left it: the nonce of the previous own session is on disk, its
+/// accept was lost. `chain_nonce`: the nonce the device folded in (own or foreign);
+/// `prev_boot`: the device's boot count in that session.
+fn lost_write_store(p: &TestPki, chain_nonce: Option<[u8; 16]>, prev_boot: u32) -> Store {
+    let own = [0x5A; 16];
+    let id = panicor_link::parse_fingerprint(&p.device_identity).unwrap();
+    let mut r = Record::load(&p.record_dir, &id).unwrap();
+    r.begin(own).unwrap();
+    r.store(&p.record_dir).unwrap();
+    let mut s = p.device_store();
+    s.counters.session_count = 1;
+    s.counters.boot_count = prev_boot; // + this power-up
+    s.chain = chain_step(&[0; 32], &chain_nonce.unwrap_or(own), prev_boot);
+    s.session_boots = vec![prev_boot];
+    s
+}
+
+#[test]
+fn lost_record_write_is_explained_by_the_own_nonce() {
+    let r = start("lost-write", |p| lost_write_store(p, None, 1), Quirks::default(), None);
+    wait_armed(&r);
+    r.stop.store(true, Ordering::SeqCst);
+    assert_eq!(outcome(r).0.unwrap(), Outcome::Stopped);
+}
+
+#[test]
+fn foreign_session_after_own_attempt_refuses() {
+    // An own attempt is pending, but the device's session carries a nonce this host never
+    // wrote (a session with a copied host key).
+    let e = expect_arm_failure("foreign-after-own", |p| lost_write_store(p, Some([0x77; 16]), 1), Quirks::default(), None);
+    assert!(e.contains("session this host did not start"), "{e}");
+}
+
+#[test]
+fn power_up_elsewhere_is_seen_across_a_lost_write() {
+    // The own session's accept was lost and the device had been powered up twice before it.
+    let e = expect_arm_failure("boot-across-lost", |p| lost_write_store(p, None, 2), Quirks::default(), None);
+    assert!(e.contains("powered up outside this host"), "{e}");
+}
+
+#[test]
+fn unanswered_epoch_challenge_refuses_to_arm() {
+    let q = Quirks { ignore_challenge: true, ..Quirks::default() };
+    let e = expect_arm_failure("challenge-ignored", TestPki::device_store, q, None);
+    assert!(e.contains("not answered in time"), "{e}");
+}
+
+#[test]
+fn challenge_signed_by_another_key_refuses_to_arm() {
+    let q = Quirks { wrong_challenge_key: true, ..Quirks::default() };
+    let e = expect_arm_failure("challenge-wrong-key", TestPki::device_store, q, None);
+    assert!(e.contains("wrong answer"), "{e}");
+}
+
+#[test]
+fn epoch_challenge_unanswered_while_armed_triggers() {
+    let q = Quirks { answer_challenges: 2, ..Quirks::default() };
+    let r = start("challenge-armed", TestPki::device_store, q, None);
+    wait_armed(&r);
+    let (res, n) = outcome(r);
+    assert_eq!(res.unwrap(), Outcome::Triggered(Reason::Challenge));
+    assert_eq!(n, 1);
 }
 
 #[test]
@@ -419,6 +486,16 @@ fn config_echo_mismatch_refuses() {
 fn tampered_device_refuses() {
     let e = expect_arm_failure("tampered", TestPki::device_store, Quirks { tampered: true, ..Default::default() }, None);
     assert!(e.contains("tampering"), "{e}");
+}
+
+#[test]
+fn truncated_frame_before_hello_ack_is_survived() {
+    // The device's previous session ended in an aborted send: the host must not let that
+    // frame swallow the HELLO_ACK (HELLO retry with a fresh decoder).
+    let r = start("truncated", TestPki::device_store, Quirks { truncated_frame_before_ack: true, ..Default::default() }, None);
+    wait_armed(&r);
+    r.stop.store(true, Ordering::SeqCst);
+    assert_eq!(outcome(r).0.unwrap(), Outcome::Stopped);
 }
 
 #[test]

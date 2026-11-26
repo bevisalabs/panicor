@@ -14,6 +14,7 @@
 #include "rng.h"
 #include "sensor.h"
 #include "tamper.h"
+#include "challenge.h"
 #include "session.h"
 #include "store.h"
 #include "usb_link.h"
@@ -150,6 +151,7 @@ void app_main(void)
         ESP_LOGE(TAG, "keystore unavailable: %s", esp_err_to_name(ks));
     }
     ESP_ERROR_CHECK(sensor_init(session_notify_latch));
+    ESP_ERROR_CHECK(challenge_init());
     /* Before the link starts: a tampered device must never answer a session with OK. */
     tamper_init();
 

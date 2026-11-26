@@ -1,4 +1,4 @@
-# panicor wire protocol, version 4
+# panicor wire protocol, version 5
 
 All integers are little-endian. Both implementations (`host/crates/panicor-proto`,
 `firmware/components/panicor_core`) are tested against the vectors in
@@ -80,10 +80,12 @@ Every type has one fixed length; anything else is a protocol error.
 | Type | Name | Direction | Body length |
 |---|---|---|---|
 | `0x01` | TELEMETRY | device → host | 80 |
-| `0x02` | STATUS | device → host | 36 |
-| `0x10` | CONFIG | host → device | 32 |
+| `0x02` | STATUS | device → host | 132 |
+| `0x03` | RESPONSE | device → host | 73 |
+| `0x10` | CONFIG | host → device | 48 |
+| `0x11` | CHALLENGE | host → device | 32 |
 
-#### CONFIG (`0x10`, 32 bytes)
+#### CONFIG (`0x10`, 48 bytes)
 
 | Offset | Type | Field | Valid range |
 |---|---|---|---|
@@ -97,31 +99,64 @@ Every type has one fixed length; anything else is a protocol error.
 | 22 | u16 | `baseline_samples` | 1–1000 |
 | 24 | u32 | `sensor_timeout_ms` | 10–10 000 |
 | 28 | u32 | `mag_delta_cut`, 0.01 µT | 0 = off, else 1–50 000 |
+| 32 | 16 | `nonce`: random per session, see "Session chain" | any |
 
 At least one of the five thresholds must be non-zero.
 
-#### STATUS (`0x02`, 52 bytes)
+#### STATUS (`0x02`, 132 bytes)
 
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u8 | `result`: 0 ok, 1 invalid config, 2 sensor not ready, 3 tampered |
 | 1 | u8×3 | firmware version major, minor, patch |
-| 4 | 32 | echo of the CONFIG body as the device applied it |
-| 36 | u32 | `boot_count`: power-ups since COMMIT |
-| 40 | u32 | `session_count`: sessions since COMMIT, including this one |
-| 44 | u32 | `tamper_count`: tamper mesh events since COMMIT |
-| 48 | u16 | `flags`: 0 eFuse tamper marker, 1 Secure Boot, 2 flash encryption (release), 3 JTAG disabled, 4 secure download mode, 5 identity key in eFuse |
-| 50 | u16 | padding, 0 |
+| 4 | 48 | echo of the CONFIG body as the device applied it |
+| 52 | u32 | `boot_count`: power-ups since COMMIT |
+| 56 | u32 | `session_count`: sessions since COMMIT, including this one |
+| 60 | u32 | `tamper_count`: tamper mesh events since COMMIT |
+| 64 | u16 | `flags`: 0 eFuse tamper marker, 1 Secure Boot, 2 flash encryption (release), 3 JTAG disabled, 4 secure download mode, 5 identity key in eFuse |
+| 66 | u16 | padding, 0 |
+| 68 | 32 | `chain_before`: session chain before this session |
+| 100 | u32×8 | `recent_boots`: `boot_count` of the previous 8 sessions, oldest first (0 = none) |
+
+#### Session chain (PLAN.md C17)
+
+A session is counted when its CONFIG arrives (a session without CONFIG has no effect on the
+device). The device then updates, in one NVS write,
+
+    chain = SHA-256(chain ‖ nonce ‖ boot_count as u32 LE)      (all zero at COMMIT)
+
+and reports the chain and recent boot counts as they were *before* this session. The host
+writes each nonce durably to its device record (`pending`) before it sends CONFIG.
 
 The state is authenticated by the TLS session (EK signed the handshake). The host compares
-it with its device record before arming and refuses (PLAN.md C14):
+it with its device record before arming and refuses:
 - `tamper_count` other than the accepted one, or the eFuse marker without acceptance;
-- `boot_count` lower than recorded, or `session_count` not exactly recorded + 1 (rollback or
-  a session this host did not see);
-- `boot_count` more than recorded + 1 (powered up outside this host).
+- counters lower than recorded (rollback);
+- a session it did not start: the sessions since the last accepted one must be explained by an
+  in-order subset of its own pending nonces, i.e. folding them (with `recent_boots`) into the
+  recorded chain gives `chain_before`. A nonce this host never wrote (a copied host key)
+  cannot be explained;
+- a power-up outside this host: along that path and up to this session, `boot_count` may
+  rise by at most 1 per session.
 
-An accepted state is written to the record. `panicor-provision reconfirm` accepts the current
-counters after a check.
+So a host that crashed after the device counted a session, but before its own record write
+reached the disk, still arms; nothing an attacker can do without this host's disk matches.
+More than 8 unconfirmed attempts are refused. An accepted state is written to the record
+(fsync of file and directory, waiting at most 2 s before arming). `panicor-provision
+reconfirm` accepts the current state after a check.
+
+#### CHALLENGE (`0x11`, 32 bytes) and RESPONSE (`0x03`, 73 bytes)
+
+The host checks during the whole session that the epoch key which authenticated the handshake
+still answers (a device swapped in mid-session or logic that only relays session keys cannot
+sign). CHALLENGE carries 32 random bytes. The device signs
+`SHA-256("panicor-challenge-v1" ‖ challenge)` with the epoch key (ECDSA P-256) and answers
+RESPONSE: `u8` signature length (1–72), the DER signature, zero padding to 72 bytes.
+
+The host sends one challenge after the baseline, before arming, and then one every
+`challenge_interval_ms` (default 5000) after the previous correct answer; at most one is
+outstanding. The device signs in a task below the session priority, so TELEMETRY continues
+meanwhile.
 
 #### TELEMETRY (`0x01`, 80 bytes)
 
@@ -153,22 +188,31 @@ counters after a check.
 sequenceDiagram
   participant H as Host (panicord)
   participant D as Device
-  H->>D: HELLO(version 4, session)
+  H->>D: HELLO(version 5, session)
   D->>H: HELLO_ACK(ok)
   H-->D: TLS 1.3 handshake, mutual auth, pins checked
-  H->>D: CONFIG
-  D->>H: STATUS(ok, echo)
-  Note over H: echo must equal CONFIG, else arming fails
+  Note over H: nonce appended to the record's pending list, fsync
+  H->>D: CONFIG(nonce)
+  Note over D: session counted, chain updated (one NVS write)
+  D->>H: STATUS(ok, echo, chain_before, recent_boots)
+  Note over H: echo must equal CONFIG and the chain must be explained, else arming fails
   loop every 1/frame_rate_hz
     D->>H: TELEMETRY(seq n)
   end
   Note over D: first baseline_samples samples: state BASELINE
-  Note over H: first QUIET frame after BASELINE: ARMED
+  H->>D: CHALLENGE(32 random bytes)
+  D->>H: RESPONSE(EK signature)
+  Note over H: correct signature: ARMED
+  loop every challenge_interval_ms
+    H->>D: CHALLENGE
+    D->>H: RESPONSE
+  end
 ```
 
 Device rules:
 
-- CONFIG must arrive within 5 s after the handshake and only once per session.
+- CONFIG must arrive within 5 s after the handshake and only once per session; before it
+  nothing else is accepted, after it only CHALLENGE (one outstanding at a time).
 - On a MOTION or SENSOR_FAULT transition the device sends a TELEMETRY immediately, without
   waiting for the frame period. The state stays latched until the session ends.
 - Detection: for each sensor sample, a threshold counts as exceeded when its metric is strictly
@@ -197,7 +241,9 @@ Host rules while armed, each of which is a trigger:
 - no valid TELEMETRY within `timeout_ms` of the previous one,
 - `seq` not exactly previous + 1, `uptime_ms` going backwards,
 - `state` MOTION or SENSOR_FAULT, or BASELINE after the host has armed,
-- any TLS error, protocol error, EOF or I/O error on the serial device, a TLS close.
+- any TLS error, protocol error, EOF or I/O error on the serial device, a TLS close,
+- a RESPONSE that is not a valid epoch key signature over the outstanding challenge, a
+  RESPONSE without a challenge, or none within `challenge_timeout_ms` (default 2000).
 
 ## 3. Provisioning
 

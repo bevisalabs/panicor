@@ -41,7 +41,7 @@ fn one_message(name: &str) -> Message {
 #[test]
 fn link_vectors() {
     let v = panicor_proto::PROTOCOL_VERSION;
-    assert_eq!(v, 4);
+    assert_eq!(v, 5);
     assert_eq!(one_frame("link_hello_session"), (Kind::Hello, vec![v, 1]));
     assert_eq!(one_frame("link_hello_provision"), (Kind::Hello, vec![v, 2]));
     assert_eq!(one_frame("link_hello_ack_ok"), (Kind::HelloAck, vec![v, 1, 0]));
@@ -63,12 +63,16 @@ fn message_vectors() {
     let Message::Config(c) = one_message("msg_config") else { panic!() };
     assert_eq!((c.frame_rate_hz, c.sensor_rate_hz, c.debounce_samples), (50, 100, 3));
     assert_eq!(c.mag_delta_cut, 1000);
+    assert_eq!(c.nonce[0], 0xA0);
+    assert_eq!(c.nonce[15], 0xAF);
     assert!(c.validate().is_ok());
 
     let Message::Status(s) = one_message("msg_status") else { panic!() };
     assert_eq!(s.firmware, [1, 2, 3]);
     assert_eq!(s.config_echo, c.encode());
     assert_eq!((s.state.boot_count, s.state.session_count, s.state.tamper_count), (7, 42, 0));
+    assert_eq!((s.chain_before[0], s.chain_before[31]), (0x40, 0x5F));
+    assert_eq!(s.recent_boots, [0, 0, 5, 6, 6, 6, 7, 7]);
     assert_eq!(
         panicor_proto::app::state_flag::describe(s.state.flags),
         "secure-boot,flash-encryption,jtag-disabled,secure-download,efuse-identity"
@@ -92,6 +96,11 @@ fn message_vectors() {
     assert_eq!(t.state, DeviceState::SensorFault);
     assert_eq!(t.reasons, panicor_proto::app::reason::TAMPER);
     assert_eq!(panicor_proto::app::reason::describe(t.reasons), "tamper");
+
+    let Message::Challenge(c) = one_message("msg_challenge") else { panic!() };
+    assert_eq!((c[0], c[31]), (0x00, 0x1F));
+    let Message::Response(sig) = one_message("msg_response") else { panic!() };
+    assert_eq!((sig.len(), sig[0], sig[69]), (70, 0x30, 0x22));
 
     let Message::Telemetry(t) = one_message("msg_telemetry_magnetic") else { panic!() };
     assert_eq!(t.state, DeviceState::Motion);

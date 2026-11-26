@@ -53,6 +53,9 @@ write_config() { # $1 = output, $2 = pki dir
 [link]
 timeout_ms = 300
 handshake_timeout_ms = 5000
+# epoch key challenges often, so every armed scenario answers several (PLAN.md C17)
+challenge_interval_ms = 600
+challenge_timeout_ms = 500
 
 [detection]
 frame_rate_hz = 50
@@ -130,8 +133,8 @@ write_config "$work/panicor.toml" "$work/pki"
 # 4. Arm, then motion -> trigger (exit 3)
 rm -f "$PANICOR_SIM_MOTION" "$PANICOR_SIM_STALL"
 if arm "$work/panicor.toml" "$work/d-motion.log"; then
-    sleep 1
-    if kill -0 "$daemon_pid" 2>/dev/null; then ok "armed and stable for 1 s"; else bad "daemon died while armed"; fi
+    sleep 2.5
+    if kill -0 "$daemon_pid" 2>/dev/null; then ok "armed and stable for 2.5 s (epoch key challenges answered)"; else bad "daemon died while armed"; tail -5 "$work/d-motion.log"; fi
     t0=$(date +%s%N)
     touch "$PANICOR_SIM_MOTION"
     wait_exit "$daemon_pid" 5

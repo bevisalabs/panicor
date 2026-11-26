@@ -3,6 +3,7 @@
 #include <stdatomic.h>
 #include <string.h>
 
+#include "challenge.h"
 #include "epoch.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -237,9 +238,10 @@ static int write_all(tls_t *t, const uint8_t *b, size_t n)
     return 0;
 }
 
-/* Read until a full CONFIG arrived or the deadline passed. */
+/* Read until a full CONFIG arrived or the deadline passed (nothing else is accepted first). */
 static int read_config(tls_t *t, pc_config_t *cfg, uint8_t raw[PC_CONFIG_LEN])
 {
+    pc_host_msg_t m;
     pc_msg_rx_t rx;
     pc_msg_rx_init(&rx);
     set_deadline_ms(CONFIG_WAIT_MS);
@@ -256,11 +258,12 @@ static int read_config(tls_t *t, pc_config_t *cfg, uint8_t raw[PC_CONFIG_LEN])
             return r == 0 ? MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY : r;
         }
         size_t used;
-        pc_msg_rx_result_t res = pc_msg_rx_push(&rx, buf, (size_t)r, &used, cfg);
-        if (res == PC_MSG_RX_ERROR || (res == PC_MSG_RX_CONFIG && used != (size_t)r)) {
+        pc_msg_rx_result_t res = pc_msg_rx_push(&rx, buf, (size_t)r, &used, &m);
+        if (res == PC_MSG_RX_ERROR || res == PC_MSG_RX_CHALLENGE || (res == PC_MSG_RX_CONFIG && used != (size_t)r)) {
             return MBEDTLS_ERR_SSL_BAD_INPUT_DATA; /* trailing bytes: CONFIG only once */
         }
         if (res == PC_MSG_RX_CONFIG) {
+            *cfg = m.config;
             pc_config_encode(cfg, raw);
             return 0;
         }
@@ -278,6 +281,71 @@ static int send_telemetry(tls_t *t, uint32_t seq)
     return write_all(t, msg, n);
 }
 
+/* Count the session at CONFIG (PLAN.md C17): chain = SHA-256(chain || nonce || boot u32 LE).
+ * Fills the STATUS fields with the state before this session; one NVS write. */
+static int count_session(const uint8_t nonce[PC_NONCE_LEN], pc_status_t *st)
+{
+    store_session_t ss;
+    if (store_get_session(&ss) != ESP_OK) {
+        return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+    }
+    memcpy(st->chain_before, ss.chain, PC_CHAIN_LEN);
+    memcpy(st->recent_boots, ss.boots, sizeof(st->recent_boots));
+    uint8_t boot[4] = {(uint8_t)st->boot_count, (uint8_t)(st->boot_count >> 8), (uint8_t)(st->boot_count >> 16),
+                       (uint8_t)(st->boot_count >> 24)};
+    mbedtls_sha256_context h;
+    mbedtls_sha256_init(&h);
+    int r = mbedtls_sha256_starts(&h, 0);
+    r = r ? r : mbedtls_sha256_update(&h, ss.chain, PC_CHAIN_LEN);
+    r = r ? r : mbedtls_sha256_update(&h, nonce, PC_NONCE_LEN);
+    r = r ? r : mbedtls_sha256_update(&h, boot, sizeof(boot));
+    r = r ? r : mbedtls_sha256_finish(&h, ss.chain);
+    mbedtls_sha256_free(&h);
+    if (r != 0 || ss.count == UINT32_MAX) {
+        return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+    }
+    ss.count++;
+    memmove(ss.boots, ss.boots + 1, sizeof(ss.boots) - sizeof(ss.boots[0]));
+    ss.boots[STORE_RECENT_BOOTS - 1] = st->boot_count;
+    if (store_set_session(&ss) != ESP_OK) {
+        return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+    }
+    st->session_count = ss.count;
+    ESP_LOGI(TAG, "session %lu (boot %lu)", (unsigned long)ss.count, (unsigned long)st->boot_count);
+    return 0;
+}
+
+/* After CONFIG the host only sends CHALLENGE; returns 0, or an error that ends the session. */
+static int handle_host_data(pc_msg_rx_t *rx, const uint8_t *b, size_t n)
+{
+    while (n > 0) {
+        size_t used;
+        pc_host_msg_t m;
+        pc_msg_rx_result_t res = pc_msg_rx_push(rx, b, n, &used, &m);
+        if (res == PC_MSG_RX_ERROR || res == PC_MSG_RX_CONFIG) {
+            return MBEDTLS_ERR_SSL_UNEXPECTED_MESSAGE;
+        }
+        if (res == PC_MSG_RX_CHALLENGE && !challenge_submit(m.challenge)) {
+            return MBEDTLS_ERR_SSL_UNEXPECTED_MESSAGE; /* one at a time */
+        }
+        b += used;
+        n -= used;
+    }
+    return 0;
+}
+
+static int send_response(tls_t *t)
+{
+    uint8_t sig[PC_SIG_MAX], msg[2 + PC_RESPONSE_LEN];
+    size_t len = 0;
+    bool failed;
+    if (!challenge_take(sig, &len, &failed)) {
+        return failed ? MBEDTLS_ERR_SSL_INTERNAL_ERROR : 0;
+    }
+    size_t n = pc_msg_response(sig, len, msg);
+    return n ? write_all(t, msg, n) : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+}
+
 static int serve(tls_t *t)
 {
     pc_config_t cfg;
@@ -289,10 +357,14 @@ static int serve(tls_t *t)
     pc_status_t st = {
         .firmware = {FW_VERSION_MAJOR, FW_VERSION_MINOR, FW_VERSION_PATCH},
         .boot_count = store_counter(STORE_CNT_BOOT),
-        .session_count = store_counter(STORE_CNT_SESSION),
         .tamper_count = store_counter(STORE_CNT_TAMPER),
         .flags = secinfo_flags(),
     };
+    /* Counted before STATUS: the host expects every session with its nonce to be counted. */
+    r = count_session(cfg.nonce, &st);
+    if (r != 0) {
+        return r;
+    }
     memcpy(st.config_echo, raw, PC_CONFIG_LEN);
     if (!pc_config_valid(&cfg)) {
         st.result = PC_STATUS_INVALID_CONFIG;
@@ -321,7 +393,13 @@ static int serve(tls_t *t)
     uint32_t seq = 0;
     TickType_t next = xTaskGetTickCount();
     bool latch_sent = false;
+    pc_msg_rx_t rx;
+    pc_msg_rx_init(&rx);
     for (;;) {
+        r = send_response(t);
+        if (r != 0) {
+            return r;
+        }
         bool latch_now = atomic_exchange(&s_latched, false) && !latch_sent;
         if (latch_now || (int32_t)(next - xTaskGetTickCount()) <= 0) {
             r = send_telemetry(t, seq++);
@@ -334,12 +412,18 @@ static int serve(tls_t *t)
                 next = xTaskGetTickCount() + period; /* fell behind: do not burst */
             }
         }
-        /* Nothing is expected from the host any more: any data, close or error ends it. */
+        /* Only CHALLENGE is expected from the host; anything else, a close or an error ends it.
+         * The signer wakes this wait when a signature is ready. */
         s_bio.deadline = next;
-        uint8_t b[16];
+        uint8_t b[64];
         r = mbedtls_ssl_read(&t->ssl, b, sizeof(b));
-        if (r != MBEDTLS_ERR_SSL_TIMEOUT) {
-            return r > 0 ? MBEDTLS_ERR_SSL_UNEXPECTED_MESSAGE : (r == 0 ? MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY : r);
+        if (r > 0) {
+            r = handle_host_data(&rx, b, (size_t)r);
+            if (r != 0) {
+                return r;
+            }
+        } else if (r != MBEDTLS_ERR_SSL_TIMEOUT) {
+            return r == 0 ? MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY : r;
         }
     }
 }
@@ -364,10 +448,10 @@ bool session_run(void)
             ESP_LOGW(TAG, "host certificate is not the pinned one");
             r = MBEDTLS_ERR_X509_CERT_VERIFY_FAILED;
         } else if (r == 0) {
-            /* Counted before STATUS: the host expects every session it sees to be counted. */
-            uint32_t n = store_counter_inc(STORE_CNT_SESSION);
-            ESP_LOGI(TAG, "handshake ok, %s, session %lu", mbedtls_ssl_get_ciphersuite(&t.ssl), (unsigned long)n);
-            r = n ? serve(&t) : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+            ESP_LOGI(TAG, "handshake ok, %s", mbedtls_ssl_get_ciphersuite(&t.ssl));
+            challenge_begin(&t.key);
+            r = serve(&t);
+            challenge_end();
         }
         if (r != 0 && s_bio.end == END_NONE && r != MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
             ESP_LOGW(TAG, "session failed: -0x%04x", (unsigned)-r);

@@ -7,6 +7,9 @@ use std::time::Instant;
 use panicor_proto::link::{self, Decoder, Frame, HelloAck, Kind, Mode};
 
 use crate::serial::Port;
+
+/// Resend HELLO after this long without a HELLO_ACK.
+const HELLO_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
 use crate::LinkError;
 
 /// Link-framed connection. In session mode it doubles as the transport for rustls
@@ -62,15 +65,37 @@ impl<F: Read + Write + AsRawFd> Framed<F> {
     }
 
     /// Send HELLO and wait for HELLO_ACK until `deadline`.
+    ///
+    /// Until the device has seen the HELLO it may still be sending the previous session (the
+    /// host went away without the device noticing), possibly ending in a truncated frame whose
+    /// header would swallow the HELLO_ACK. So frames other than HELLO_ACK are skipped, garbage
+    /// is resynchronised, and without an answer the buffer is dropped and HELLO sent again
+    /// every HELLO_RETRY. The device restarts on every HELLO.
     pub fn hello(&mut self, mode: Mode, deadline: Instant) -> Result<(), LinkError> {
-        self.set_deadline(Some(deadline));
         let mut out = Vec::new();
         link::encode(Kind::Hello, &[panicor_proto::PROTOCOL_VERSION, mode as u8], &mut out)?;
-        self.port.write_all(&out).map_err(LinkError::Io)?;
-        let f = self.recv()?;
-        if f.kind != Kind::HelloAck {
-            return Err(LinkError::Unexpected("expected HELLO_ACK"));
-        }
+        let f = loop {
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(LinkError::Timeout);
+            }
+            self.decoder = Decoder::new();
+            self.port.write_all(&out).map_err(LinkError::Io)?;
+            self.set_deadline(Some((now + HELLO_RETRY).min(deadline)));
+            let ack = loop {
+                match self.recv() {
+                    Ok(f) if f.kind == Kind::HelloAck => break Some(f),
+                    Ok(_) => continue,
+                    Err(LinkError::Proto(_)) => self.decoder.resync(),
+                    Err(LinkError::Timeout) => break None,
+                    Err(e) => return Err(e),
+                }
+            };
+            if let Some(f) = ack {
+                break f;
+            }
+        };
+        self.set_deadline(Some(deadline));
         let ack = HelloAck::decode(&f.payload)?;
         if ack.version != panicor_proto::PROTOCOL_VERSION || ack.mode != mode as u8 {
             return Err(LinkError::Unexpected("HELLO_ACK does not match HELLO"));

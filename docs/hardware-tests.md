@@ -71,6 +71,17 @@ on the breakout pull-up, GPIO13–GPIO14 jumper for the mesh).
 | 4 | `system.watchdog = "/dev/watchdog0"`, then `kill -STOP` while armed | machine resets after `watchdog_timeout_s`; with systemd `RuntimeWatchdogSec` set, arming fails | |
 | 5 | Disarm with the watchdog configured | no reset (magic close works with this driver; check `nowayout`) | |
 | 6 | `OOMScoreAdjust` | `/proc/$(pidof panicord)/oom_score_adj` is -1000 | |
+| 7 | Power-cut the host 1 s after ARMED (PLAN C17), boot, arm again | arms without `reconfirm` (pending nonce explains the session); `.rec` has an empty `pending` afterwards | |
+| 8 | Same, but plug the dongle into a second machine with a copy of the host key in between | refused: "session this host did not start" | |
+
+### 1.6 Session chain and epoch key challenge (PLAN C17, protocol v5)
+
+| # | Test | Pass criterion | Result |
+|---|---|---|---|
+| 1 | Time of one EK signature in the signer task (log around `mbedtls_pk_sign`) | note it; well below `challenge_timeout_ms` (2000) | |
+| 2 | 50 Hz telemetry with `challenge_interval_ms = 1000` for 10 min | no sequence gap, no timeout: signing (priority 3) does not delay the link task | |
+| 3 | Time of the session NVS write at CONFIG (one 68-byte blob) | note it; STATUS still well within `handshake_timeout_ms` | |
+| 4 | Power-cut the dongle 100× right after CONFIG (relay) | every following session either arms or is refused as "did not start", never a corrupt NVS / crash loop | |
 
 ## 2. ESP32-C6 fallback (devkit only)
 

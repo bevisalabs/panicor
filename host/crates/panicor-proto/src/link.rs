@@ -102,8 +102,10 @@ impl HelloAck {
     }
 }
 
-/// Strict incremental decoder: any malformed header is an error, there is no resync.
-/// (Resynchronisation is only done on the device, which must survive host restarts.)
+/// Strict incremental decoder: any malformed header is an error. Only the host's HELLO phase
+/// resynchronises ([`Decoder::resync`], or a fresh decoder on a HELLO retry): before
+/// HELLO_ACK the device may still be sending the previous session; inside a session there
+/// is no resync.
 #[derive(Debug, Default)]
 pub struct Decoder {
     buf: Vec<u8>,
@@ -116,6 +118,14 @@ impl Decoder {
 
     pub fn push(&mut self, data: &[u8]) {
         self.buf.extend_from_slice(data);
+    }
+
+    /// Drop at least one byte, then everything up to the next possible frame start (MAGIC).
+    pub fn resync(&mut self) {
+        let start = (1..self.buf.len())
+            .find(|&i| self.buf[i] == MAGIC[0] && self.buf.get(i + 1).is_none_or(|&b| b == MAGIC[1]))
+            .unwrap_or(self.buf.len());
+        self.buf.drain(..start);
     }
 
     /// Bytes buffered but not yet returned as a frame.
@@ -153,6 +163,30 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resync_finds_the_next_frame() {
+        let mut wire = vec![0x17, 0x03, MAGIC[0], 0x00, 0xff];
+        encode(Kind::HelloAck, &[2, 1, 0], &mut wire).unwrap();
+        let mut d = Decoder::new();
+        d.push(&wire);
+        let mut skipped = 0;
+        let f = loop {
+            match d.next_frame() {
+                Ok(Some(f)) => break f,
+                Ok(None) => panic!("frame expected"),
+                Err(_) => {
+                    d.resync();
+                    skipped += 1;
+                }
+            }
+        };
+        assert_eq!(f.kind, Kind::HelloAck);
+        assert!(skipped >= 1);
+        d.push(&[MAGIC[0]]);
+        d.resync();
+        assert_eq!(d.pending(), 0, "a lone byte is dropped");
+    }
 
     #[test]
     fn roundtrip_and_split_delivery() {

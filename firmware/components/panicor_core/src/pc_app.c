@@ -62,6 +62,7 @@ void pc_config_encode(const pc_config_t *c, uint8_t b[PC_CONFIG_LEN])
     w16(b + 22, c->baseline_samples);
     w32(b + 24, c->sensor_timeout_ms);
     w32(b + 28, c->mag_delta_cut);
+    memcpy(b + 32, c->nonce, PC_NONCE_LEN);
 }
 
 void pc_config_decode(const uint8_t b[PC_CONFIG_LEN], pc_config_t *c)
@@ -76,6 +77,7 @@ void pc_config_decode(const uint8_t b[PC_CONFIG_LEN], pc_config_t *c)
     c->baseline_samples = r16(b + 22);
     c->sensor_timeout_ms = r32(b + 24);
     c->mag_delta_cut = r32(b + 28);
+    memcpy(c->nonce, b + 32, PC_NONCE_LEN);
 }
 
 void pc_status_encode(const pc_status_t *s, uint8_t b[PC_STATUS_LEN])
@@ -89,6 +91,10 @@ void pc_status_encode(const pc_status_t *s, uint8_t b[PC_STATUS_LEN])
     w32(o + 8, s->tamper_count);
     w16(o + 12, s->flags);
     w16(o + 14, 0);
+    memcpy(o + 16, s->chain_before, PC_CHAIN_LEN);
+    for (int i = 0; i < PC_RECENT_BOOTS; i++) {
+        w32(o + 16 + PC_CHAIN_LEN + 4 * i, s->recent_boots[i]);
+    }
 }
 
 void pc_telemetry_encode(const pc_telemetry_t *t, uint8_t b[PC_TELEMETRY_LEN])
@@ -153,29 +159,62 @@ size_t pc_msg_telemetry(const pc_telemetry_t *t, uint8_t out[2 + PC_TELEMETRY_LE
     return 2 + PC_TELEMETRY_LEN;
 }
 
+size_t pc_msg_response(const uint8_t *sig, size_t sig_len, uint8_t out[2 + PC_RESPONSE_LEN])
+{
+    if (sig_len == 0 || sig_len > PC_SIG_MAX) {
+        return 0;
+    }
+    out[0] = PC_MSG_RESPONSE;
+    out[1] = PC_RESPONSE_LEN;
+    out[2] = (uint8_t)sig_len;
+    memcpy(out + 3, sig, sig_len);
+    memset(out + 3 + sig_len, 0, PC_SIG_MAX - sig_len);
+    return 2 + PC_RESPONSE_LEN;
+}
+
+static size_t host_msg_len(uint8_t type)
+{
+    switch (type) {
+    case PC_MSG_CONFIG:
+        return PC_CONFIG_LEN;
+    case PC_MSG_CHALLENGE:
+        return PC_CHALLENGE_LEN;
+    default:
+        return 0;
+    }
+}
+
 void pc_msg_rx_init(pc_msg_rx_t *rx)
 {
     rx->have = 0;
 }
 
 pc_msg_rx_result_t pc_msg_rx_push(pc_msg_rx_t *rx, const uint8_t *data, size_t len, size_t *consumed,
-                                  pc_config_t *out)
+                                  pc_host_msg_t *out)
 {
     size_t i = 0;
     *consumed = 0;
     while (i < len) {
         rx->buf[rx->have++] = data[i++];
-        if (rx->have == 1 && rx->buf[0] != PC_MSG_CONFIG) {
+        size_t want = host_msg_len(rx->buf[0]);
+        if (rx->have == 1 && want == 0) {
             return PC_MSG_RX_ERROR;
         }
-        if (rx->have == 2 && rx->buf[1] != PC_CONFIG_LEN) {
+        if (rx->have == 2 && rx->buf[1] != want) {
             return PC_MSG_RX_ERROR;
         }
-        if (rx->have == 2 + PC_CONFIG_LEN) {
-            pc_config_decode(rx->buf + 2, out);
+        if (rx->have == 2 + want) {
+            pc_msg_rx_result_t res;
+            if (rx->buf[0] == PC_MSG_CONFIG) {
+                pc_config_decode(rx->buf + 2, &out->config);
+                res = PC_MSG_RX_CONFIG;
+            } else {
+                memcpy(out->challenge, rx->buf + 2, PC_CHALLENGE_LEN);
+                res = PC_MSG_RX_CHALLENGE;
+            }
             rx->have = 0;
             *consumed = i;
-            return PC_MSG_RX_CONFIG;
+            return res;
         }
     }
     *consumed = i;

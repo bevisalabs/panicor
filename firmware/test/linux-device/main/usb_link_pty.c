@@ -115,7 +115,9 @@ esp_err_t usb_link_send(uint8_t kind, const uint8_t *payload, size_t len, TickTy
             off += (size_t)w;
             continue;
         }
-        if (w < 0 && errno != EAGAIN) {
+        /* EINTR: the FreeRTOS POSIX port switches tasks with signals. */
+        if (w < 0 && errno != EAGAIN && errno != EINTR) {
+            ESP_LOGW(TAG, "write: %s", strerror(errno));
             return ESP_FAIL;
         }
         if ((int32_t)(end - xTaskGetTickCount()) <= 0) {
