@@ -39,7 +39,8 @@ fn enroll_then_arm() {
     std::thread::sleep(Duration::from_millis(150));
     let snippet = panicor_provision::config_snippet(&dir, &enrolled, &sim.path);
     let cfg = Config::parse(&format!(
-        "dry_run = true\n{snippet}\n[trigger]\ndm_crypt = \"none\"\n[system]\nmlock = false\n"
+        "dry_run = true\n{snippet}\n[trigger]\ndm_crypt = \"none\"\n[system]\nmlock = false\nstate_dir = \"{}\"\n",
+        dir.join("run").display()
     ))
     .unwrap();
     let (etx, erx) = mpsc::channel();

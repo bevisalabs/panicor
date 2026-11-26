@@ -135,11 +135,23 @@ pub struct System {
     pub inhibit_suspend: bool,
     /// mlockall(); failing to lock is fatal unless dry_run.
     pub mlock: bool,
+    /// Per-boot directory for the armed marker (guard.rs).
+    pub state_dir: PathBuf,
+    /// Hardware watchdog device, e.g. "/dev/watchdog0". Optional; if set and it cannot be
+    /// opened, arming fails.
+    pub watchdog: Option<PathBuf>,
+    pub watchdog_timeout_s: u32,
 }
 
 impl Default for System {
     fn default() -> Self {
-        Self { inhibit_suspend: false, mlock: true }
+        Self {
+            inhibit_suspend: false,
+            mlock: true,
+            state_dir: "/run/panicor".into(),
+            watchdog: None,
+            watchdog_timeout_s: 5,
+        }
     }
 }
 
@@ -157,6 +169,9 @@ impl Config {
 
     pub fn validate(&self) -> Result<(), String> {
         self.device_config().validate().map_err(|e| e.to_string())?;
+        if !(2..=60).contains(&self.system.watchdog_timeout_s) {
+            return Err("system.watchdog_timeout_s must be 2..=60".into());
+        }
         self.device_pin()?;
         let period_ms = 1000 / u32::from(self.detection.frame_rate_hz);
         if self.link.timeout_ms < 2 * period_ms.max(5) || self.link.timeout_ms > 10_000 {

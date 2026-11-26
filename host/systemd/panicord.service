@@ -16,6 +16,13 @@ RestartPreventExitStatus=1 3
 # it triggers. Stop the unit before a planned reboot or power off.
 KillSignal=SIGTERM
 TimeoutStopSec=5s
+# Never the OOM killer's choice: a killed daemon cannot trigger (the restarted one triggers
+# because of the armed marker in /run/panicor, but only after RestartSec).
+OOMScoreAdjust=-1000
+# Armed marker (system.state_dir); kept across restarts of the unit, gone on reboot.
+RuntimeDirectory=panicor
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 
 # Needs root for reboot(2), /dev/mapper/control and mlockall; everything else is locked down.
 User=root
@@ -34,6 +41,8 @@ SystemCallArchitectures=native
 CapabilityBoundingSet=CAP_SYS_BOOT CAP_SYS_ADMIN CAP_IPC_LOCK CAP_DAC_OVERRIDE
 DeviceAllow=/dev/mapper/control rw
 DeviceAllow=char-ttyACM rw
+# Only used if system.watchdog is set.
+DeviceAllow=/dev/watchdog0 rw
 ReadOnlyPaths=/etc/panicor
 
 [Install]

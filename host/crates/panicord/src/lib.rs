@@ -8,6 +8,7 @@ pub mod clock;
 pub mod config;
 pub mod daemon;
 pub mod dmcrypt;
+pub mod guard;
 pub mod inhibit;
 pub mod log;
 pub mod shutdown;

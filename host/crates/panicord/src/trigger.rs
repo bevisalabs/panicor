@@ -29,6 +29,7 @@ pub enum Reason {
     Clock = 9,
     PeerClosed = 10,
     Shutdown = 11,
+    DaemonDied = 12,
 }
 
 impl Reason {
@@ -45,6 +46,7 @@ impl Reason {
             Self::Clock => "device uptime went backwards",
             Self::PeerClosed => "device closed the session",
             Self::Shutdown => "stop signal during a system shutdown or reboot (or not ruled out)",
+            Self::DaemonDied => "previous panicord ended while armed (crash, kill or OOM)",
         }
     }
 
@@ -61,6 +63,7 @@ impl Reason {
             9 => Self::Clock,
             10 => Self::PeerClosed,
             11 => Self::Shutdown,
+            12 => Self::DaemonDied,
             _ => return None,
         })
     }

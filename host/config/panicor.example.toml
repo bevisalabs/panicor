@@ -46,3 +46,13 @@ deadline_ms = 100
 # unprotected and the resume triggers a power off.
 inhibit_suspend = false
 mlock = true
+# Armed marker: exists while armed. If panicord dies while armed (crash, kill, OOM killer),
+# the next start finds it and triggers instead of arming again. Must be a per-boot tmpfs
+# directory (systemd creates it: RuntimeDirectory=panicor).
+state_dir = "/run/panicor"
+# Optional hardware watchdog: fed while armed, so a killed or frozen panicord resets the
+# machine. If set and it cannot be opened, arming fails. Not usable if systemd already holds
+# it (RuntimeWatchdogSec=). With a "nowayout" driver every disarm ends in a reset after the
+# timeout. A watchdog reset is a reset, not the key wipe: prefer it as a last resort.
+# watchdog = "/dev/watchdog0"
+watchdog_timeout_s = 5

@@ -56,7 +56,7 @@ changes over a few decimetres (steel, cables). Fifth threshold in CONFIG, new re
 Done: `mag_delta_cut` (default 10 µT) on the uncalibrated field, reason bit 8 `magnetic`.
 Still to measure on the devkit: noise of the field delta and the false-trigger rate.
 
-## 5. Host: the daemon dies quietly — planned (PLAN C13)
+## 5. Host: the daemon dies quietly — done (PLAN C13)
 
 **Attack.** If `panicord` dies without running its trigger path (OOM killer, crash, SIGKILL)
 or is frozen (SIGSTOP), nothing powers off. systemd restarts it after 2 s and it arms again
@@ -67,6 +67,10 @@ with a new baseline at the new place.
 - Armed marker in `/run/panicor`: a new instance that finds it triggers instead of arming.
 - Hardware watchdog (`/dev/watchdog*`), opened while armed and fed by the monitor thread;
   magic close on a clean disarm. Covers crash and freeze.
+
+Done: all three (`guard.rs`, `system.state_dir`, `system.watchdog`). Remaining gap: without
+the watchdog, nothing watches during the 2 s until the restart, and a watchdog reset does
+not wipe the dm-crypt key.
 
 ## 6. Host: other ways around the trigger — partly done
 

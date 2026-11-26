@@ -20,6 +20,7 @@ use panicor_link::LinkError;
 use panicor_proto::app::{reason, status_result, DeviceState, Message, Telemetry};
 
 use crate::config::Config;
+use crate::guard::{ArmedMarker, HwWatchdog, Watchdog};
 use crate::trigger::{PowerOff, Reason, Trigger, WipeStage};
 use crate::{clock, inhibit, log, shutdown};
 
@@ -136,6 +137,17 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
     );
     log::info(&format!("key wipe stage: {}", trigger.describe_wipe()));
 
+    // A marker left behind means the previous instance died while armed: the machine may
+    // have been moved meanwhile, so do not arm again with a new baseline.
+    let state_dir = &cfg.system.state_dir;
+    if ArmedMarker::left_behind(state_dir) {
+        log::warn("previous panicord ended while armed (crash, kill or OOM): triggering");
+        trigger.fire(Reason::DaemonDied);
+        // Only reached in a dry run: clear it, so the next dry run arms again.
+        let _ = ArmedMarker::clear_left_behind(state_dir);
+        return Ok(Outcome::Triggered(trigger.fired().unwrap_or(Reason::DaemonDied)));
+    }
+
     // --- connect ---
     let port = panicor_link::serial::open_tty(&cfg.device)
         .map_err(|e| ArmError::Setup(format!("{}: {e}", cfg.device.display())))?;
@@ -209,7 +221,24 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
     }
 
     // --- armed ---
-    let monitor = Monitor::start(trigger.clone(), cfg.timeout());
+    // Watchdog before the marker: if it cannot be opened, nothing is left behind.
+    let watchdog: Option<Arc<dyn Watchdog>> = match &cfg.system.watchdog {
+        Some(path) => Some(Arc::new(
+            HwWatchdog::open(path, cfg.system.watchdog_timeout_s)
+                .map_err(|e| ArmError::Setup(format!("watchdog {}: {e}", path.display())))?,
+        )),
+        None => None,
+    };
+    let marker = match ArmedMarker::set(state_dir) {
+        Ok(m) => m,
+        Err(e) => {
+            if let Some(w) = &watchdog {
+                w.close();
+            }
+            return Err(ArmError::Setup(format!("armed marker in {}: {e}", state_dir.display())));
+        }
+    };
+    let monitor = Monitor::start(trigger.clone(), cfg.timeout(), watchdog.clone());
     let _inhibitor = if cfg.system.inhibit_suspend {
         match inhibit::Inhibitor::acquire() {
             Ok(i) => Some(i),
@@ -232,7 +261,8 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
         trigger.fire(r);
         Ok(Outcome::Triggered(trigger.fired().unwrap_or(r)))
     };
-    loop {
+    // Every return from here is an orderly end (a real trigger never gets back here).
+    let mut armed_loop = || -> Result<Outcome, ArmError> { loop {
         if deps.stop.load(Ordering::SeqCst) {
             monitor.stop();
             // systemd sends this same SIGTERM for every reboot and power off, including ones
@@ -287,7 +317,16 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
         last_ok = Instant::now();
         monitor.feed();
         log_frame(&t);
+    } };
+    let outcome = armed_loop();
+    monitor.stop();
+    if let Some(w) = &watchdog {
+        w.close();
     }
+    if let Err(e) = marker.clear() {
+        log::warn(&format!("removing the armed marker: {e} (the next start will trigger)"));
+    }
+    outcome
 }
 
 /// Independent liveness check on CLOCK_BOOTTIME: fires even if the main thread is stuck
@@ -302,15 +341,23 @@ struct MonitorState {
 }
 
 impl Monitor {
-    fn start(trigger: Arc<Trigger>, timeout: Duration) -> Self {
+    fn start(trigger: Arc<Trigger>, timeout: Duration, watchdog: Option<Arc<dyn Watchdog>>) -> Self {
         let state = Arc::new(MonitorState { last_ok_ns: AtomicU64::new(clock::boottime_ns()), stop: AtomicBool::new(false) });
         let s = state.clone();
         let tick = (timeout / 10).clamp(Duration::from_millis(2), Duration::from_millis(20));
         let limit = (timeout + tick).as_nanos() as u64;
         let _ = thread::Builder::new().name("panicor-monitor".into()).spawn(move || {
             let mut suspend_ref = clock::suspended_ns();
+            let mut fed = Instant::now();
             while !s.stop.load(Ordering::SeqCst) {
                 thread::sleep(tick);
+                // Fed from this thread: a frozen or killed process stops feeding.
+                if let Some(w) = &watchdog {
+                    if fed.elapsed() >= Duration::from_millis(500) {
+                        w.feed();
+                        fed = Instant::now();
+                    }
+                }
                 let slept = clock::suspended_ns();
                 if slept > suspend_ref + 500_000_000 {
                     log::warn("system was suspended while armed");

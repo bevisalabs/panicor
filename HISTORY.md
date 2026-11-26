@@ -2,6 +2,21 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2026-11-26 — A dying panicord no longer disarms quietly (TODO-SEC 5)
+
+**Before:** if `panicord` died while armed (OOM killer, crash, SIGKILL) or was frozen
+(SIGSTOP), nothing powered off. systemd restarted it after 2 s, and it armed again with a
+new baseline wherever the machine now was.
+
+**Now:**
+- `OOMScoreAdjust=-1000` in the unit.
+- An armed marker in `/run/panicor` (RuntimeDirectory, kept across restarts) exists exactly
+  while armed and is removed only on an orderly end. A start that finds it fires the new
+  reason `DaemonDied` instead of arming.
+- An optional hardware watchdog (`system.watchdog`) is opened at arming and fed by the
+  monitor thread, so a killed or frozen process resets the machine. If it is configured but
+  cannot be opened, arming fails.
+
 ## 2026-11-26 — Magnetic threshold against moving without rotating (TODO-SEC 4, protocol v3)
 
 **Before:** translation was only seen through linear acceleration (400 mm/s² with

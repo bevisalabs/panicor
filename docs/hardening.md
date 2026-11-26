@@ -22,6 +22,8 @@
 | Reading the provisioning data from flash | Flash encryption and NVS encryption |
 | Re-provisioning a stolen dongle over USB | `COMMIT` is final: provisioning mode refuses after commit; there is no USB command to undo it |
 | Opening the potted dongle to feed the SoC fake sensor data | BNO085 under the module (bus = one via per signal between the packages) and a tamper mesh on an inner layer around it (PCB `h2-module-bottom-bno`). The firmware drives a random pattern through the mesh at boot and every 200 ms; a cut or short latches SENSOR_FAULT (tamper) while armed and is stored permanently in NVS, so the device refuses all later sessions (STATUS "tampered") |
+| Moving the machine without rotating it | Fifth threshold `mag_delta_cut` on the magnetic field vector against the baseline (protocol v3) |
+| Killing or freezing `panicord` while armed (OOM killer, crash, SIGKILL, SIGSTOP) | `OOMScoreAdjust=-1000`; an armed marker in `/run/panicor` makes the restarted daemon trigger instead of arming with a new baseline; optional hardware watchdog (`system.watchdog`) fed by the monitor thread resets the machine if the process dies or freezes |
 | Accidental key burn during enrolment | GENKEY needs the "burn confirmed" flag (`enroll --burn-ecdsa-key`); the device refuses without it, and an existing key is never replaced |
 
 Remaining risks:
@@ -45,6 +47,9 @@ Remaining risks:
   check fails.
 - **Software keystore** (development only): the key is in flash. With flash and NVS encryption
   it is protected against flash readout, but not against code running on the chip.
+- **Daemon death:** between a kill and the restart (`RestartSec=2s`) nothing watches the
+  machine; without the hardware watchdog the trigger comes only with the restart. A watchdog
+  reset is a reset, not the dm-crypt key wipe.
 - **The host is the trust anchor.** `panicord` runs as root; `/etc/panicor/host.key` must be
   readable by root only. Keep `ca.key` offline after enrolling (panicor-provision prints this
   reminder).

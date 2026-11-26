@@ -388,7 +388,7 @@ flowchart LR
     one via each; crystal pre-routed (XI 4.5, XO 3.8 mm; Y1 rotated 180°, it crossed
     before); mesh 352/437 cells. Open: the reset cause after the command reset and the
     sleep/wake behaviour on the devkit (C0/C8).
-- [ ] C13. **TODO-SEC.md items 4 and 5** (requested 2026-11-26).
+- [x] C13. **TODO-SEC.md items 4 and 5** (requested 2026-11-26).
   - Item 4, magnetic threshold (translation without rotation):
     1. [x] Protocol v3 (breaking, version byte 3): CONFIG 32 bytes with `mag_delta_cut` u32
            at offset 28 (0.01 µT, 0 = off, else 1–50 000); STATUS 36 bytes; TELEMETRY 80
@@ -405,17 +405,21 @@ flowchart LR
            firmware H2/C6. VERIFY on the devkit: report 0x0F layout (16 bytes, Q4) and the
            real noise of the field delta.
   - Item 5, daemon dies quietly:
-    4. [ ] Unit: `OOMScoreAdjust=-1000`, `RuntimeDirectory=panicor` with
+    4. [x] Unit: `OOMScoreAdjust=-1000`, `RuntimeDirectory=panicor` with
            `RuntimeDirectoryPreserve=yes`.
-    5. [ ] Armed marker `/run/panicor/armed`, written when armed, removed on a clean
+    5. [x] Armed marker `/run/panicor/armed`, written when armed, removed on a clean
            disarm. A start that finds it fires `Reason::DaemonDied` (new trigger reason)
            instead of arming. Test with the simulator (marker present -> triggered, no arm).
-    6. [ ] Hardware watchdog (`[system] watchdog = "/dev/watchdog0"`, optional): opened when
+    6. [x] Hardware watchdog (`[system] watchdog = "/dev/watchdog0"`, optional): opened when
            armed, timeout set, fed by the monitor thread, magic close on a clean disarm.
            Configured but not openable (e.g. held by systemd's RuntimeWatchdogSec) =
            arming fails. A fake for tests behind a trait.
-    7. [ ] Docs (`protocol.md`, README/config example, `hardening.md`), HISTORY.md,
+    7. [x] Docs (`protocol.md`, README/config example, `hardening.md`), HISTORY.md,
            TODO-SEC.md status; all tests, interop, firmware builds.
+  - Done 2026-11-26: cargo test (25 simulator tests, 3 new) and clippy clean; interop 16/16
+    (new: SIGKILL while armed -> restart triggers). Known flake: in about 1 of 3 interop
+    runs the enrolment right after a device restart (step 9) times out after PROV cmd 4;
+    reruns pass. Not yet on a real watchdog device.
 - [ ] C8. **Tests**:
   - `cargo test --workspace`;
   - `make -C firmware/components/panicor_core/test`;

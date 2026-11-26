@@ -28,7 +28,12 @@ fn tmp(name: &str) -> PathBuf {
     d
 }
 
-fn config(pki: &TestPki, device: &Path, pin: &str) -> Config {
+/// Per-test directory for the armed marker (inside the test's tmp dir, not wiped again).
+fn state_dir(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join(name).join("run")
+}
+
+fn config(pki: &TestPki, device: &Path, pin: &str, state: &Path, extra: &str) -> Config {
     let text = format!(
         r#"
 device = "{dev}"
@@ -50,7 +55,10 @@ dm_crypt = "none"
 deadline_ms = 50
 [system]
 mlock = false
+state_dir = "{state}"
+{extra}
 "#,
+        state = state.display(),
         dev = device.display(),
         ca = pki.ca_cert.display(),
         hc = pki.host_cert.display(),
@@ -74,9 +82,20 @@ const SHUTTING_DOWN: u8 = 1;
 const UNKNOWN: u8 = 2;
 
 fn start(name: &str, store: impl FnOnce(&TestPki) -> Store, quirks: Quirks, pin: Option<&str>) -> Run {
+    start_with(name, store, quirks, pin, "")
+}
+
+/// `extra`: additional lines for the [system] section.
+fn start_with(
+    name: &str,
+    store: impl FnOnce(&TestPki) -> Store,
+    quirks: Quirks,
+    pin: Option<&str>,
+    extra: &str,
+) -> Run {
     let pki = TestPki::generate(&tmp(name));
     let sim = panicor_sim::spawn(store(&pki), quirks).unwrap();
-    let cfg = config(&pki, &sim.path, pin.unwrap_or(&pki.device_fingerprint));
+    let cfg = config(&pki, &sim.path, pin.unwrap_or(&pki.device_fingerprint), &state_dir(name), extra);
     let (etx, erx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let power_offs = Arc::new(AtomicUsize::new(0));
@@ -306,4 +325,66 @@ fn endless_baseline_refuses() {
         None,
     );
     assert!(e.contains("baseline"), "{e}");
+}
+
+// --- daemon death while armed (TODO-SEC.md item 5) ---
+
+#[test]
+fn marker_exists_while_armed_and_is_removed_on_disarm() {
+    let r = armed("marker-disarm");
+    settle(&r);
+    assert!(state_dir("marker-disarm").join("armed").exists(), "marker while armed");
+    r.stop.store(true, Ordering::SeqCst);
+    let (res, n) = outcome(r);
+    assert_eq!(res.unwrap(), Outcome::Stopped);
+    assert_eq!(n, 0);
+    assert!(!state_dir("marker-disarm").join("armed").exists(), "marker removed on disarm");
+}
+
+#[test]
+fn marker_left_behind_triggers_instead_of_arming() {
+    let name = "marker-left";
+    let dir = state_dir(name);
+    // A marker as a killed instance leaves it (start_with() would wipe the test dir).
+    let _ = std::fs::remove_dir_all(Path::new(env!("CARGO_TARGET_TMPDIR")).join(name));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("armed"), b"4242\n").unwrap();
+    let r = start_with_kept(name, &dir);
+    let (res, n) = outcome(r);
+    assert_eq!(res.unwrap(), Outcome::Triggered(Reason::DaemonDied));
+    assert_eq!(n, 1, "exactly one power off");
+    assert!(!dir.join("armed").exists(), "dry run clears the marker after acting on it");
+}
+
+/// Like start(), but keeps an existing state dir (the marker planted by the test).
+fn start_with_kept(name: &str, state: &Path) -> Run {
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name).join("pki");
+    std::fs::create_dir_all(&base).unwrap();
+    let pki = TestPki::generate(&base);
+    let sim = panicor_sim::spawn(TestPki::device_store(&pki), Quirks::default()).unwrap();
+    let cfg = config(&pki, &sim.path, &pki.device_fingerprint, state, "");
+    let (etx, erx) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let power_offs = Arc::new(AtomicUsize::new(0));
+    let shutdown = Arc::new(AtomicU8::new(NOT_SHUTTING_DOWN));
+    let deps = Deps {
+        power: Box::new(Probe(power_offs.clone())),
+        stop: stop.clone(),
+        shutdown: Box::new(|| Ok(false)),
+        events: Some(etx),
+        telemetry_out: None,
+    };
+    let daemon = thread::spawn(move || daemon::run(&cfg, deps));
+    Run { sim, daemon, events: erx, stop, shutdown, power_offs }
+}
+
+#[test]
+fn configured_watchdog_that_cannot_be_opened_refuses() {
+    let name = "watchdog-missing";
+    let r = start_with(name, TestPki::device_store, Quirks::default(), None, "watchdog = \"/nonexistent/watchdog0\"");
+    let (res, n) = outcome(r);
+    assert_eq!(n, 0, "arming failures must never power off");
+    let e = res.expect_err("arming must fail").to_string();
+    assert!(e.contains("watchdog"), "{e}");
+    assert!(!state_dir(name).join("armed").exists(), "no marker after a failed arming");
 }

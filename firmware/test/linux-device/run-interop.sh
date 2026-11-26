@@ -5,7 +5,8 @@
 #
 # Scenarios: blank INFO, enroll, locked re-provisioning, arm + motion trigger, arm + sensor
 # stall trigger, arm + SIGTERM disarm, foreign host identity, arm + device kill trigger,
-# tamper mesh cut while armed + refused re-arming.
+# daemon SIGKILL while armed + restart triggers, tamper mesh cut while armed + refused
+# re-arming.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -68,6 +69,7 @@ deadline_ms = 100
 [system]
 inhibit_suspend = false
 mlock = false
+state_dir = "$work/run"
 EOF
     } >"$1"
 }
@@ -190,6 +192,23 @@ else
     after=$(grep -ac "handshake failed" "$work/device.log" || true)
     [ "$rc" = 2 ] && [ "$after" -gt "$before" ] && ok "same-CA host certificate without pin refused by the device" \
         || { bad "twin host (rc=$rc)"; tail -5 "$work/d-twin.log"; }
+fi
+
+# 7c. Daemon killed while armed (SIGKILL, like the OOM killer) -> the next start triggers
+#     instead of arming again
+if arm "$work/panicor.toml" "$work/d-sigkill.log"; then
+    kill -KILL "$daemon_pid"
+    wait "$daemon_pid" 2>/dev/null || true
+    [ -e "$work/run/armed" ] && ok "armed marker left behind by the killed daemon" || bad "no armed marker after SIGKILL"
+    "$bin/panicord" --config "$work/panicor.toml" >"$work/d-after-kill.log" 2>&1 &
+    daemon_pid=$!
+    wait_exit "$daemon_pid" 10
+    [ "$rc" = 3 ] && grep -q "previous panicord ended while armed" "$work/d-after-kill.log" \
+        && ! grep -q "ARMED" "$work/d-after-kill.log" && ok "restart after SIGKILL triggers instead of arming" \
+        || { bad "restart after SIGKILL (rc=$rc)"; tail -5 "$work/d-after-kill.log"; }
+    sleep 0.3   # the device notices the dropped session
+else
+    bad "arming failed (sigkill)"; cat "$work/d-sigkill.log"
 fi
 
 # 8. Device disappears while armed -> trigger
