@@ -1,0 +1,139 @@
+# Hardware test plan
+
+Everything that so far is only built, simulated or read from documentation, and has to be
+checked on real hardware. Each test names its pass criterion and where it comes from
+(`PLAN.md` step, `TODO-SEC.md` item, or a VERIFY note). Fill in the result column as you go.
+
+**Order matters.** Sections 1–2 are reversible. Section 3 burns eFuses (irreversible, one
+key block per board). Section 5 turns a board into a production device: use a board you can
+spare. Keep one devkit unburnt for development.
+
+Hardware: Ulegqin ESP32-H2 board (ESP32-H2FH4S), Ulegqin BNO085 breakout, ESP32-C6 board
+(fallback), later the panicor PCB. Wiring: `docs/sensor-wiring.md`.
+
+## 1. Devkit, no eFuse burns (software-key build `sdkconfig.defaults.swkey`)
+
+### 1.1 USB link (PLAN C0c)
+
+| # | Test | Pass criterion | Result |
+|---|---|---|---|
+| 1 | `lsusb -v`: VID/PID and serial string | `303a:1001`, serial = MAC in the format the udev rule expects (`AA:BB:CC:DD:EE:FF`) | |
+| 2 | Open/close the port 20× with `panicor-provision info` while watching the console | no chip reset, no download mode: opening toggles neither DTR nor RTS in a harmful way | |
+| 3 | 50 Hz telemetry for 10 min (`panicord --dry-run --telemetry`) | no sequence gaps, no timeouts | |
+| 4 | Host closes and reopens the port during a session | device resets the session, next HELLO works | |
+| 5 | Unplug while armed (dry run) | trigger "device disconnected" within `timeout_ms` | |
+
+### 1.2 BNO085 over SPI (PLAN C0e, C12)
+
+Wire the breakout as in `docs/sensor-wiring.md` (WAKE on GPIO23, RST to the board's EN or left
+on the breakout pull-up, GPIO13–GPIO14 jumper for the mesh).
+
+| # | Test | Pass criterion | Result |
+|---|---|---|---|
+| 1 | Boot log: product ID | part number and firmware version logged | |
+| 2 | Session start: software reset (no RST GPIO) | "reset complete" seen, no stale one taken; log the **reset cause** (expected "internal", VERIFY) | |
+| 3 | 50 sessions in a row (arm, disarm) | every software reset works; no "unsolicited reset" fault during a session | |
+| 4 | Between sessions: sleep command | current drops (measure); next session wakes and resets the sensor | |
+| 5 | Power-up with the sensor already running (ESP32 reset only, e.g. EN button) | drain + reset works, first session clean | |
+| 6 | Report 0x0F (uncalibrated magnetic field) | 16-byte report, Q4, values plausible (25–65 µT magnitude) (VERIFY in `bno08x_proto.c`) | |
+| 7 | CPU load and latency at 100 Hz sensor rate with TLS (C0e) | idle time left; telemetry latency < 1 frame | |
+| 8 | Console on GPIO24 TX only, GPIO23 used as WAKE | logs work; no garbage input effects | |
+
+### 1.3 Detection tuning
+
+| # | Test | Pass criterion | Result |
+|---|---|---|---|
+| 1 | Laptop on a desk, armed 8 h (dry run, telemetry CSV) | no false trigger | |
+| 2 | Noise of `mag_delta_max_cut` while still | well below 1000 (10 µT); note the maximum | |
+| 3 | Slide the laptop 30 cm without rotating it, slowly | trigger: `magnetic` (or accel) | |
+| 4 | Phone placed next to the dongle, speaker playing | note whether `magnetic`/`orientation` trigger; tune thresholds | |
+| 5 | Lift, tilt, rotate | trigger gyro/tilt/orientation as configured | |
+
+### 1.4 Tamper mesh check (PLAN C11; devkit: GPIO13–GPIO14 wire)
+
+| # | Test | Pass criterion | Result |
+|---|---|---|---|
+| 1 | Boot with the wire | "mesh intact, checked every 200 ms" | |
+| 2 | Pull the wire during a session | SENSOR_FAULT `tamper`, armed host triggers | |
+| 3 | Reconnect, reboot | STATUS "tampered", host refuses to arm (flag persistent) | |
+| 4 | Wire to GND or 3V3 instead | detected | |
+| 5 | Feed IN from another GPIO with a fixed pattern | detected (random pattern) | |
+| 6 | ESD gun / touching the wire (if available) | no false latch (one retry) | |
+| 7 | `idf.py erase-flash` | flag gone (dev build) | |
+
+### 1.5 Host machine
+
+| # | Test | Pass criterion | Result |
+|---|---|---|---|
+| 1 | Real trigger (not dry run) on a test machine with dm-crypt | key wipe, power-off within `deadline_ms` | |
+| 2 | `inhibit_suspend = true`, close the lid while armed | no suspend | |
+| 3 | `kill -9 panicord` while armed (TODO-SEC 5) | restart after 2 s triggers "previous panicord ended while armed" | |
+| 4 | `system.watchdog = "/dev/watchdog0"`, then `kill -STOP` while armed | machine resets after `watchdog_timeout_s`; with systemd `RuntimeWatchdogSec` set, arming fails | |
+| 5 | Disarm with the watchdog configured | no reset (magic close works with this driver; check `nowayout`) | |
+| 6 | `OOMScoreAdjust` | `/proc/$(pidof panicord)/oom_score_adj` is -1000 | |
+
+## 2. ESP32-C6 fallback (devkit only)
+
+| # | Test | Pass criterion | Result |
+|---|---|---|---|
+| 1 | Pin map in `board.h` against the C6 board | all BNO pins broken out (VERIFY in `board.h`) | |
+| 2 | Hardware reset path (C6 keeps the RST GPIO) | reset + session work | |
+
+## 3. Devkit with the eFuse ECDSA key (irreversible: one key block)
+
+| # | Test | Pass criterion | Result |
+|---|---|---|---|
+| 1 | `enroll --burn-ecdsa-key` (PLAN C0b) | key burnt into KEY0..KEY4 (not KEY5), read-protected, purpose ECDSA_KEY; public key in NVS | |
+| 2 | Public-key recovery from two signatures (erase NVS, reboot) | recovered key equals the enrolled one | |
+| 3 | TLS 1.3 server signature with the eFuse key | handshakes succeed | |
+| 4 | 10 000 handshakes / self-tests (H2 ECDSA erratum, PLAN C0) | no wrong signature; check the H2 errata sheet whether TLS signing is affected | |
+| 5 | GENKEY again | refused, existing key never replaced | |
+| 6 | eFuse budget (`espefuse.py summary`, PLAN C0d) | ECDSA (1) used; Secure Boot digest (1) and flash encryption (1) still free | |
+
+## 4. Trust epoch and certificates (PLAN C14, once implemented)
+
+| # | Test | Pass criterion | Result |
+|---|---|---|---|
+| 1 | COMMIT: EK certificate signed by IK through the hardware ECDSA (`mbedtls_x509write_crt` with the eFuse pk context) | certificate verifies with `openssl verify` against the IK certificate | |
+| 2 | Certificate sizes | IK + EK certificates fit the NVS blob limit and the link frame | |
+| 3 | Chain without project CA (IK self-issued) and with project CA | both arm; wrong name constraint or pathLen is rejected | |
+| 4 | Erase NVS, re-provision with the old (public) certificates | host refuses: "device was reset since enrolment" | |
+| 5 | Re-enrol | arms again; `enrol_count` incremented | |
+| 6 | Unplug, plug into another machine, power up, back | host refuses: boot jump; `reconfirm` accepts | |
+| 7 | Host reboot with the stick plugged (USB power kept or cut, depends on the machine) | note boot_count behaviour; tune the policy if +1/+2 is normal | |
+| 8 | USB re-enumeration / brownout during a session | note whether boot_count jumps by 2 (false refusals) | |
+| 9 | Tamper with the BLOCK3 marker enabled (release-like build) | BLOCK3 written once and write-protected; survives erase-flash; enrol needs `--accept-tampered` | |
+
+## 5. Release hardening (irreversible: production device)
+
+Follow `docs/hardening.md` "Procedure". Then:
+
+| # | Test | Pass criterion | Result |
+|---|---|---|---|
+| 1 | Boot a signed image | runs; unsigned image refused | |
+| 2 | `espefuse.py summary` | Secure Boot v2 (RSA-3072), flash encryption release, JTAG disabled, `DIS_USB_SERIAL_JTAG` **not** burnt, secure download mode | |
+| 3 | Secure download mode: `esptool read_flash` | refused | |
+| 4 | Secure download mode: erase / write flash (TODO-SEC 1) | note whether possible. With C14 an erase must only cost the trust (test 4.4) | |
+| 5 | Secure download mode: burn an eFuse with `espefuse.py` | note whether possible; if yes, only fail-safe effects (markers) | |
+| 6 | NVS encryption | NVS partition content not readable | |
+| 7 | Anti-rollback (TODO-SEC 7, once enabled) | an older signed image is refused | |
+
+## 6. PCB bring-up (`h2-module-bottom-bno`, after the board review)
+
+| # | Test | Pass criterion | Result |
+|---|---|---|---|
+| 1 | Before power: VBUS–GND, 3V3–GND, mesh pin 12–13 resistance, mesh to GND | no shorts; mesh a few ohms (≈ 2.4 Ω), isolated from GND | |
+| 2 | First power-up on a current-limited port | 3V3 present, LED off, current plausible | |
+| 3 | Flash over the USB plug; ROM download mode via TP1 (IO9) if needed | works | |
+| 4 | BNO085 on the bottom: SPI, interrupts, 32 kHz crystal | product ID; reports at the configured rate | |
+| 5 | NRST on the EN net | ESP32 reset (EN low) also resets the BNO085; software reset works | |
+| 6 | Mesh check on the board | intact at boot; cutting a mesh test coupon (if added) or scratching a test board detects it | |
+| 7 | Capacitance of the mesh line (input for TODO-SEC 3) | measure rise time through the internal pull-up; note value and spread between boards | |
+| 8 | USB plug orientation and fit | contact side matches a host port | |
+| 9 | Thermal/current at 100 Hz with TLS | within USB limits; LDO not hot | |
+| 10 | Potting trial (scrap board) | mesh still intact after potting; potted board works | |
+
+## 7. Results
+
+Record date, board, firmware commit and findings here, and move confirmed facts into the
+docs (removing the VERIFY note).
