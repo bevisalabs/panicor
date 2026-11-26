@@ -94,9 +94,6 @@ sym("USBLC6", "U", box([("1", "I/O1", P), ("3", "I/O2", P), ("5", "VBUS", P)],
     "USBLC6-2SC6 USB ESD protection")
 sym("AP2112K", "U", box([("1", "VIN", PI), ("3", "EN", IN), None], [("5", "VOUT", PO), ("4", "NC", NC), ("2", "GND", PI)], 10.16),
     "AP2112K-3.3 600 mA LDO")
-sym("ATECC608B", "U", box([("8", "VCC", PI), ("4", "GND", PI), ("1", "NC", NC), ("2", "NC", NC)],
-                          [("5", "SDA", BI), ("6", "SCL", IN), ("3", "NC", NC), ("7", "NC", NC)], 12.7),
-    "ATECC608B secure element, I2C, SOIC-8")
 sym("BNO085", "U", box(
     [("3", "VDD", PI), ("28", "VDDIO", PI), ("9", "CAP", P), ("2", "GND", PI), ("25", "GND", PI), None,
      ("10", "CLKSEL0", IN), ("27", "XIN32", IN), ("26", "XOUT32/CLKSEL1", BI), None, ("5", "PS1", IN), ("4", "BOOTN", IN)],
@@ -105,26 +102,31 @@ sym("BNO085", "U", box(
     35.56,
     bottom=[(n, "RESV", NC) for n in ("1", "7", "8", "12", "13", "21", "22", "23", "24")]),
     "CEVA BNO085 9-axis IMU with sensor fusion, LGA-28")
-ESP_NAMES = {"1": "GND", "2": "3V3", "3": "EN", "4": "IO4", "5": "IO5", "6": "IO6", "7": "IO7", "8": "IO15", "9": "IO16",
-             "10": "IO17", "11": "IO18", "12": "IO8", "13": "IO19/USB_D-", "14": "IO20/USB_D+", "15": "IO3", "16": "IO46",
-             "17": "IO9", "18": "IO10/FSPICS0", "19": "IO11/FSPID", "20": "IO12/FSPICLK", "21": "IO13/FSPIQ", "22": "IO14",
-             "23": "IO21", "24": "IO47", "25": "IO48", "26": "IO45", "27": "IO0", "28": "IO35", "29": "IO36", "30": "IO37",
-             "31": "IO38", "32": "IO39", "33": "IO40", "34": "IO41", "35": "IO42", "36": "RXD0", "37": "TXD0", "38": "IO2",
-             "39": "IO1", "40": "GND", "41": "EPAD/GND"}
-_esp_left = ["2", "3", None, "1", "40", "41", None, "27", "15", "16", "26", None, "13", "14", None, "36", "37"]
-_esp_right = ["18", "19", "20", "21", "22", "23", "24", "25", None, "10", "11", "31", "32", None,
-              "4", "5", "6", "7", "8", "9", "12", "17", "28", "29", "30", "33", "34", "35", "38", "39"]
+ESP_NAMES = {"1": "GND", "2": "GND", "3": "3V3", "4": "NC", "5": "IO2/MTMS", "6": "IO3/MTDO", "7": "NC", "8": "EN",
+             "9": "IO0/FSPIQ", "10": "IO1/FSPICS0", "11": "GND", "12": "IO13/XTAL_32K_P", "13": "IO14/XTAL_32K_N",
+             "14": "GND", "15": "VBAT", "16": "IO12", "17": "NC", "18": "IO4/FSPICLK", "19": "IO5/FSPID",
+             "20": "IO10", "21": "IO11", "22": "IO8", "23": "IO9", "24": "IO22", "25": "IO25", "26": "IO26/USB_D-",
+             "27": "IO27/USB_D+", "28": "NC", "29": "NC", "30": "RXD0/IO23", "31": "TXD0/IO24", "32": "NC", "33": "NC",
+             "34": "NC", "35": "NC", **{str(n): "GND" for n in range(36, 49)}, "49": "EPAD/GND",
+             **{str(n): "GND" for n in range(50, 54)}}
+ESP_GND = ["1", "2", "11", "14"] + [str(n) for n in range(36, 54)]
+ESP_NC = ["4", "7", "17", "28", "29", "32", "33", "34", "35"]
+_esp_left = ["3", "15", "8", None, "23", "22", "25", None, "26", "27", None, "30", "31", None, "5", "6"]
+_esp_right = ["18", "19", "9", "10", "20", "21", "16", "24", None, "12", "13"]
 
 
 def _esp_pin(n):
     if n is None:
         return None
-    t = PI if n in ("1", "2", "40", "41") else (IN if n == "3" else BI)
+    t = PI if n in ESP_GND or n == "3" else (IN if n == "8" else (PI if n == "15" else BI))
+    if n in ESP_NC:
+        t = NC
     return (n, ESP_NAMES[n], t)
 
 
-sym("ESP32S3", "U", box([_esp_pin(n) for n in _esp_left], [_esp_pin(n) for n in _esp_right], 25.4),
-    "ESP32-S3-WROOM-1 module (N8: 8 MB flash, no PSRAM)")
+sym("ESP32H2", "U", box([_esp_pin(n) for n in _esp_left], [_esp_pin(n) for n in _esp_right], 58.42,
+                        bottom=[_esp_pin(n) for n in ESP_GND], top=[_esp_pin(n) for n in ESP_NC]),
+    "ESP32-H2-MINI-1-H4S module (ESP32-H2FH4S, 4 MB flash in package)")
 
 
 def fmt(v):
@@ -150,7 +152,7 @@ def lib_symbol(name, prefix):
     out.append(f'(symbol {q(name + "_0_1")} ' + " ".join(body) + ")")
     pins = []
     for (num, pname, ptype), x, y, ang in s["pins"]:
-        hide = " (hide yes)" if ptype == NC and name == "BNO085" else ""
+        hide = " (hide yes)" if ptype == NC and name in ("BNO085", "ESP32H2") else ""
         length = PIN_LEN if name not in ("R", "C", "LED", "Crystal", "TestPoint", "PWR_FLAG") else 1.27
         pins.append(f"(pin {ptype} line (at {fmt(x)} {fmt(y)} {ang}) (length {fmt(length)}){hide} "
                     f"(name {q(pname)} {FONT}) (number {q(num)} {FONT}))")
@@ -179,7 +181,7 @@ PLACE = {
     "Y1": (330.2, 152.4, 90), "C9": (322.58, 172.72, 0), "C10": (337.82, 172.72, 0),
     "R2": (360.68, 152.4, 0), "R3": (373.38, 152.4, 0), "R4": (386.08, 152.4, 0),
     "R8": (360.68, 177.8, 0), "R9": (373.38, 177.8, 0), "R10": (386.08, 177.8, 0),
-    "U5": (322.58, 228.6, 0), "C11": (287.02, 228.6, 0), "R5": (360.68, 228.6, 0), "R6": (373.38, 228.6, 0),
+    "R11": (243.84, 177.8, 0),
     "R7": (99.06, 215.9, 0), "D1": (99.06, 236.22, 0),
     "TP1": (45.72, 210.82, 0), "TP2": (58.42, 210.82, 0), "TP3": (45.72, 233.68, 0), "TP4": (58.42, 233.68, 0),
     "TP5": (71.12, 233.68, 0), "TP6": (45.72, 256.54, 0), "TP7": (58.42, 256.54, 0), "TP8": (71.12, 256.54, 0),
@@ -256,15 +258,15 @@ def write_schematic():
     notes = [
         ("panicor USB-A dongle. Pin map = firmware/main/board.h. Generated by hardware/gen/gen_sch.py from design.py; edit design.py, not this file.", 20.32, 20.32),
         ("BNO085: SPI mode = PS1 high + PS0/WAKE high through reset (R8). ENV_SCL/SDA pulled up although unused (datasheet note 7).", 274.32, 40.64),
-        ("ATECC608B-TNGTLSS (Trust&Go): factory key in slot 0, nothing to lock. I2C 7-bit 0x35.", 274.32, 205.74),
-        ("Test pads: EN, BOOT (IO0, hold low at reset = ROM download), UART0, TAMPER (switch to GND), GND, 3V3.", 20.32, 195.58),
+        ("Device key: P-256 in an eFuse key block of the ESP32-H2 (ECDSA peripheral); no secure element.", 274.32, 205.74),
+        ("Test pads: EN, BOOT (IO9, hold low at reset = ROM download; IO8 pulled up by R11), UART0, TAMPER (switch to GND), GND, 3V3.", 20.32, 195.58),
     ]
     for text, x, y in notes:
         items.append(f"(text {q(text)} (exclude_from_sim no) (at {fmt(x)} {fmt(y)} 0) "
                      f"(effects (font (size 1.27 1.27)) (justify left bottom)) (uuid {q(uid('text', text))}))")
     sch = (f'(kicad_sch (version 20250114) (generator "panicor-gen") (generator_version "9.0") (uuid {q(root)}) (paper "A3")\n'
-           f'(title_block (title "panicor - USB-A motion dongle") (date "2026-11-15") (rev "0.1") '
-           f'(comment 1 "ESP32-S3-WROOM-1-N8, BNO085 (SPI), ATECC608B-TNGTLSS") (comment 2 "Review before fabrication"))\n'
+           f'(title_block (title "panicor - USB-A motion dongle") (date "2026-11-26") (rev "0.2") '
+           f'(comment 1 "ESP32-H2-MINI-1-H4S, BNO085 (SPI)") (comment 2 "Review before fabrication"))\n'
            f"(lib_symbols\n{libs}\n)\n" + "\n".join(items) +
            '\n(sheet_instances (path "/" (page "1")))\n(embedded_fonts no)\n)\n')
     with open(os.path.join(HW, "panicor.kicad_sch"), "w") as f:

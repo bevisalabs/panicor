@@ -1,7 +1,7 @@
 # panicor — concept
 
 This document is the design brief. Implementation status and the current task are in
-`PLAN.md`; the SoC moves from ESP32-S3 + ATECC608B to ESP32-H2 (decided 2026-11-25).
+`PLAN.md`. SoC: ESP32-H2 (since 2026-11-26; previously ESP32-S3 + ATECC608B).
 Items marked **OPEN** are undecided; do not silently decide them, ask the user.
 Items marked **VERIFY** are stated from memory and must be checked against current docs before relying on them.
 
@@ -90,9 +90,9 @@ anyway. All package details below are **VERIFY**.
 
 - **Connector:** SMD USB-A male plug. (A PCB-edge plug needs a non-standard board thickness;
   **VERIFY** before considering it.) USB 2.0 full speed only.
-- **SoC: ESP32-H2**, either the ESP32-H2-MINI-1 module or the bare ESP32-H2FH4S (QFN, flash
-  in the package). Decided after the devkit spike (`PLAN.md` C0/C6). The bare chip is the
-  smallest but needs a 32 MHz crystal and handling of the unused RF pin.
+- **SoC: ESP32-H2-MINI-1-H4S** (13.2 × 16.6 mm, 32 MHz crystal and flash inside) for this
+  revision; the stick is 39.4 × 15.2 mm. Next size step: the bare ESP32-H2FH4S (QFN, flash
+  in the package), which needs a 32 MHz crystal and handling of the unused RF pin.
 - **IMU options.** Every current MEMS IMU is a leadless package, so this is the one part that
   needs solder paste and hot air or a hotplate (which is also gentler on MEMS parts than an
   iron), or assembly by the PCB manufacturer.
@@ -245,7 +245,8 @@ Fixed-size binary frames, little-endian:
 
 ### Hardening (production only)
 
-- Secure Boot v2 (ECDSA-P256 signing key) and XTS-AES-128 flash encryption in release mode,
+- Secure Boot v2 (RSA-3072 signing key: ESP-IDF marks ECDSA-based Secure Boot on the H2 as
+  insecure because of a hardware erratum) and XTS-AES-128 flash encryption in release mode,
   plus NVS encryption.
 - Disable the USB JTAG part of USB-Serial-JTAG; the serial part stays, because it is the
   panicor link. ROM download mode in secure mode only.

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use panicor_link::framed::Framed;
-use panicor_provision::{config_snippet, enroll, init, probe, Probe, CA_KEY};
+use panicor_provision::{config_snippet, enroll, init, probe, udev_rule, Probe, CA_KEY};
 
 const USAGE: &str = "\
 usage:
@@ -60,6 +60,8 @@ fn run(a: Args) -> Result<(), String> {
             println!("enrolled device {} (certificate {})", e.serial, e.cert_path.display());
             println!("device fingerprint: {}", e.fingerprint);
             println!("\n# panicord configuration snippet\n{}", config_snippet(&dir, &e, &port));
+            println!("# udev rule (/etc/udev/rules.d/99-panicor.rules), then use device = \"/dev/panicor\"");
+            print!("{}", udev_rule(&e));
             Ok(())
         }
         "info" => {

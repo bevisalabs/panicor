@@ -1,8 +1,12 @@
-/* USB CDC-ACM transport and link-frame I/O for the single link task.
+/* USB link (USB-Serial-JTAG, CDC-ACM) and link-frame I/O for the single link task.
  *
  * The link task is the only consumer. It sleeps on its task notification, which is given by
- * USB RX, by DTR changes and by usb_link_wake() (sensor events), so one wait covers all
- * sources. */
+ * received bytes, by a USB disconnect and by usb_link_wake() (sensor events), so one wait
+ * covers all sources.
+ *
+ * USB-Serial-JTAG is fixed-function: the device does not see DTR or the host opening and
+ * closing the port, only whether the USB host is present (SOF frames). A new HELLO always
+ * restarts the protocol (docs/protocol.md section 1). */
 #pragma once
 
 #include <stdbool.h>
@@ -18,10 +22,11 @@ typedef enum {
     USB_LINK_FRAME = 0,   /* *frame holds a complete link frame */
     USB_LINK_TIMEOUT,     /* deadline reached */
     USB_LINK_WOKEN,       /* usb_link_wake() was called (no frame) */
-    USB_LINK_HANGUP,      /* the host deasserted DTR since the last usb_link_reset() */
+    USB_LINK_HANGUP,      /* USB disconnected (or input overflowed) since usb_link_reset() */
 } usb_link_result_t;
 
-/* Install TinyUSB and CDC. `consumer` is the task that calls the receive functions. */
+/* Install the USB-Serial-JTAG driver. `consumer` is the task that calls the receive
+ * functions. */
 esp_err_t usb_link_init(TaskHandle_t consumer);
 
 /* Forget buffered input and any pending hangup/wake; restart frame sync. */
@@ -35,7 +40,7 @@ usb_link_result_t usb_link_recv(TickType_t deadline, const pc_frame_t **frame);
 /* Wake the consumer from another task (e.g. a detection state change). */
 void usb_link_wake(void);
 
-/* True while the host holds DTR asserted. */
+/* True while a USB host is connected. */
 bool usb_link_connected(void);
 
 /* Send one frame. Fails when the host is gone or does not read within `timeout`. */

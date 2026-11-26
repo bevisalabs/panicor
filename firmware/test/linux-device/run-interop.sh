@@ -105,7 +105,8 @@ if "$bin/panicor-provision" enroll --dir "$work/pki" --port "$PANICOR_PTY_LINK" 
 else
     bad "enroll"; cat "$work/enroll.txt"; exit 1
 fi
-sed -n '/^# panicord configuration snippet/,$p' "$work/enroll.txt" | tail -n +2 >"$work/snippet.toml"
+sed -n '/^# panicord configuration snippet/,/^# udev rule/p' "$work/enroll.txt" | sed '1d;$d' >"$work/snippet.toml"
+grep -q 'ATTRS{idProduct}=="1001", ATTRS{serial}==' "$work/enroll.txt" && ok "enroll prints the udev rule" || bad "udev rule missing"
 "$bin/panicor-provision" info --port "$PANICOR_PTY_LINK" >"$work/info1.txt" 2>&1 || true
 grep -q "state    Committed" "$work/info1.txt" && ok "device committed (provisioning locked)" || { bad "committed"; cat "$work/info1.txt"; }
 

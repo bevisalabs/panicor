@@ -6,7 +6,11 @@ All integers are little-endian. Both implementations (`host/crates/panicor-proto
 
 ## 1. Link layer
 
-The USB CDC-ACM byte stream carries link frames:
+The USB CDC-ACM byte stream carries link frames. On the ESP32-H2 this is the fixed-function
+USB-Serial-JTAG (VID/PID `303a:1001`, serial number = MAC address); the host identifies the
+dongle by that serial number (`host/systemd/99-panicor.rules`). At power-up the ROM may print
+boot messages on the same port before the firmware runs; the host resynchronises on the frame
+magic and sends HELLO.
 
 | Offset | Size | Field |
 |---|---|---|
@@ -32,7 +36,9 @@ HELLO_ACK status: `0` ok, `1` unsupported version, `2` unsupported mode, `3` not
 Rules:
 
 - A HELLO always discards the device's current session or provisioning state. The device also
-  discards it when the host deasserts DTR.
+  discards it when the USB connection drops. USB-Serial-JTAG does not report DTR, so the device
+  does not see the host closing the port; the next HELLO restarts. The host must not toggle
+  DTR/RTS in a sequence that resets the chip (Linux raises both together on open).
 - Unknown kind, oversize length or a frame kind that is not valid in the current mode is a
   protocol error. The device then drops the session and waits for the next HELLO, skipping
   bytes until it finds the magic. The host treats it as a trigger while armed and as an

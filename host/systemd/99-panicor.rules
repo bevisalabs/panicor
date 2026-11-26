@@ -1,4 +1,8 @@
 # Give the dongle a stable name and a systemd device unit (dev-panicor.device).
-# VID/PID must match firmware/main/Kconfig.projbuild (PANICOR_USB_VID / PANICOR_USB_PID).
-SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="4002", ATTRS{product}=="panicor", \
+#
+# The ESP32-H2 enumerates through its fixed-function USB-Serial-JTAG with Espressif's
+# VID/PID 303a:1001, which every ESP32 dev board with USB-Serial-JTAG shares. The rule must
+# therefore also match the device's serial number (its MAC address). `panicor-provision
+# enroll` prints the complete rule for the enrolled device; replace SERIAL below with it.
+SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="1001", ATTRS{serial}=="SERIAL", \
   SYMLINK+="panicor", TAG+="systemd", MODE="0600"

@@ -2,23 +2,26 @@ menu "panicor"
 
     choice PANICOR_KEYSTORE
         prompt "Device key storage"
-        default PANICOR_KEYSTORE_ATECC608
+        default PANICOR_KEYSTORE_EFUSE_ECDSA if SOC_ECDSA_SUPPORTED
+        default PANICOR_KEYSTORE_SOFTWARE
         help
             Where the device's P-256 identity key lives.
 
-        config PANICOR_KEYSTORE_ATECC608
-            bool "ATECC608B secure element (Trust&Go / TrustFLEX slot 0)"
-            select ATCA_MBEDTLS_ECDSA
+        config PANICOR_KEYSTORE_EFUSE_ECDSA
+            bool "eFuse key block, ECDSA peripheral (ESP32-H2, production)"
+            depends on SOC_ECDSA_SUPPORTED
+            select MBEDTLS_HARDWARE_ECDSA_SIGN
             help
-                Production. The private key never leaves the secure element. The TLS key is an
-                mbedTLS pk context from atca_mbedtls_pk_init(), whose sign operation runs in
-                the chip (no global MBEDTLS_ECDSA_SIGN_ALT).
+                The key is generated on the chip at enrolment and burnt into a read-protected
+                eFuse key block (irreversible, needs `enroll --burn-ecdsa-key`). Only the
+                ECDSA peripheral of this die can use it.
 
         config PANICOR_KEYSTORE_SOFTWARE
             bool "Software key in NVS (development only)"
             help
                 The key is generated on the device and stored in NVS. Only acceptable with
-                flash and NVS encryption, and still extractable with physical access.
+                flash and NVS encryption, and still extractable with physical access. The
+                ESP32-C6 fallback builds use this until a DS (RSA) backend is needed.
     endchoice
 
 endmenu

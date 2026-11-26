@@ -25,24 +25,26 @@ def C(ref, value, a, b, lcsc, mpn, fp="C_0402_1005Metric"):
     return part(ref, value, "C", fp, {"1": a, "2": b}, lcsc, mpn)
 
 
+# ESP32-H2-MINI-1 (datasheet v1.6, Table 3). Pin map = firmware/main/board.h.
 ESP_PINS = {
-    "1": GND, "2": V3, "3": "EN",
-    "4": None, "5": None, "6": None, "7": None,          # IO4-IO7
-    "8": None, "9": None,                                # IO15, IO16
-    "10": "SE_SDA", "11": "SE_SCL",                      # IO17, IO18
-    "12": None,                                          # IO8
-    "13": "USB_DN", "14": "USB_DP",                      # IO19, IO20
-    "15": None, "16": None, "17": None,                  # IO3 (strap), IO46 (strap), IO9
-    "18": "BNO_CS", "19": "BNO_MOSI", "20": "BNO_SCK", "21": "BNO_MISO",   # IO10-IO13 (FSPI IO_MUX)
-    "22": "BNO_INT", "23": "BNO_RST", "24": "BNO_WAKE", "25": "BNO_BOOTN", # IO14, IO21, IO47, IO48
-    "26": None,                                          # IO45 (strap)
-    "27": "BOOT",                                        # IO0 (strap): test pad
-    "28": None, "29": None, "30": None,                  # IO35-IO37
-    "31": "LED", "32": "TAMPER",                         # IO38, IO39
-    "33": None, "34": None, "35": None,                  # IO40-IO42
-    "36": "U0RXD", "37": "U0TXD",                        # test pads
-    "38": None, "39": None,                              # IO2, IO1
-    "40": GND, "41": GND,
+    "1": GND, "2": GND, "3": V3, "4": None,              # 4: NC
+    "5": None, "6": None,                                # IO2 (MTMS), IO3 (MTDO)
+    "7": None, "8": "EN",                                # 7: NC
+    "9": "BNO_MISO", "10": "BNO_CS",                     # IO0 FSPIQ, IO1 FSPICS0 (SPI2 IO_MUX)
+    "11": GND,
+    "12": "LED", "13": "TAMPER",                         # IO13, IO14 (XTAL_32K pins, no crystal fitted)
+    "14": GND, "15": None,                               # 15: VBAT, internally on 3V3 (default)
+    "16": "BNO_WAKE", "17": None,                        # IO12; 17: NC
+    "18": "BNO_SCK", "19": "BNO_MOSI",                   # IO4 FSPICLK, IO5 FSPID (SPI2 IO_MUX)
+    "20": "BNO_INT", "21": "BNO_RST",                    # IO10, IO11
+    "22": "IO8_STRAP", "23": "BOOT",                     # IO8 (strap, pulled up), IO9 (strap): test pad
+    "24": "BNO_BOOTN",                                   # IO22
+    "25": None,                                          # IO25 (strap, JTAG source; unused while JTAG_SEL_ENABLE = 0)
+    "26": "USB_DN", "27": "USB_DP",                      # IO26 USB_D-, IO27 USB_D+
+    "28": None, "29": None,                              # NC
+    "30": "U0RXD", "31": "U0TXD",                        # IO23 RXD0, IO24 TXD0: test pads
+    "32": None, "33": None, "34": None, "35": None,      # NC
+    **{str(n): GND for n in range(36, 54)},              # 36-48 GND, 49 EPAD, 50-53 corner GND
 }
 
 BNO_PINS = {  # research.md 1.1 / 1.4
@@ -70,11 +72,14 @@ PARTS = [
     C("C2", "1u", V3, GND, "C52923?", "1 uF 10 V X5R 0402"),
     C("C3", "22u", V3, GND, "C45783?", "22 uF 6.3 V X5R 0805", fp="C_0805_2012Metric"),
     C("C4", "100n", V3, GND, "C1525", "100 nF 16 V X7R 0402"),
-    # ESP32-S3 EN RC (research.md 2.4)
+    # ESP32-H2 EN RC: 10 kOhm / 1 uF (MINI-1 datasheet, peripheral schematic notes)
     R("R1", "10k", V3, "EN", "C25744", "10 kOhm 1% 0402"),
     C("C5", "1u", "EN", GND, "C52923?", "1 uF 10 V X5R 0402"),
-    part("U1", "ESP32-S3-WROOM-1-N8", "ESP32S3", "ESP32-S3-WROOM-1", ESP_PINS,
-         "C2913198", "Espressif ESP32-S3-WROOM-1-N8"),
+    part("U1", "ESP32-H2-MINI-1-H4S", "ESP32H2", "ESP32-H2-MINI-1", ESP_PINS,
+         "", "Espressif ESP32-H2-MINI-1-H4S (4 MB flash, ESP32-H2FH4S)"),
+    # IO8 strap: floating by default; pulled up so ROM download (IO9 low) and ROM messages
+    # are defined (MINI-1 datasheet section 4).
+    R("R11", "10k", "IO8_STRAP", V3, "C25744", "10 kOhm 1% 0402"),
     # BNO085 in SPI mode (research.md 1.2-1.4)
     part("U4", "BNO085", "BNO085", "LGA-28_5.2x3.8mm_P0.5mm", BNO_PINS, "C5189642", "CEVA BNO085"),
     C("C6", "100n", V3, GND, "C1525", "100 nF 16 V X7R 0402"),    # VDD
@@ -91,13 +96,6 @@ PARTS = [
     R("R8", "10k", "BNO_WAKE", V3, "C25744", "10 kOhm 1% 0402"),
     R("R9", "10k", "BNO_CS", V3, "C25744", "10 kOhm 1% 0402"),
     R("R10", "10k", "BNO_RST", V3, "C25744", "10 kOhm 1% 0402"),
-    # ATECC608B Trust&Go (research.md 3.1-3.3): not stocked by LCSC
-    part("U5", "ATECC608B-TNGTLSS", "ATECC608B", "SOIC-8_3.9x4.9mm_P1.27mm",
-         {"1": None, "2": None, "3": None, "4": GND, "5": "SE_SDA", "6": "SE_SCL", "7": None, "8": V3},
-         "", "Microchip ATECC608B-TNGTLSS-B (DigiKey/Mouser)"),
-    C("C11", "100n", V3, GND, "C1525", "100 nF 16 V X7R 0402"),
-    R("R5", "4.7k", "SE_SDA", V3, "C25900?", "4.7 kOhm 1% 0402"),
-    R("R6", "4.7k", "SE_SCL", V3, "C25900?", "4.7 kOhm 1% 0402"),
     # Status LED (research.md 5.4): K = pad 1
     part("D1", "red", "LED", "LED_0603_1608Metric", {"1": GND, "2": "LED_A"}, "C2286", "KENTO KT-0603R"),
     R("R7", "1k", "LED", "LED_A", "C11702?", "1 kOhm 1% 0402"),

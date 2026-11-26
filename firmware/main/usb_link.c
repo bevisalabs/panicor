@@ -3,20 +3,22 @@
 #include <stdatomic.h>
 #include <string.h>
 
+#include "driver/usb_serial_jtag.h"
 #include "esp_check.h"
 #include "esp_log.h"
 #include "freertos/stream_buffer.h"
-#include "tinyusb.h"
-#include "tusb_cdc_acm.h"
 
 static const char *TAG = "usb";
 
 #define RX_STREAM_SIZE 4096
-#define ITF TINYUSB_CDC_ACM_0
+#define DRIVER_BUF_SIZE 1024
+#define RX_CHUNK 256
+/* The RX task polls the connection state at least this often. */
+#define RX_POLL_MS 20
 
 static StreamBufferHandle_t s_rx;
 static TaskHandle_t s_consumer;
-static atomic_bool s_dtr;
+static atomic_bool s_connected;
 static atomic_bool s_hangup;
 static atomic_bool s_woken;
 static atomic_bool s_overflow;
@@ -24,29 +26,30 @@ static atomic_bool s_overflow;
 static pc_link_rx_t s_parser;
 static pc_frame_t s_frame;
 
-static void on_rx(int itf, cdcacm_event_t *event)
+/* Moves received bytes into the stream buffer and watches the USB connection. */
+static void rx_task(void *arg)
 {
-    (void)event;
-    uint8_t buf[CONFIG_TINYUSB_CDC_RX_BUFSIZE];
-    size_t n = 0;
-    while (tinyusb_cdcacm_read((tinyusb_cdcacm_itf_t)itf, buf, sizeof(buf), &n) == ESP_OK && n > 0) {
-        if (xStreamBufferSend(s_rx, buf, n, 0) != n) {
-            /* The consumer is far behind: the byte stream is no longer trustworthy. */
-            atomic_store(&s_overflow, true);
+    (void)arg;
+    static uint8_t buf[RX_CHUNK];
+    for (;;) {
+        int n = usb_serial_jtag_read_bytes(buf, sizeof(buf), pdMS_TO_TICKS(RX_POLL_MS));
+        bool notify = false;
+        if (n > 0) {
+            if (xStreamBufferSend(s_rx, buf, (size_t)n, 0) != (size_t)n) {
+                /* The consumer is far behind: the byte stream is no longer trustworthy. */
+                atomic_store(&s_overflow, true);
+            }
+            notify = true;
+        }
+        bool c = usb_serial_jtag_is_connected();
+        if (atomic_exchange(&s_connected, c) && !c) {
+            atomic_store(&s_hangup, true);
+            notify = true;
+        }
+        if (notify) {
+            xTaskNotifyGive(s_consumer);
         }
     }
-    xTaskNotifyGive(s_consumer);
-}
-
-static void on_line_state(int itf, cdcacm_event_t *event)
-{
-    (void)itf;
-    bool dtr = event->line_state_changed_data.dtr;
-    bool was = atomic_exchange(&s_dtr, dtr);
-    if (was && !dtr) {
-        atomic_store(&s_hangup, true);
-    }
-    xTaskNotifyGive(s_consumer);
 }
 
 esp_err_t usb_link_init(TaskHandle_t consumer)
@@ -56,16 +59,11 @@ esp_err_t usb_link_init(TaskHandle_t consumer)
     ESP_RETURN_ON_FALSE(s_rx, ESP_ERR_NO_MEM, TAG, "stream buffer");
     pc_link_rx_init(&s_parser);
 
-    /* Device descriptor and strings come from Kconfig (sdkconfig.defaults). */
-    const tinyusb_config_t tusb = {0};
-    ESP_RETURN_ON_ERROR(tinyusb_driver_install(&tusb), TAG, "tinyusb");
-    const tinyusb_config_cdcacm_t acm = {
-        .usb_dev = TINYUSB_USBDEV_0,
-        .cdc_port = ITF,
-        .callback_rx = on_rx,
-        .callback_line_state_changed = on_line_state,
-    };
-    ESP_RETURN_ON_ERROR(tusb_cdc_acm_init(&acm), TAG, "cdc");
+    usb_serial_jtag_driver_config_t cfg = {.tx_buffer_size = DRIVER_BUF_SIZE, .rx_buffer_size = DRIVER_BUF_SIZE};
+    ESP_RETURN_ON_ERROR(usb_serial_jtag_driver_install(&cfg), TAG, "usb_serial_jtag");
+    atomic_store(&s_connected, usb_serial_jtag_is_connected());
+    BaseType_t ok = xTaskCreate(rx_task, "usb_rx", 3072, NULL, 7, NULL);
+    ESP_RETURN_ON_FALSE(ok == pdPASS, ESP_ERR_NO_MEM, TAG, "rx task");
     return ESP_OK;
 }
 
@@ -86,7 +84,7 @@ void usb_link_wake(void)
 
 bool usb_link_connected(void)
 {
-    return atomic_load(&s_dtr);
+    return atomic_load(&s_connected);
 }
 
 uint32_t usb_link_errors(void)
@@ -130,17 +128,16 @@ esp_err_t usb_link_send(uint8_t kind, const uint8_t *payload, size_t len, TickTy
     TickType_t end = xTaskGetTickCount() + timeout;
     size_t off = 0;
     while (off < n) {
-        if (!atomic_load(&s_dtr)) {
+        if (!atomic_load(&s_connected)) {
             return ESP_ERR_INVALID_STATE;
         }
-        off += tinyusb_cdcacm_write_queue(ITF, buf + off, n - off);
         TickType_t now = xTaskGetTickCount();
         if ((int32_t)(end - now) <= 0) {
             return ESP_ERR_TIMEOUT;
         }
-        esp_err_t err = tinyusb_cdcacm_write_flush(ITF, end - now);
-        if (err != ESP_OK && err != ESP_ERR_TIMEOUT) {
-            return err;
+        int w = usb_serial_jtag_write_bytes(buf + off, n - off, end - now);
+        if (w > 0) {
+            off += (size_t)w;
         }
     }
     return ESP_OK;

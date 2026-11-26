@@ -1,3 +1,4 @@
-# Development variant without a secure element (devkit + BNO085 breakout only).
+# Development variant with the software key (no eFuse burn), for work that does not need the
+# ECDSA peripheral. On the ESP32-C6 fallback this is the default anyway.
 # Build: idf.py -B build-swkey -D SDKCONFIG=build-swkey/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.swkey" build
 CONFIG_PANICOR_KEYSTORE_SOFTWARE=y

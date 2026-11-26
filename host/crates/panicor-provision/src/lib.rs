@@ -183,6 +183,26 @@ pub fn enroll<F: Read + Write + AsRawFd>(dir: &Path, io: Framed<F>, burn_confirm
     Ok(Enrolled { serial, fingerprint: fingerprint_hex(&dev.cert_der), cert_path })
 }
 
+/// USB serial number string of the device's USB-Serial-JTAG: the MAC address in upper-case
+/// hex with colons (`serial` is the INFO serial, the base MAC in hex).
+pub fn usb_serial(serial_hex: &str) -> String {
+    serial_hex
+        .as_bytes()
+        .chunks(2)
+        .map(|c| String::from_utf8_lossy(c).to_uppercase())
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// udev rule giving this device the stable name /dev/panicor (host/systemd/99-panicor.rules).
+pub fn udev_rule(e: &Enrolled) -> String {
+    format!(
+        "SUBSYSTEM==\"tty\", ATTRS{{idVendor}}==\"303a\", ATTRS{{idProduct}}==\"1001\", \
+         ATTRS{{serial}}==\"{}\", SYMLINK+=\"panicor\", TAG+=\"systemd\", MODE=\"0600\"\n",
+        usb_serial(&e.serial)
+    )
+}
+
 /// Configuration snippet for panicord.
 pub fn config_snippet(dir: &Path, e: &Enrolled, device: &Path) -> String {
     format!(

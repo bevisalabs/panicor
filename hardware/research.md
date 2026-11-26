@@ -1,4 +1,24 @@
-# Hardware research – USB-A stick (ESP32-S3-WROOM-1 + BNO085 + ATECC608B)
+# Hardware research – USB-A stick (BNO085 + SoC)
+
+> **SoC change (2026-11-26).** The board now uses the ESP32-H2-MINI-1-H4S without a secure
+> element. The BNO085, USB, power and fabrication sections stay valid. The ESP32-S3-WROOM-1
+> and ATECC608B sections describe the previous design and are kept as background only. The
+> ESP32-H2 facts used for the board are in section 0 below.
+
+## 0. ESP32-H2-MINI-1 (ESP32-H2-MINI-1 & MINI-1U Datasheet v1.6)
+
+Source: https://documentation.espressif.com/esp32-h2-mini-1_mini-1u_datasheet_en.pdf
+
+| Item | Value | Where |
+|---|---|---|
+| Variant | ESP32-H2-MINI-1-H4S: 4 MB flash in the chip package, −40…105 °C | ordering table |
+| Module | 13.2 × 16.6 × 2.4 mm, 53 pins, 32 MHz crystal and PCB antenna on the module | §10, block diagram |
+| Pins | 1, 2, 11, 14, 36–53 GND; 3 3V3; 8 EN; 9 IO0; 10 IO1; 12 IO13; 13 IO14; 15 VBAT (internally on 3V3 by default); 16 IO12; 18 IO4; 19 IO5; 20 IO10; 21 IO11; 22 IO8; 23 IO9; 24 IO22; 25 IO25; 26 IO26/USB_D−; 27 IO27/USB_D+; 30 RXD0 (IO23); 31 TXD0 (IO24); 5 IO2; 6 IO3; 4, 7, 17, 28, 29, 32–35 NC | Table 3 |
+| Land pattern | 48 × 0.4 × 0.8 mm pads at 0.8 mm pitch, rows 11.8 / 9.8 mm apart; 4 × 0.7 mm corner pads 11.9 / 9.9 mm apart; 3 × 3 ground pad of 1.45 mm squares spanning 5.4 mm | Figure 11 (matches KiCad ESP32-C6-MINI-1) |
+| Strapping | GPIO8 floating (boot mode with GPIO9, ROM messages), GPIO9 weak pull-up (1 = SPI boot), GPIO25 floating (JTAG source, only with `EFUSE_JTAG_SEL_ENABLE`) | §4, Table 4 |
+| EN | RC delay recommended, usually 10 kΩ / 1 µF | peripheral schematic notes |
+| Decoupling | 10 µF + 0.1 µF at 3V3 in the reference schematic | Figure 7 |
+| SPI2 IO_MUX (ESP-IDF `soc/esp32h2/include/soc/spi_pins.h`) | MISO GPIO0, CS GPIO1, CLK GPIO4, MOSI GPIO5 | ESP-IDF 5.5.6 |
 
 Compiled 2026-11-15. Every row gives a source. "UNVERIFIED" means no primary source confirmed it. "Derived" means my calculation or reading of a drawing, not a value the source states.
 

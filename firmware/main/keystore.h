@@ -1,5 +1,6 @@
 /* Device identity key (ECDSA P-256). One backend is compiled in, chosen in menuconfig:
- * keystore_atecc.c (ATECC608B slot 0, production) or keystore_sw.c (NVS, development). */
+ * keystore_ecdsa.c (eFuse key block + ECDSA peripheral, ESP32-H2, production) or
+ * keystore_sw.c (NVS, development, linux target and the ESP32-C6 fallback). */
 #pragma once
 
 #include <stdbool.h>

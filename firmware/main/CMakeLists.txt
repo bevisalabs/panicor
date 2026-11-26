@@ -1,9 +1,10 @@
 set(srcs "app_main.c" "usb_link.c" "session.c" "provision.c" "sensor.c" "store.c" "rng.c")
-set(priv_requires panicor_core bno08x esp_driver_gpio esp_timer nvs_flash mbedtls bootloader_support esp_tinyusb)
+# Requirements are resolved before Kconfig values exist, so they do not depend on CONFIG_*.
+set(priv_requires panicor_core bno08x esp_driver_gpio esp_driver_usb_serial_jtag esp_timer nvs_flash mbedtls
+                  bootloader_support efuse)
 
-if(CONFIG_PANICOR_KEYSTORE_ATECC608)
-    list(APPEND srcs "keystore_atecc.c")
-    list(APPEND priv_requires esp-cryptoauthlib)
+if(CONFIG_PANICOR_KEYSTORE_EFUSE_ECDSA)
+    list(APPEND srcs "keystore_ecdsa.c")
 else()
     list(APPEND srcs "keystore_sw.c")
 endif()

@@ -29,3 +29,9 @@ esp_err_t store_get_host_pin(uint8_t pin[STORE_PIN_LEN]);
 /* Raw P-256 private scalar for the software keystore backend. */
 esp_err_t store_set_sw_key(const uint8_t d[32]);
 esp_err_t store_get_sw_key(uint8_t d[32]);
+
+/* Public key of the eFuse ECDSA backend (uncompressed SEC1), which the hardware cannot
+ * export. A cache only: it can be recovered from the eFuse key (keystore_ecdsa.c). */
+#define STORE_PUBKEY_LEN 65
+esp_err_t store_set_pubkey(const uint8_t pub[STORE_PUBKEY_LEN]);
+esp_err_t store_get_pubkey(uint8_t pub[STORE_PUBKEY_LEN]);

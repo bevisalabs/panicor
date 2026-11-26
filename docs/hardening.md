@@ -5,11 +5,9 @@
 > key. A wrong key or a lost signing key means a device that can never be updated again.
 > Practise on a spare module. Nothing in this repository runs these steps automatically.
 
-> **Target: ESP32-H2.** This document describes the ESP32-H2 release setup (`PLAN.md`, current
-> task). The H2 firmware port and its `sdkconfig.defaults.release` come with step C4. Until
-> then, the files in `firmware/` still target the ESP32-S3 and are not a release reference.
-> Option names below are taken from ESP-IDF 5.5.6; anything marked VERIFY is checked when the
-> H2 release configuration is written.
+> **Target: ESP32-H2** (`firmware/sdkconfig.defaults.release`, ESP-IDF 5.5.6). The release
+> configuration builds; it has not been flashed to a device yet. Anything marked VERIFY is
+> checked on the first sacrificial module.
 
 ## What protects what
 
@@ -33,6 +31,11 @@ Remaining risks:
 - **Fault injection and side channels on the SoC** (lab-grade) are out of scope. Published
   fault-injection attacks against Secure Boot on other ESP32 variants exist; whether the H2
   is affected is VERIFY.
+- **ECDSA erratum on the H2.** ESP-IDF flags ECDSA *Secure Boot* on the H2 as not working
+  for certain inputs, so Secure Boot uses RSA-3072. Whether the same erratum can make the
+  peripheral produce a wrong TLS signature is VERIFY (H2 errata sheet, `PLAN.md` C0). A wrong
+  signature only fails a handshake (arming fails, systemd retries); it cannot make a forged
+  device pass.
 - **Software keystore** (development only): the key is in flash. With flash and NVS encryption
   it is protected against flash readout, but not against code running on the chip.
 - **The host is the trust anchor.** `panicord` runs as root; `/etc/panicor/host.key` must be
@@ -43,7 +46,7 @@ Remaining risks:
 
 | Use | Blocks | Note |
 |---|---|---|
-| Secure Boot v2 digest (ECDSA-P256 signing key) | 1 (up to 3 for key rotation) | put it in **KEY5**: KEY5 (BLOCK9) cannot hold XTS-AES or ECDSA keys on the H2 (hardware quirk, `SOC_EFUSE_BLOCK9_KEY_PURPOSE_QUIRK`) |
+| Secure Boot v2 digest (RSA-3072 signing key) | 1 (up to 3 for key rotation) | put it in **KEY5**: KEY5 (BLOCK9) cannot hold XTS-AES or ECDSA keys on the H2 (hardware quirk, `SOC_EFUSE_BLOCK9_KEY_PURPOSE_QUIRK`) |
 | Flash encryption, XTS-AES-128 | 1 | generated on the chip at the first release boot |
 | Device key, purpose `ECDSA_KEY` | 1 | burnt by the firmware at enrolment, never KEY5 |
 | NVS encryption | 0 | keys in the `nvs_keys` partition, protected by flash encryption (`NVS_SEC_KEY_PROTECT_USING_FLASH_ENC`) |
@@ -52,6 +55,9 @@ That uses 3 of 6 blocks and leaves room for two more Secure Boot digests.
 
 Other permanent effects on the H2:
 
+- The ROM prints boot messages on USB-Serial-JTAG too. They only precede the firmware and
+  the host resynchronises on the frame magic. `EFUSE_DIS_USB_SERIAL_JTAG_ROM_PRINT` would
+  silence them (optional, irreversible, not part of the release config).
 - Up to chip revision v1.2, burning an `ECDSA_KEY` also permanently forces hardware-TRNG
   nonces (`ECDSA_FORCE_USE_HARDWARE_K`), so there are no deterministic signatures. TLS is not
   affected.
@@ -68,20 +74,20 @@ stays fully reflashable. Later enrolments of the same module return the existing
 GENKEY never burns a second one. After `idf.py erase-flash`, the public key is recovered from
 the eFuse key (`PLAN.md` C0b) before re-enrolment.
 
-## Release configuration (written in C4)
+## Release configuration
 
-`firmware/sdkconfig.defaults.release`, layered on top of the defaults. Planned content:
+`firmware/sdkconfig.defaults.release`, layered on top of the defaults:
 
 | Option | Effect |
 |---|---|
-| `SECURE_BOOT_V2_ENABLED`, `SECURE_SIGNED_APPS_ECDSA_V2_SCHEME`, `SECURE_BOOT_ECDSA_KEY_LEN_256_BITS` | ECDSA-P256 signature check of bootloader and app (VERIFY that ECDSA-P256 is accepted for H2 Secure Boot; RSA-3072 is the alternative) |
+| `SECURE_BOOT_V2_ENABLED`, `SECURE_SIGNED_APPS_RSA_SCHEME` | RSA-3072 (PSS) signature check of bootloader and app. ESP-IDF 5.5 marks ECDSA-based Secure Boot on the H2 as insecure (`SECURE_BOOT_V2_ECDSA_INSECURE`: a hardware erratum, some inputs are not verified correctly) and offers it only as a forced insecure option, so RSA it is. This key only signs firmware images; the TLS device key stays P-256 |
 | `SECURE_BOOT_BUILD_SIGNED_BINARIES=n` | images are signed offline; the signing key never needs to be on the build machine |
 | `SECURE_BOOT_ENABLE_AGGRESSIVE_KEY_REVOKE` | a failed signature check with one key revokes it |
-| `SECURE_FLASH_ENC_ENABLED`, `SECURE_FLASH_ENCRYPTION_MODE_RELEASE`, `SECURE_FLASH_ENCRYPTION_AES128` | XTS-AES-128 flash encryption with a key generated on the chip, never readable; release mode also disables plaintext reflashing |
+| `SECURE_FLASH_ENC_ENABLED`, `SECURE_FLASH_ENCRYPTION_MODE_RELEASE` | XTS-AES-128 flash encryption (the H2's only mode) with a key generated on the chip, never readable; release mode also disables plaintext reflashing |
 | `SECURE_BOOT_ALLOW_JTAG` off (default) | the bootloader permanently disables JTAG on the first secure boot, including the JTAG part of USB-Serial-JTAG. The USB serial part stays, because it carries the panicor link (VERIFY that it remains usable) |
 | `NVS_ENCRYPTION` with `NVS_SEC_KEY_PROTECT_USING_FLASH_ENC` | provisioning data (certificates, host pin, committed flag, public key) encrypted with keys in the `nvs_keys` partition |
 | `SECURE_ENABLE_SECURE_ROM_DL_MODE` | ROM download mode only accepts a restricted command set (no flash or eFuse readout) |
-| `MBEDTLS_HARDWARE_ECDSA_SIGN` | TLS signs through the eFuse key (also on in development builds with the eFuse backend) |
+| `PANICOR_KEYSTORE_EFUSE_ECDSA` (default on the H2) → `MBEDTLS_HARDWARE_ECDSA_SIGN` | TLS signs through the eFuse key; also in development builds |
 | `ESP_SYSTEM_PANIC_SILENT_REBOOT`, log level WARN | less information on the UART pins |
 
 After the release image is flashed and booted once, the firmware can no longer be replaced
@@ -90,12 +96,11 @@ this project does not implement: treat a released dongle as final.
 
 ## Procedure (not executed by any script)
 
-Each step that burns eFuses or locks something needs your explicit decision. The commands are
-the planned ones for the H2 (VERIFY against the C4 release build). Order:
+Each step that burns eFuses or locks something needs your explicit decision. Order:
 
 1. **Signing key** (on an offline machine, keep a backup; the file name is gitignored):
    ```
-   espsecure.py generate_signing_key --version 2 --scheme ecdsa256 secure_boot_signing_key.pem
+   espsecure.py generate_signing_key --version 2 --scheme rsa3072 secure_boot_signing_key.pem
    ```
 2. **Build** the release configuration:
    ```

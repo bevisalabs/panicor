@@ -26,6 +26,9 @@ fn enroll_then_arm() {
     let io = Framed::new(panicor_link::serial::open_tty(&sim.path).unwrap());
     let enrolled = panicor_provision::enroll(&dir, io, false).unwrap();
     assert!(sim.store.lock().unwrap().committed);
+    let rule = panicor_provision::udev_rule(&enrolled);
+    assert!(rule.contains(r#"ATTRS{serial}=="5A:11:00:00:00:01""#), "{rule}");
+    assert!(rule.contains(r#"ATTRS{idVendor}=="303a", ATTRS{idProduct}=="1001""#), "{rule}");
 
     // A committed device refuses further provisioning. (The simulator clears the pty's
     // exclusive flag within 50 ms of a client leaving.)

@@ -13,9 +13,9 @@ flowchart LR
   D -- "motion / fault / timeout /<br/>unplug / TLS failure" --> T["wipe dm-crypt keys<br/>→ power off"]
 ```
 
-> **Migration in progress** (branch `h2-ecdsa-migration`, see `PLAN.md`). The SoC moves from
-> ESP32-S3 + ATECC608B to the ESP32-H2. Host tools and protocol v2 are done. The firmware in
-> `firmware/` and the PCB in `hardware/` still target the ESP32-S3 until steps C4 and C6.
+> **Not yet tested on hardware.** Firmware (ESP32-H2, fallback ESP32-C6), host tools and the
+> PCB (ESP32-H2-MINI-1, unrouted) are built and checked in software only; the device steps
+> are listed in `PLAN.md` (C0, C8).
 
 **Dry run is the default.** `panicord` only logs the trigger until `dry_run = false` is set
 in its configuration. Test in dry run first.
@@ -42,11 +42,17 @@ cargo build --release
 cargo test --release
 ```
 
-Firmware (ESP-IDF v5.5, target esp32s3):
+Firmware (ESP-IDF v5.5, target esp32h2; device key in eFuse):
 ```
 cd firmware
 idf.py build
 make -C components/panicor_core/test        # host-run unit tests (ASan/UBSan)
+```
+Variants:
+```
+idf.py -B build-swkey -D SDKCONFIG=build-swkey/sdkconfig \
+       -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.swkey" build   # H2, software key
+idf.py -B build-c6 -D SDKCONFIG=build-c6/sdkconfig -D IDF_TARGET=esp32c6 build      # ESP32-C6 fallback
 ```
 
 Firmware/host interop (the firmware's link, TLS and provisioning code built for the ESP-IDF
@@ -76,4 +82,7 @@ idf.py --preview set-target linux && idf.py build
    panicord --config /etc/panicor/panicor.toml --check
    panicord --config /etc/panicor/panicor.toml --dry-run --telemetry
    ```
-5. Install the udev rule and systemd unit from `host/systemd/`, then set `dry_run = false`.
+5. Install the udev rule (the one `enroll` printed: the ESP32-H2 shares VID/PID `303a:1001`
+   with every Espressif dev board, so the rule matches the device's serial number) and the
+   systemd unit from `host/systemd/`. Then use `device = "/dev/panicor"` and set
+   `dry_run = false`.

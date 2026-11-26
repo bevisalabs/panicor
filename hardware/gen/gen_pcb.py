@@ -24,54 +24,53 @@ PCB = os.path.join(HW, "panicor.kicad_pcb")
 DSN = os.path.join(HW, "panicor.dsn")
 NS = uuid.UUID("6f1b8f0e-2c55-4d0e-9a51-7a1c0c8f3a10")  # same as gen_sch.py
 
-# Board outline
-X0, X1, Y0, Y1 = 49.5, 100.0, 40.0, 60.0
+# Board outline: 39.4 x 15.2 mm stick, plug at +x, module antenna at the tip (-x).
+X0, X1, Y0, Y1 = 49.0, 88.4, 42.4, 57.6
 CORNER = 1.5
-MX, MY = 62.5, 50.0  # module centre (rotation 90: pins 15-26 face +x)
+# ESP32-H2-MINI-1 centre. Rotation 90: antenna (local -y) at -x, pins 12-24 (IO4/5/10/11/12/22,
+# the BNO085 signals) face +x, pins 25-35 (USB, UART) the -y edge, pins 1-11 the +y edge.
+MX, MY = 60.0, 50.0
 
 TOP, BOTTOM = "F", "B"
 # ref: (x, y, rotation, side)
 PLACE = {
     "J1": (X1 + 3.8, 50.0, 0, TOP),          # footprint "PCB Edge" line at local x = -3.8
     "U1": (MX, MY, 90, TOP),
-    # Region A (power, ESD, secure element) between plug and sensors
-    "U3": (89.4, 44.2, 90, TOP),
-    "C1": (93.6, 41.4, 0, TOP),
-    "C2": (87.0, 41.4, 0, TOP),
-    "U2": (89.4, 49.0, 90, TOP),
-    "U5": (89.0, 55.9, 90, TOP),
-    "C11": (85.0, 57.6, 90, TOP),
-    # Region B (BNO085 and its parts) next to the module's SPI pins
-    "U4": (80.4, 50.0, 180, TOP),
-    "C6": (84.4, 50.3, 90, TOP),
-    "C7": (83.0, 52.9, 0, TOP),
-    "C8": (81.2, 46.4, 0, TOP),
-    "Y1": (80.8, 54.8, 0, TOP),
-    "C9": (84.3, 54.8, 90, TOP),
-    "C10": (77.3, 54.8, 90, TOP),
-    "R2": (84.4, 47.6, 90, TOP),
-    "R3": (77.6, 46.4, 0, TOP),
-    "R4": (77.6, 45.2, 0, TOP),
-    "R8": (84.4, 44.6, 90, TOP),
-    "R9": (79.4, 44.6, 90, TOP),
-    "R10": (81.6, 44.6, 90, TOP),
-    "R5": (79.0, 57.6, 0, TOP),
-    "R6": (81.6, 57.6, 0, TOP),
-    "D1": (77.8, 41.6, 0, TOP),
-    "R7": (81.4, 41.6, 0, TOP),
-    # Bottom side under the module, next to pins 1-3 (3V3, EN): hand-solder with an iron
-    "C3": (58.6, 55.8, 90, BOTTOM),
-    "C4": (60.4, 55.8, 90, BOTTOM),
-    "R1": (62.0, 55.8, 90, BOTTOM),
-    "C5": (63.4, 55.8, 90, BOTTOM),
-    # Test pads, bottom side, clear of the antenna
-    **{f"TP{i + 1}": (57.6 + i * 2.4, 43.6, 0, BOTTOM) for i in range(8)},
+    # Region B (BNO085 and its parts) next to the module's pins 12-24
+    "U4": (70.0, 50.0, 180, TOP),
+    "Y1": (70.0, 54.6, 0, TOP),
+    "C9": (67.3, 54.6, 90, TOP),
+    "C10": (72.7, 54.6, 90, TOP),
+    "C6": (74.0, 48.6, 90, TOP),
+    "C7": (74.0, 51.4, 90, TOP),
+    "R8": (67.2, 45.9, 90, TOP),
+    "R9": (68.4, 45.9, 90, TOP),
+    "R10": (69.6, 45.9, 90, TOP),
+    "R2": (70.8, 45.9, 90, TOP),
+    "C8": (72.0, 45.9, 90, TOP),
+    "R3": (67.2, 43.8, 90, TOP),
+    "R4": (68.4, 43.8, 90, TOP),
+    "R11": (69.6, 43.8, 90, TOP),
+    "D1": (71.6, 43.8, 0, TOP),
+    "R7": (74.2, 43.8, 0, TOP),
+    # Region A (power, ESD) between sensor and plug
+    "U3": (77.5, 46.0, 90, TOP),
+    "C1": (80.0, 45.0, 90, TOP),
+    "C2": (80.0, 47.0, 90, TOP),
+    "U2": (77.5, 54.0, 90, TOP),
+    # Bottom side under the module, next to pins 1-8 (3V3, EN): hand-solder with an iron
+    "C3": (57.0, 55.8, 0, BOTTOM),
+    "C4": (60.0, 55.8, 0, BOTTOM),
+    "R1": (62.0, 55.8, 0, BOTTOM),
+    "C5": (64.0, 55.8, 0, BOTTOM),
+    # Test pads, bottom side, two rows clear of the antenna
+    **{f"TP{i + 1}": (56.0 + (i % 4) * 2.2, 44.0 if i < 4 else 46.4, 0, BOTTOM) for i in range(8)},
 }
-TP_LABELS = {"TP1": "EN", "TP2": "IO0", "TP3": "TX", "TP4": "RX", "TP5": "GND", "TP6": "TMP", "TP7": "GND",
+TP_LABELS = {"TP1": "EN", "TP2": "IO9", "TP3": "TX", "TP4": "RX", "TP5": "GND", "TP6": "TMP", "TP7": "GND",
              "TP8": "3V3"}
 
-# Module antenna (local y -12.75 .. -6.75 -> board x) : no copper beneath it
-ANTENNA_X = (MX - 12.75 - 0.5, MX - 6.75)
+# Module antenna (local y -10.75 .. -5.6 -> board x): no copper beneath it
+ANTENNA_X = (X0, MX - 5.6)
 
 
 def mm(v):
@@ -166,11 +165,13 @@ def add_silk(board):
         t.SetMirrored(mirror)
         board.Add(t)
 
-    text("panicor v0.1", 79.0, 58.9, pcbnew.F_SilkS)
+    text("panicor v0.2", 77.5, 50.0, pcbnew.F_SilkS, 0.7)
     for ref, label in TP_LABELS.items():
         x, y, _, _ = PLACE[ref]
-        text(label, x, y + 1.5, pcbnew.B_SilkS, 0.7, True)
-    text("panicor v0.1  review before fab", 75.0, 58.6, pcbnew.B_SilkS, 0.7, True)
+        # first row labelled above, second row below
+        text(label, x, y - 1.6 if y < 45 else y + 1.6, pcbnew.B_SilkS, 0.6, True)
+    text("panicor v0.2", 76.0, 47.0, pcbnew.B_SilkS, 0.7, True)
+    text("review before fab", 76.0, 53.0, pcbnew.B_SilkS, 0.7, True)
 
 
 def build():
