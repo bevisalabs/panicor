@@ -1,16 +1,21 @@
 # BNO085 wiring and configuration
 
-How the BNO085 is bound to the ESP32-S3: on the panicor PCB and on a devkit with a breakout
-board. Pin numbers are BNO085 LGA-28 pins; sources are in `hardware/research.md` section 1.
-The firmware side is `firmware/components/bno08x` and `firmware/main/sensor.c`; the pin map
-is `firmware/main/board.h`.
+How the BNO085 is bound to the SoC: on the panicor PCB and on a devkit with a breakout board.
+Pin numbers are BNO085 LGA-28 pins; sources are in `hardware/research.md` section 1. The
+firmware side is `firmware/components/bno08x` and `firmware/main/sensor.c`; the pin map is
+`firmware/main/board.h`.
+
+> **SoC change.** The SoC moves from the ESP32-S3 to the ESP32-H2 (`PLAN.md`, current task).
+> The BNO085 side below does not change. The ESP32 GPIO numbers in the diagram and the pin
+> table are those of the current ESP32-S3 PCB, which is replaced in step C6. The H2 devkit
+> wiring is in the last section; its GPIO numbers are fixed in step C4.
 
 ## Interface choice: SPI
 
 SPI is used rather than I2C or UART:
 
-- 3 MHz SPI with an interrupt line, no shared bus with the secure element, and no dependence
-  on I2C clock stretching (which the BNO08x uses and some I2C masters handle poorly).
+- 3 MHz SPI with an interrupt line, and no dependence on I2C clock stretching (which the
+  BNO08x uses and some I2C masters handle poorly).
 - The interrupt (H_INTN) tells the ESP32 exactly when data is ready; a silent sensor is
   detected by the firmware (`sensor_timeout_ms`, reported as SENSOR_FAULT).
 
@@ -68,7 +73,8 @@ flowchart LR
 | 26, 27 | XOUT32, XIN32 | 32.768 kHz crystal Y1 (12.5 pF, ≤ 50 ppm), 18 pF to GND each (C9, C10) | see "Crystal" below |
 | 1, 7, 8, 12, 13, 21–24 | RESV_NC | not connected | |
 
-IO10–IO13 are the FSPI IO_MUX pins of SPI2, so the SPI signals bypass the GPIO matrix.
+On the ESP32-S3, IO10–IO13 are the FSPI IO_MUX pins of SPI2, so the SPI signals bypass the
+GPIO matrix. On the ESP32-H2 the signals go through the GPIO matrix, which is fine at 3 MHz.
 
 ### Crystal
 
@@ -119,35 +125,51 @@ Mechanical notes:
   260 °C peak), and check for shorts between the 0.5 mm pads with a meter (VDD/VDDIO to GND,
   SPI lines to each other) before the first power-up.
 
-## Devkit setup (before the PCB exists)
+## Devkit setup (before the PCB exists): ESP32-H2
 
-ESP32-S3-DevKitC-1 (N8 variant, no PSRAM) plus any BNO085 breakout that exposes PS0 and PS1
-(for example the Adafruit or SparkFun BNO085 breakouts; pin labels differ, map them by function):
+Ulegqin ESP32-H2 board (ESP32-H2FH4S) plus the Ulegqin BNO085 breakout. Map the breakout pins
+by function, because the labels differ between breakouts.
 
-| Breakout | DevKitC-1 | Note |
+The breakout must expose these pins:
+- the four SPI lines: SCK shares a pad with SCL, MISO with SDA, and MOSI with the address pin
+  (SA0/DI);
+- CS, INT, RST and PS0/WAKE;
+- a way to set PS1 high: a pin or a solder jumper.
+
+**Check these on the breakout before wiring; cheap clones sometimes only route I2C.**
+
+| Breakout | H2 board | Note |
 |---|---|---|
 | VIN / 3V3 | 3V3 | |
 | GND | GND | |
-| SCL / SCK | GPIO12 | |
-| SDA / MISO / PO | GPIO13 | |
-| DI / MOSI | GPIO11 | |
-| CS | GPIO10 | |
-| INT | GPIO14 | |
-| RST | GPIO21 | |
-| P0 / PS0 / WAKE | GPIO47 | add 10 kΩ to 3V3 if the breakout has none |
+| SCL / SCK | `BOARD_BNO_SCK` | |
+| SDA / MISO / PO | `BOARD_BNO_MISO` | |
+| DI / SA0 / MOSI | `BOARD_BNO_MOSI` | |
+| CS | `BOARD_BNO_CS` | 10 kΩ to 3V3 if the breakout has none (idle high while the H2 boots) |
+| INT | `BOARD_BNO_INT` | |
+| RST | `BOARD_BNO_RST` | |
+| P0 / PS0 / WAKE | `BOARD_BNO_WAKE` | add 10 kΩ to 3V3 if the breakout has none |
 | P1 / PS1 | 3V3 | or close the breakout's PS1 solder jumper |
-| BT / BOOTN | GPIO48 | optional (breakouts pull it up) |
+| BT / BOOTN | `BOARD_BNO_BOOTN` | optional (breakouts pull it up) |
+
+The `BOARD_*` names are the macros in `firmware/main/board.h`. Their H2 GPIO numbers are set in
+step C4, once the board's pinout (silkscreen or vendor diagram) is known. The constraints for
+choosing them (VERIFY against the ESP32-H2 datasheet):
+
+- avoid the strapping pins GPIO2, GPIO3, GPIO8, GPIO9 and GPIO25;
+- GPIO26/27 are USB D−/D+ (USB-Serial-JTAG, the panicor link);
+- GPIO23/24 are UART0 RX/TX (console);
+- the pins of the in-package flash are not available on the ESP32-H2FH4S;
+- many H2 boards wire an LED to a strapping pin. Keep it there only as the status LED, never
+  for a BNO085 signal.
 
 Notes:
 
-- Use the DevKitC-1 port labelled "USB" (native USB, GPIO19/20) for the panicor protocol;
-  flash and read the console through the "UART" port.
-- DevKitC-1 v1.0 has its RGB LED on GPIO48 (v1.1: GPIO38). On v1.0 the LED input sits on the
-  BOOTN line; that is harmless (high impedance), the LED may just show colours.
-- Without an ATECC608B-TNGTLS, build the software-key variant:
-  ```
-  idf.py -B build-swkey -D SDKCONFIG=build-swkey/sdkconfig \
-         -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.swkey" build
-  ```
-  The firmware refuses a blank (unlocked) ATECC608 such as common hobby breakouts with
-  TrustCUSTOM parts: their slot 0 is not a protected key.
+- The board's USB connector is the H2's USB-Serial-JTAG. It carries the panicor protocol, and
+  flashing and the console also use it during development. Opening the port must not toggle
+  DTR/RTS in a way that resets the chip (`PLAN.md` C0c).
+- With the eFuse ECDSA backend, the first enrolment burns the device key
+  (`enroll --burn-ecdsa-key`, `docs/hardening.md`). For work that does not need it, build the
+  software-key variant.
+- The ESP32-C6 board can be wired the same way (its own GPIO constraints apply) to test USB,
+  SPI and TLS with the software key.

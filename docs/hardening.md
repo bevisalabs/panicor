@@ -1,55 +1,88 @@
 # Hardening (release builds)
 
 > **Irreversible.** The first boot of a release image burns eFuses: Secure Boot key digest,
-> flash encryption key, JTAG disable, download-mode restrictions. A wrong key or a lost
-> signing key means a device that can never be updated again. Practise on a spare module.
-> Nothing in this repository runs these steps automatically.
+> flash encryption key, JTAG disable, download-mode restrictions. Enrolment burns the device
+> key. A wrong key or a lost signing key means a device that can never be updated again.
+> Practise on a spare module. Nothing in this repository runs these steps automatically.
+
+> **Target: ESP32-H2.** This document describes the ESP32-H2 release setup (`PLAN.md`, current
+> task). The H2 firmware port and its `sdkconfig.defaults.release` come with step C4. Until
+> then, the files in `firmware/` still target the ESP32-S3 and are not a release reference.
+> Option names below are taken from ESP-IDF 5.5.6; anything marked VERIFY is checked when the
+> H2 release configuration is written.
 
 ## What protects what
 
 | Threat | Protection |
 |---|---|
-| Dummy device that reports "quiet" | Device key in the ATECC608B (not extractable), certificate signed by the project CA, host pins the device certificate fingerprint |
+| Dummy device that reports "quiet" | P-256 device key in a read-protected eFuse block, usable only by the ECDSA peripheral; certificate signed by the project CA; the host pins the device certificate fingerprint |
+| Clone with the genuine identity | The key never leaves the die: firmware generates it, burns it with purpose `ECDSA_KEY` (read-protected, purpose write-protected), and wipes it from RAM. There is no separate chip to desolder |
 | Someone else's host talks to the device | Device pins the host certificate fingerprint (mutual TLS 1.3) |
-| Replay or suppression of telemetry | TLS 1.3 record protection, strictly increasing `seq`, host timeout `timeout_ms` |
+| Replay or suppression of telemetry | TLS 1.3 record protection (X25519 key exchange), strictly increasing `seq`, host timeout `timeout_ms` |
 | Unplugging the dongle, cutting the link | Host triggers on EOF, I/O error, TLS close or timeout while armed |
-| Reflashing the ESP32 with malicious firmware that reuses the ATECC key | Secure Boot v2 (only signed images run), flash encryption, JTAG off, secure download mode |
+| Reflashing malicious firmware that uses the eFuse key | Secure Boot v2 (only signed images run), flash encryption, JTAG off, secure download mode |
 | Reading the provisioning data from flash | Flash encryption and NVS encryption |
 | Re-provisioning a stolen dongle over USB | `COMMIT` is final: provisioning mode refuses after commit; there is no USB command to undo it |
+| Accidental key burn during enrolment | GENKEY needs the "burn confirmed" flag (`enroll --burn-ecdsa-key`); the device refuses without it, and an existing key is never replaced |
 
 Remaining risks:
 
-- **ATECC608B as a signing oracle.** With physical access and code execution on the ESP32
-  (which Secure Boot prevents), or by attaching to the I2C bus between ESP32 and ATECC608B, an
-  attacker can have the chip sign handshakes without extracting the key. Potting the board
-  makes bus access harder. The Trust&Go configuration has no I/O protection key for signing.
-- **Software keystore (`sdkconfig.defaults.swkey`)**: the key is in flash. With flash and NVS
-  encryption it is protected against flash readout, but not against code running on the
-  chip. Devkit development only.
+- **ECDSA peripheral as a signing oracle.** Code running on the H2 can have the peripheral sign
+  without reading the key. Secure Boot prevents foreign code. Unlike the ATECC608B there is no
+  external bus to attach to.
+- **Fault injection and side channels on the SoC** (lab-grade) are out of scope. Published
+  fault-injection attacks against Secure Boot on other ESP32 variants exist; whether the H2
+  is affected is VERIFY.
+- **Software keystore** (development only): the key is in flash. With flash and NVS encryption
+  it is protected against flash readout, but not against code running on the chip.
 - **The host is the trust anchor.** `panicord` runs as root; `/etc/panicor/host.key` must be
-  readable by root only. Keep `ca.key` offline after enrolling (panicor-provision prints
-  this reminder).
+  readable by root only. Keep `ca.key` offline after enrolling (panicor-provision prints this
+  reminder).
+
+## eFuse key blocks (ESP32-H2: KEY0–KEY5)
+
+| Use | Blocks | Note |
+|---|---|---|
+| Secure Boot v2 digest (ECDSA-P256 signing key) | 1 (up to 3 for key rotation) | put it in **KEY5**: KEY5 (BLOCK9) cannot hold XTS-AES or ECDSA keys on the H2 (hardware quirk, `SOC_EFUSE_BLOCK9_KEY_PURPOSE_QUIRK`) |
+| Flash encryption, XTS-AES-128 | 1 | generated on the chip at the first release boot |
+| Device key, purpose `ECDSA_KEY` | 1 | burnt by the firmware at enrolment, never KEY5 |
+| NVS encryption | 0 | keys in the `nvs_keys` partition, protected by flash encryption (`NVS_SEC_KEY_PROTECT_USING_FLASH_ENC`) |
+
+That uses 3 of 6 blocks and leaves room for two more Secure Boot digests.
+
+Other permanent effects on the H2:
+
+- Up to chip revision v1.2, burning an `ECDSA_KEY` also permanently forces hardware-TRNG
+  nonces (`ECDSA_FORCE_USE_HARDWARE_K`), so there are no deterministic signatures. TLS is not
+  affected.
+- Revision 1.2 and newer disable P-192 ECDSA by default; P-256 is the curve used here.
 
 ## Development configuration (default)
 
-`firmware/sdkconfig.defaults`: no Secure Boot, no flash encryption, plaintext NVS,
-UART0 console on the test pads. Flash over the native USB port in ROM download mode (hold
-TP2 "IO0" to GND while plugging in) or over UART0.
+No Secure Boot, no flash encryption, plaintext NVS, console on UART0 (GPIO23 RX, GPIO24 TX).
+Flash through the board's USB (USB-Serial-JTAG) or UART.
 
-## Release configuration
+The only irreversible step during development is the device key burn at the first
+`enroll --burn-ecdsa-key`. It uses one key block and enables nothing else, so the module
+stays fully reflashable. Later enrolments of the same module return the existing key, and
+GENKEY never burns a second one. After `idf.py erase-flash`, the public key is recovered from
+the eFuse key (`PLAN.md` C0b) before re-enrolment.
 
-`firmware/sdkconfig.defaults.release` (layered on top of the defaults):
+## Release configuration (written in C4)
+
+`firmware/sdkconfig.defaults.release`, layered on top of the defaults. Planned content:
 
 | Option | Effect |
 |---|---|
-| `SECURE_BOOT_V2_ENABLED` | RSA-3072 PSS signature check of bootloader and app (the ESP32-S3 supports RSA only for Secure Boot v2) |
+| `SECURE_BOOT_V2_ENABLED`, `SECURE_SIGNED_APPS_ECDSA_V2_SCHEME`, `SECURE_BOOT_ECDSA_KEY_LEN_256_BITS` | ECDSA-P256 signature check of bootloader and app (VERIFY that ECDSA-P256 is accepted for H2 Secure Boot; RSA-3072 is the alternative) |
 | `SECURE_BOOT_BUILD_SIGNED_BINARIES=n` | images are signed offline; the signing key never needs to be on the build machine |
 | `SECURE_BOOT_ENABLE_AGGRESSIVE_KEY_REVOKE` | a failed signature check with one key revokes it |
-| `SECURE_FLASH_ENC_ENABLED`, `..._MODE_RELEASE`, `..._AES256` | XTS-AES-256 flash encryption, key generated on the chip, never readable; release mode also disables JTAG and plaintext reflashing |
-| `NVS_ENCRYPTION` with `NVS_SEC_KEY_PROTECT_USING_FLASH_ENC` | provisioning data (certificates, host pin, committed flag) encrypted with keys in the `nvs_keys` partition |
-| `SECURE_ENABLE_SECURE_ROM_DL_MODE` | ROM download mode only accepts a restricted command set (no flash/eFuse readout) |
-| `ESP_SYSTEM_PANIC_SILENT_REBOOT`, log level WARN | less information on the UART test pads |
-| `PARTITION_TABLE_OFFSET=0x10000` | room for the larger bootloader |
+| `SECURE_FLASH_ENC_ENABLED`, `SECURE_FLASH_ENCRYPTION_MODE_RELEASE`, `SECURE_FLASH_ENCRYPTION_AES128` | XTS-AES-128 flash encryption with a key generated on the chip, never readable; release mode also disables plaintext reflashing |
+| `SECURE_BOOT_ALLOW_JTAG` off (default) | the bootloader permanently disables JTAG on the first secure boot, including the JTAG part of USB-Serial-JTAG. The USB serial part stays, because it carries the panicor link (VERIFY that it remains usable) |
+| `NVS_ENCRYPTION` with `NVS_SEC_KEY_PROTECT_USING_FLASH_ENC` | provisioning data (certificates, host pin, committed flag, public key) encrypted with keys in the `nvs_keys` partition |
+| `SECURE_ENABLE_SECURE_ROM_DL_MODE` | ROM download mode only accepts a restricted command set (no flash or eFuse readout) |
+| `MBEDTLS_HARDWARE_ECDSA_SIGN` | TLS signs through the eFuse key (also on in development builds with the eFuse backend) |
+| `ESP_SYSTEM_PANIC_SILENT_REBOOT`, log level WARN | less information on the UART pins |
 
 After the release image is flashed and booted once, the firmware can no longer be replaced
 with plaintext images. Updates would need signed images *and* pre-encrypted flashing, which
@@ -57,11 +90,12 @@ this project does not implement: treat a released dongle as final.
 
 ## Procedure (not executed by any script)
 
-Each step that burns eFuses or locks something needs your explicit decision. Order:
+Each step that burns eFuses or locks something needs your explicit decision. The commands are
+the planned ones for the H2 (VERIFY against the C4 release build). Order:
 
 1. **Signing key** (on an offline machine, keep a backup; the file name is gitignored):
    ```
-   espsecure.py generate_signing_key --version 2 --scheme rsa3072 secure_boot_signing_key.pem
+   espsecure.py generate_signing_key --version 2 --scheme ecdsa256 secure_boot_signing_key.pem
    ```
 2. **Build** the release configuration:
    ```
@@ -76,19 +110,29 @@ Each step that burns eFuses or locks something needs your explicit decision. Ord
    espsecure.py sign_data --version 2 --keyfile secure_boot_signing_key.pem \
        --output panicor-signed.bin build-release/panicor.bin
    ```
-4. **Flash** (device in ROM download mode). The offsets come from
-   `build-release/flash_args`; check them there:
+4. **Flash** (device in ROM download mode). Take the offsets from `build-release/flash_args`:
    ```
-   esptool.py --chip esp32s3 write_flash 0x0 bootloader-signed.bin \
-       0x10000 build-release/partition_table/partition-table.bin 0x20000 panicor-signed.bin
+   esptool.py --chip esp32h2 write_flash 0x0 bootloader-signed.bin \
+       <partition table offset> build-release/partition_table/partition-table.bin \
+       <app offset> panicor-signed.bin
    ```
-5. **First boot — irreversible.** The bootloader burns the Secure Boot key digest, generates
-   the flash encryption key, encrypts the flash in place, disables JTAG and enables secure
-   download mode. Do not unplug during this boot (about a minute).
-6. **Provision** with `panicor-provision enroll`. The device key never leaves the ATECC608B;
-   `COMMIT` makes provisioning final.
-7. **Verify**: `panicor-provision info` reports "Committed (provisioning locked)";
-   `espefuse.py summary` (in secure download mode) shows the burnt security eFuses.
+5. **First boot — irreversible.** The bootloader:
+   - burns the Secure Boot key digest;
+   - generates the flash encryption key and encrypts the flash in place;
+   - disables JTAG;
+   - enables secure download mode.
+
+   Do not unplug during this boot.
+6. **Enrol — irreversible.**
+   ```
+   panicor-provision enroll --dir /etc/panicor --port /dev/panicor --burn-ecdsa-key
+   ```
+   The firmware generates the P-256 key, burns it into a free key block (not KEY5) and keeps
+   only the public key. `COMMIT` then makes provisioning final.
+7. **Verify**:
+   - `panicor-provision info` reports "Committed (provisioning locked)";
+   - `espefuse.py summary` (in secure download mode) shows the burnt security eFuses and one
+     read-protected `ECDSA_KEY` block.
 
 ## Host side
 
@@ -98,3 +142,5 @@ Each step that burns eFuses or locks something needs your explicit decision. Ord
   the thresholds do not trigger spuriously. Set `dry_run = false` only after that.
 - The trigger wipes the dm-crypt keys (`dm_crypt`) and then powers off with
   `reboot(LINUX_REBOOT_CMD_POWER_OFF)`, sysrq as fallback, bounded by `deadline_ms`.
+- While armed, a stop during a system shutdown or reboot triggers instead of disarming
+  (`HISTORY.md`, F1). Run `systemctl stop panicord` before a planned reboot.

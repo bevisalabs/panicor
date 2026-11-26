@@ -7,12 +7,15 @@ are wiped from the kernel.
 ```mermaid
 flowchart LR
   subgraph Dongle["USB-A dongle"]
-    IMU["BNO085<br/>9-axis IMU (SPI)"] --> MCU["ESP32-S3<br/>motion detection"]
-    SE["ATECC608B<br/>device key"] --- MCU
+    IMU["BNO085<br/>9-axis IMU (SPI)"] --> MCU["ESP32-H2<br/>motion detection<br/>P-256 device key in eFuse"]
   end
-  MCU -- "USB CDC, TLS 1.3<br/>mutual auth + pinning" --> D["panicord<br/>(root, Rust)"]
+  MCU -- "USB-Serial-JTAG, TLS 1.3<br/>X25519, mutual auth + pinning" --> D["panicord<br/>(root, Rust)"]
   D -- "motion / fault / timeout /<br/>unplug / TLS failure" --> T["wipe dm-crypt keys<br/>→ power off"]
 ```
+
+> **Migration in progress** (branch `h2-ecdsa-migration`, see `PLAN.md`). The SoC moves from
+> ESP32-S3 + ATECC608B to the ESP32-H2. Host tools and protocol v2 are done. The firmware in
+> `firmware/` and the PCB in `hardware/` still target the ESP32-S3 until steps C4 and C6.
 
 **Dry run is the default.** `panicord` only logs the trigger until `dry_run = false` is set
 in its configuration. Test in dry run first.

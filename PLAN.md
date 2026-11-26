@@ -5,7 +5,8 @@
 Implement the complete panicor solution described in `CONCEPT.md`:
 
 - an orderable PCB (KiCad project plus fabrication outputs) for the USB-A dongle,
-- a concrete bill of materials (ESP32-S3-WROOM-1, BNO085, ATECC608B, power, USB, ESD),
+- a concrete bill of materials (ESP32-H2, BNO085, power, USB, ESD; smallest practical
+  package),
 - ESP-IDF firmware (C, no Arduino),
 - the Rust host daemon and provisioning tool,
 - documentation of how the BNO085 is wired and configured (interface, pins, reports).
@@ -15,10 +16,9 @@ Implement the complete panicor solution described in `CONCEPT.md`:
 ```mermaid
 flowchart LR
   subgraph Dongle["USB-A dongle"]
-    IMU["BNO085<br/>(SPI)"] --> MCU["ESP32-S3-WROOM-1<br/>Secure Boot, flash enc."]
-    SE["ATECC608B<br/>(I2C, device key)"] --- MCU
+    IMU["BNO085<br/>(SPI)"] --> MCU["ESP32-H2<br/>Secure Boot, flash enc.<br/>P-256 key in eFuse (ECDSA)"]
   end
-  MCU -- "USB CDC<br/>TLS 1.3, mutual auth" --> D["panicord (Rust)<br/>root, mlockall"]
+  MCU -- "USB-Serial-JTAG<br/>TLS 1.3, X25519, mutual auth" --> D["panicord (Rust)<br/>root, mlockall"]
   D -- "threshold / timeout /<br/>auth failure" --> T["trigger:<br/>dm-crypt key wipe<br/>→ reboot(POWER_OFF)"]
   P["panicor-provision"] -. "CA, certs, pinning" .-> MCU
   P -. "config" .-> D
@@ -203,12 +203,18 @@ flowchart LR
   - New pin map, keeping `board.h` in sync; regenerate `design.py` / `gen_*`, footprints,
     `fab.sh`; update `BOM.md` and `hardware/README.md`.
   - Shrink the outline per the size goal.
-- [ ] C7. **Docs**:
-  - `CONCEPT.md` §3/§4/§7/§11;
-  - `docs/hardening.md` (H2 release config, eFuse budget, burn step, threat table);
-  - `docs/sensor-wiring.md` (H2 devkit + BNO085 breakout);
-  - `README.md`, the goal and architecture sections of this file, steps 13–21 below;
-  - a `HISTORY.md` entry, because the change is motivated by security.
+- [x] C7. **Docs** (2026-11-26):
+  - `CONCEPT.md` §2/§3/§4/§7/§10/§11;
+  - `docs/hardening.md`: H2 threat table, eFuse key-block budget (Secure Boot digest in KEY5,
+    which cannot hold XTS-AES or ECDSA keys), planned release config, procedure including the
+    enrolment burn;
+  - `docs/sensor-wiring.md`: H2 devkit section with the GPIO constraints;
+  - `README.md`: diagram and migration note; the goal and architecture of this file, plus
+    notes on the old steps 13–23;
+  - `HISTORY.md` entry.
+  - Still to fill in later: the H2 GPIO numbers (C4, after the pinout check), the
+    release-config VERIFY items (C4), and the board docs (`hardware/README.md`, `BOM.md`,
+    C6).
 - [ ] C8. **Tests**:
   - `cargo test --workspace`;
   - `make -C firmware/components/panicor_core/test`;
@@ -273,6 +279,8 @@ flowchart LR
       timeout, sequence gap, replay, wrong device, threshold trigger — all in dry-run.
 
 ### Firmware (ESP-IDF project in `firmware/`)
+
+Steps 13–19 were done for the ESP32-S3. The ESP32-H2 port is the current task, step C4.
 - [x] 13. Board header with all pin assignments (shared between devkit wiring and PCB).
 - [x] 14. BNO085 driver over SPI (SHTP protocol): reset, product ID, enable rotation vector,
       calibrated gyro and linear acceleration reports, interrupt-driven reads.
@@ -288,6 +296,8 @@ flowchart LR
       confirmation.
 
 ### Hardware (KiCad project in `hardware/`)
+
+Steps 20–23 were done for the ESP32-S3 board. The ESP32-H2 board is the current task, step C6.
 - [x] 20. Part selection with exact part numbers, verified against datasheets, in
       `hardware/BOM.md` (with supplier part numbers).
 - [x] 21. Schematic: USB-A plug, ESD, LDO, ESP32-S3-WROOM-1(U), BNO085 in SPI mode,
