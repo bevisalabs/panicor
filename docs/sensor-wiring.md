@@ -20,14 +20,14 @@ SPI is used rather than I2C or UART:
 ```mermaid
 flowchart LR
   subgraph ESP["ESP32-H2"]
-    IO1["IO1 FSPICS0"]
-    IO5["IO5 FSPID"]
-    IO4["IO4 FSPICLK"]
-    IO0["IO0 FSPIQ"]
+    IO4["IO4"]
+    IO5["IO5"]
+    IO12["IO12"]
+    IO0["IO0"]
     IO10["IO10"]
     IO11["IO11"]
-    IO12["IO12"]
     IO22["IO22"]
+    IO1["IO1"]
   end
   subgraph BNO["BNO085"]
     CS["18 H_CSN"]
@@ -39,14 +39,14 @@ flowchart LR
     WAKE["6 PS0/WAKE"]
     BOOT["4 BOOTN"]
   end
-  IO1 --> CS
+  IO4 --> CS
   IO5 --> MOSI
-  IO4 --> SCK
+  IO12 --> SCK
   MISO --> IO0
   INT --> IO10
   IO11 --> RST
-  IO12 --> WAKE
-  IO22 --> BOOT
+  IO22 --> WAKE
+  IO1 --> BOOT
 ```
 
 ## Pin table
@@ -58,12 +58,12 @@ flowchart LR
 | 2, 25 | GND | GND | |
 | 9 | CAP | 100 nF to GND (C8) | internal regulator |
 | 5 | PS1 | 3V3 | protocol select: PS1 = PS0 = 1 → SPI |
-| 6 | PS0/WAKE | IO12, 10 kΩ pull-up (R8) | must be high from before reset until the first H_INTN (SPI strap); afterwards active-low WAKE |
-| 4 | BOOTN | IO22, 10 kΩ pull-up (R2) | high = normal boot; IO22 allows a later DFU (firmware update of the BNO) |
+| 6 | PS0/WAKE | IO22, 10 kΩ pull-up (R8) | must be high from before reset until the first H_INTN (SPI strap); afterwards active-low WAKE |
+| 4 | BOOTN | IO1, 10 kΩ pull-up (R2) | high = normal boot; IO1 allows a later DFU (firmware update of the BNO) |
 | 11 | NRST | IO11, 10 kΩ pull-up (R10) | the firmware resets the sensor at every session start |
 | 14 | H_INTN | IO10 (internal pull-up enabled) | data ready / WAKE acknowledge, active low |
-| 18 | H_CSN | IO1, 10 kΩ pull-up (R9) | chip select; idle high while the ESP32 boots |
-| 19 | H_SCL/SCK | IO4 | SPI clock |
+| 18 | H_CSN | IO4, 10 kΩ pull-up (R9) | chip select; idle high while the ESP32 boots |
+| 19 | H_SCL/SCK | IO12 | SPI clock |
 | 17 | SA0/H_MOSI | IO5 | SPI MOSI |
 | 20 | H_SDA/H_MISO | IO0 | SPI MISO |
 | 15, 16 | ENV_SCL, ENV_SDA | 2.2 kΩ to 3V3 (R3, R4) | unused auxiliary I2C master; must be pulled up anyway, the firmware probes it at reset (datasheet note 7) |
@@ -71,8 +71,10 @@ flowchart LR
 | 26, 27 | XOUT32, XIN32 | 32.768 kHz crystal Y1 (12.5 pF, ≤ 50 ppm), 18 pF to GND each (C9, C10) | see "Crystal" below |
 | 1, 7, 8, 12, 13, 21–24 | RESV_NC | not connected | |
 
-IO0, IO1, IO4 and IO5 are the SPI2 IO_MUX pins of the ESP32-H2 (MISO, CS, CLK, MOSI), so the
-SPI signals bypass the GPIO matrix.
+The ESP32-H2 GPIOs are chosen so that the module's pin order (MINI-1 pins 16–24) matches the
+BNO085 pad order, which makes the two-layer board routable without crossings. SPI therefore
+uses the GPIO matrix (IO0 and IO5 happen to be the IO_MUX MISO/MOSI pins); 3 MHz is far
+below its limit.
 
 ### Crystal
 
@@ -140,15 +142,15 @@ The breakout must expose these pins:
 |---|---|---|
 | VIN / 3V3 | 3V3 | |
 | GND | GND | |
-| SCL / SCK | GPIO4 | |
+| SCL / SCK | GPIO12 | |
 | SDA / MISO / PO | GPIO0 | |
 | DI / SA0 / MOSI | GPIO5 | |
-| CS | GPIO1 | 10 kΩ to 3V3 if the breakout has none (idle high while the H2 boots) |
+| CS | GPIO4 | 10 kΩ to 3V3 if the breakout has none (idle high while the H2 boots) |
 | INT | GPIO10 | |
 | RST | GPIO11 | |
-| P0 / PS0 / WAKE | GPIO12 | add 10 kΩ to 3V3 if the breakout has none |
+| P0 / PS0 / WAKE | GPIO22 | add 10 kΩ to 3V3 if the breakout has none |
 | P1 / PS1 | 3V3 | or close the breakout's PS1 solder jumper |
-| BT / BOOTN | GPIO22 | optional (breakouts pull it up) |
+| BT / BOOTN | GPIO1 | optional (breakouts pull it up) |
 | (status LED) | GPIO13 | optional LED + 1 kΩ to GND; the board's own LED is not used |
 
 These are the same GPIOs as on the PCB (`firmware/main/board.h`). If the Ulegqin board does

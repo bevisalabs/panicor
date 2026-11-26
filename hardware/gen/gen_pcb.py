@@ -24,8 +24,8 @@ PCB = os.path.join(HW, "panicor.kicad_pcb")
 DSN = os.path.join(HW, "panicor.dsn")
 NS = uuid.UUID("6f1b8f0e-2c55-4d0e-9a51-7a1c0c8f3a10")  # same as gen_sch.py
 
-# Board outline: 39.4 x 15.2 mm stick, plug at +x, module antenna at the tip (-x).
-X0, X1, Y0, Y1 = 49.0, 88.4, 42.4, 57.6
+# Board outline: 42.4 x 15.2 mm stick, plug at +x, module antenna at the tip (-x).
+X0, X1, Y0, Y1 = 49.0, 91.4, 42.4, 57.6
 CORNER = 1.5
 # ESP32-H2-MINI-1 centre. Rotation 90: antenna (local -y) at -x, pins 12-24 (IO4/5/10/11/12/22,
 # the BNO085 signals) face +x, pins 25-35 (USB, UART) the -y edge, pins 1-11 the +y edge.
@@ -37,34 +37,40 @@ PLACE = {
     "J1": (X1 + 3.8, 50.0, 0, TOP),          # footprint "PCB Edge" line at local x = -3.8
     "U1": (MX, MY, 90, TOP),
     # Region B (BNO085 and its parts) next to the module's pins 12-24
-    "U4": (70.0, 50.0, 180, TOP),
-    "Y1": (70.0, 54.6, 0, TOP),
-    "C9": (67.3, 54.6, 90, TOP),
-    "C10": (72.7, 54.6, 90, TOP),
-    "C6": (74.0, 48.6, 90, TOP),
-    "C7": (74.0, 51.4, 90, TOP),
-    "R8": (67.2, 45.9, 90, TOP),
-    "R9": (68.4, 45.9, 90, TOP),
-    "R10": (69.6, 45.9, 90, TOP),
-    "R2": (70.8, 45.9, 90, TOP),
-    "C8": (72.0, 45.9, 90, TOP),
-    "R3": (67.2, 43.8, 90, TOP),
-    "R4": (68.4, 43.8, 90, TOP),
-    "R11": (69.6, 43.8, 90, TOP),
-    "D1": (71.6, 43.8, 0, TOP),
-    "R7": (74.2, 43.8, 0, TOP),
-    # Region A (power, ESD) between sensor and plug
-    "U3": (77.5, 46.0, 90, TOP),
-    "C1": (80.0, 45.0, 90, TOP),
-    "C2": (80.0, 47.0, 90, TOP),
-    "U2": (77.5, 54.0, 90, TOP),
+    "U4": (70.8, 50.0, 180, TOP),
+    "Y1": (70.8, 54.6, 0, TOP),
+    "C9": (68.1, 54.6, 90, TOP),
+    "C10": (73.5, 54.6, 90, TOP),
+    "C6": (74.8, 48.6, 90, TOP),
+    "C7": (74.8, 51.4, 90, TOP),
+    "R8": (68.0, 45.9, 90, TOP),
+    "R9": (69.4, 45.9, 90, TOP),
+    "R10": (70.8, 45.9, 90, TOP),
+    "R2": (75.2, 46.4, 0, TOP),            # BOOTN pull-up next to BNO pad 4
+    "C8": (73.6, 45.9, 90, TOP),
+    # Status LED in the middle, between sensor and power
+    "D1": (77.0, 48.6, 90, TOP),
+    "R7": (77.0, 51.6, 90, TOP),
+    # Region A: ESD on the -y edge next to the module's USB pins (straight D+/D- run along
+    # that edge), LDO on the +y edge
+    "U2": (80.3, 45.8, 90, TOP),
+    "U3": (80.3, 54.2, 90, TOP),
+    "C1": (83.0, 53.2, 90, TOP),
+    "C2": (83.0, 55.2, 90, TOP),
+    # Bottom side under the pull-up row: BNO085 ENV_SCL/SDA pull-ups, so the -y edge stays free
+    # for USB on the top
+    "R3": (68.2, 45.9, 90, BOTTOM),
+    "R4": (69.6, 45.9, 90, BOTTOM),
+    # IO8 strap pull-up directly at module pin 22
+    "R11": (66.6, 46.9, 90, TOP),
     # Bottom side under the module, next to pins 1-8 (3V3, EN): hand-solder with an iron
     "C3": (57.0, 55.8, 0, BOTTOM),
     "C4": (60.0, 55.8, 0, BOTTOM),
     "R1": (62.0, 55.8, 0, BOTTOM),
     "C5": (64.0, 55.8, 0, BOTTOM),
-    # Test pads, bottom side, two rows clear of the antenna
-    **{f"TP{i + 1}": (56.0 + (i % 4) * 2.2, 44.0 if i < 4 else 46.4, 0, BOTTOM) for i in range(8)},
+    # Test pads, bottom side under the middle of the module (free on the bottom; the module
+    # edges and the sensor pull-ups need the room for vias), clear of the antenna keep-out
+    **{f"TP{i + 1}": (56.4 + (i % 4) * 2.2, 47.6 if i < 4 else 51.2, 0, BOTTOM) for i in range(8)},
 }
 TP_LABELS = {"TP1": "EN", "TP2": "IO9", "TP3": "TX", "TP4": "RX", "TP5": "GND", "TP6": "TMP", "TP7": "GND",
              "TP8": "3V3"}
@@ -128,7 +134,8 @@ def add_zones(board, gnd):
         z.SetLayer(layer)
         z.SetNet(gnd)
         z.SetAssignedPriority(prio)
-        z.SetPadConnection(pcbnew.ZONE_CONNECTION_THERMAL)
+        # Solid to SMD pads (reflow/hot air), thermal reliefs only for through-hole pads
+        z.SetPadConnection(pcbnew.ZONE_CONNECTION_THT_THERMAL)
         z.SetMinThickness(mm(0.2))
         z.SetThermalReliefGap(mm(0.25))
         z.SetThermalReliefSpokeWidth(mm(0.3))
@@ -154,6 +161,30 @@ def add_zones(board, gnd):
     board.Add(k)
 
 
+EDGE_KEEPOUT = 0.35  # > min_copper_edge_clearance (0.3): the DSN carries no edge rule
+
+
+def add_edge_keepout(board):
+    """Rule areas along the outline: no tracks or vias closer than EDGE_KEEPOUT to the edge
+    (pads and zone fills are allowed; the zone filler keeps its own edge clearance)."""
+    e = EDGE_KEEPOUT
+    for x0, y0, x1, y1 in ((X0, Y0, X1, Y0 + e), (X0, Y1 - e, X1, Y1), (X0, Y0, X0 + e, Y1), (X1 - e, Y0, X1, Y1)):
+        k = pcbnew.ZONE(board)
+        k.SetIsRuleArea(True)
+        ls = pcbnew.LSET()
+        ls.AddLayer(pcbnew.F_Cu)
+        ls.AddLayer(pcbnew.B_Cu)
+        k.SetLayerSet(ls)
+        k.SetDoNotAllowTracks(True)
+        k.SetDoNotAllowVias(True)
+        k.SetDoNotAllowZoneFills(False)
+        k.SetDoNotAllowPads(False)
+        k.SetDoNotAllowFootprints(False)
+        zone_outline(k, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+        k.SetZoneName("edge keep-out")
+        board.Add(k)
+
+
 def add_silk(board):
     def text(s, x, y, layer, size=0.8, mirror=False):
         t = pcbnew.PCB_TEXT(board)
@@ -165,16 +196,16 @@ def add_silk(board):
         t.SetMirrored(mirror)
         board.Add(t)
 
-    text("panicor v0.2", 77.5, 50.0, pcbnew.F_SilkS, 0.7)
+    text("panicor v0.2", 76.0, 55.8, pcbnew.F_SilkS, 0.5)
     for ref, label in TP_LABELS.items():
         x, y, _, _ = PLACE[ref]
         # first row labelled above, second row below
-        text(label, x, y - 1.6 if y < 45 else y + 1.6, pcbnew.B_SilkS, 0.6, True)
-    text("panicor v0.2", 76.0, 47.0, pcbnew.B_SilkS, 0.7, True)
-    text("review before fab", 76.0, 53.0, pcbnew.B_SilkS, 0.7, True)
+        text(label, x, y - 1.6 if y < 50 else y + 1.6, pcbnew.B_SilkS, 0.6, True)
+    text("panicor v0.2", 71.5, 50.0, pcbnew.B_SilkS, 0.6, True)
+    # TP labels: first row above (y - 1.6), second row below (y + 1.6)
 
 
-def build():
+def build(zones=True):
     board = pcbnew.BOARD()
     board.SetCopperLayerCount(2)
     nets = {}
@@ -231,25 +262,34 @@ def build():
         ref.SetPosition(pt(x, y))
         fp.Value().SetVisible(False)
     add_outline(board)
-    add_zones(board, nets[design.GND])
+    if zones:
+        add_zones(board, nets[design.GND])
+    add_edge_keepout(board)
     add_silk(board)
     return board
+
+
+def load_with_rules(board):
+    """Save, write the project (net classes, rules), reload."""
+    pcbnew.SaveBoard(PCB, board)
+    gen_pro.write()  # SaveBoard rewrote the project file with defaults
+    return pcbnew.LoadBoard(PCB)
 
 
 def main():
     ses = None
     if len(sys.argv) == 3 and sys.argv[1] == "--ses":
         ses = sys.argv[2]
-    board = build()
-    pcbnew.SaveBoard(PCB, board)
-    gen_pro.write()  # SaveBoard rewrote the project file with defaults
-    board = pcbnew.LoadBoard(PCB)  # now with the project's net classes and rules
     if ses:
+        board = load_with_rules(build())
         if not pcbnew.ImportSpecctraSES(board, ses):
             raise SystemExit(f"importing {ses} failed")
     else:
-        if not pcbnew.ExportSpecctraDSN(board, DSN):
+        # The DSN has no GND pours, so Freerouting routes GND as tracks: the pours added
+        # afterwards cannot leave a GND pad or island unconnected.
+        if not pcbnew.ExportSpecctraDSN(load_with_rules(build(zones=False)), DSN):
             raise SystemExit("DSN export failed")
+        board = load_with_rules(build())
     pcbnew.ZONE_FILLER(board).Fill(board.Zones())
     pcbnew.SaveBoard(PCB, board)
     gen_pro.write()

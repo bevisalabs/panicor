@@ -30,15 +30,15 @@ ESP_PINS = {
     "1": GND, "2": GND, "3": V3, "4": None,              # 4: NC
     "5": None, "6": None,                                # IO2 (MTMS), IO3 (MTDO)
     "7": None, "8": "EN",                                # 7: NC
-    "9": "BNO_MISO", "10": "BNO_CS",                     # IO0 FSPIQ, IO1 FSPICS0 (SPI2 IO_MUX)
+    "9": "BNO_MISO", "10": "BNO_BOOTN",                  # IO0 (FSPIQ), IO1
     "11": GND,
     "12": "LED", "13": "TAMPER",                         # IO13, IO14 (XTAL_32K pins, no crystal fitted)
     "14": GND, "15": None,                               # 15: VBAT, internally on 3V3 (default)
-    "16": "BNO_WAKE", "17": None,                        # IO12; 17: NC
-    "18": "BNO_SCK", "19": "BNO_MOSI",                   # IO4 FSPICLK, IO5 FSPID (SPI2 IO_MUX)
+    "16": "BNO_SCK", "17": None,                         # IO12; 17: NC
+    "18": "BNO_CS", "19": "BNO_MOSI",                    # IO4, IO5 (FSPID); order matches the BNO085 pads
     "20": "BNO_INT", "21": "BNO_RST",                    # IO10, IO11
     "22": "IO8_STRAP", "23": "BOOT",                     # IO8 (strap, pulled up), IO9 (strap): test pad
-    "24": "BNO_BOOTN",                                   # IO22
+    "24": "BNO_WAKE",                                    # IO22
     "25": None,                                          # IO25 (strap, JTAG source; unused while JTAG_SEL_ENABLE = 0)
     "26": "USB_DN", "27": "USB_DP",                      # IO26 USB_D-, IO27 USB_D+
     "28": None, "29": None,                              # NC

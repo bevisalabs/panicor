@@ -179,8 +179,10 @@ flowchart LR
 - [x] C4. **Firmware**: ported to `esp32h2` (2026-11-26). The ESP32-S3 target is dropped;
       `esp32c6` builds as the fallback.
   - `board.h` holds one H2 pin map for the PCB and the devkit:
-    - BNO085 on the SPI2 IO_MUX pins: GPIO4 SCK, GPIO5 MOSI, GPIO0 MISO, GPIO1 CS;
-    - INT GPIO10, RST GPIO11, WAKE GPIO12, BOOTN GPIO22, LED GPIO13, TAMPER GPIO14;
+    - BNO085: SCK GPIO12, MOSI GPIO5, MISO GPIO0, CS GPIO4, INT GPIO10, RST GPIO11,
+      WAKE GPIO22, BOOTN GPIO1 (the order matches the BNO085 pads, which makes it routable;
+      SPI through the GPIO matrix);
+    - LED GPIO13, TAMPER GPIO14;
     - a separate C6 block.
   - `sdkconfig.defaults` targets the H2 with 4 MB flash, the console on UART0 only, and the
     radio off. `sdkconfig.defaults.release` (the H2 release build is confirmed to build)
@@ -224,12 +226,17 @@ flowchart LR
     against the H2 datasheet v1.6, Figure 11 (identical land pattern and pin numbering).
   - U5 (ATECC608B), C11, R5 and R6 are removed. New part R11: 10 kΩ pull-up on the IO8 strap.
     TP2 "BOOT" is now IO9.
-  - Board: **39.4 × 15.2 mm** (was 50.5 × 20). The module antenna is at the tip with the
-    keep-out; the BNO085 is next to module pins 12–24; LDO and ESD sit before the plug.
-  - ERC clean; the netlist matches `design.py` (124 pins); DRC 0 violations, 0
-    footprint/parity errors; 57 connections still to route.
-  - Not done: routing (Freerouting needs your go-ahead, or route in KiCad) and the human
-    review before fabrication. Possible next size step: the bare ESP32-H2FH4S.
+  - Board: **42.4 × 15.2 mm** (was 50.5 × 20). The module antenna is at the tip with the
+    keep-out; the BNO085 is next to module pins 12–24; the ESD chip is on the USB edge and
+    the LDO on the other edge, both before the plug. Test pads are on the bottom, under the
+    middle of the module.
+  - **Routed with Freerouting** (approved 2026-11-26): 480 segments, 31 vias. GND is routed
+    as tracks (the DSN has no pours) and poured afterwards. A 0.35 mm edge keep-out is in
+    place, and SMD pads connect solidly to the pours.
+  - ERC clean; the netlist matches `design.py`; DRC 0 violations, 0 unconnected, 0
+    footprint/parity errors; `fab/panicor-gerber-jlcpcb.zip` produced.
+  - Not done: the human review before fabrication (`hardware/README.md` checklist).
+    Possible next size step: the bare ESP32-H2FH4S.
 - [x] C7. **Docs** (2026-11-26):
   - `CONCEPT.md` §2/§3/§4/§7/§10/§11;
   - `docs/hardening.md`: H2 threat table, eFuse key-block budget (Secure Boot digest in KEY5,
@@ -279,8 +286,7 @@ flowchart LR
 
 1. **Board pinouts** of the Ulegqin H2 board and BNO085 breakout: check that the board
    breaks out GPIO0, 1, 4, 5, 10, 11, 12, 13 and 22 (`board.h`) when it arrives.
-2. **Routing**: Freerouting (`hardware/gen/route.sh`, needs your go-ahead for the jar) or
-   routing in KiCad.
+2. **PCB review** in KiCad before ordering (`hardware/README.md` checklist).
 
 ## Steps
 

@@ -91,7 +91,7 @@ anyway. All package details below are **VERIFY**.
 - **Connector:** SMD USB-A male plug. (A PCB-edge plug needs a non-standard board thickness;
   **VERIFY** before considering it.) USB 2.0 full speed only.
 - **SoC: ESP32-H2-MINI-1-H4S** (13.2 × 16.6 mm, 32 MHz crystal and flash inside) for this
-  revision; the stick is 39.4 × 15.2 mm. Next size step: the bare ESP32-H2FH4S (QFN, flash
+  revision; the stick is 42.4 × 15.2 mm. Next size step: the bare ESP32-H2FH4S (QFN, flash
   in the package), which needs a 32 MHz crystal and handling of the unused RF pin.
 - **IMU options.** Every current MEMS IMU is a leadless package, so this is the one part that
   needs solder paste and hot air or a hotplate (which is also gentler on MEMS parts than an
