@@ -32,11 +32,15 @@ fn yes() -> bool {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pki {
-    pub ca_cert: PathBuf,
+    /// Project CA. Optional: without it the device is trusted through its pinned identity
+    /// alone (PLAN.md C14); with it the device chain must also lead to this CA.
+    #[serde(default)]
+    pub ca_cert: Option<PathBuf>,
     pub host_cert: PathBuf,
     pub host_key: PathBuf,
-    /// SHA-256 of the device certificate DER, hex (colons allowed).
-    pub device_fingerprint: String,
+    /// Device identity: SHA-256 of its identity key (IK), hex. The epoch key is pinned in
+    /// the device record (`system.record_dir`), which enrolment writes.
+    pub device_identity: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -141,6 +145,8 @@ pub struct System {
     /// opened, arming fails.
     pub watchdog: Option<PathBuf>,
     pub watchdog_timeout_s: u32,
+    /// Device records (pinned epoch, last accepted counters), shared with panicor-provision.
+    pub record_dir: PathBuf,
 }
 
 impl Default for System {
@@ -151,6 +157,7 @@ impl Default for System {
             state_dir: "/run/panicor".into(),
             watchdog: None,
             watchdog_timeout_s: 5,
+            record_dir: "/var/lib/panicor".into(),
         }
     }
 }
@@ -172,7 +179,7 @@ impl Config {
         if !(2..=60).contains(&self.system.watchdog_timeout_s) {
             return Err("system.watchdog_timeout_s must be 2..=60".into());
         }
-        self.device_pin()?;
+        self.device_identity()?;
         let period_ms = 1000 / u32::from(self.detection.frame_rate_hz);
         if self.link.timeout_ms < 2 * period_ms.max(5) || self.link.timeout_ms > 10_000 {
             return Err(format!(
@@ -194,9 +201,9 @@ impl Config {
         Ok(())
     }
 
-    pub fn device_pin(&self) -> Result<[u8; 32], String> {
-        panicor_link::parse_fingerprint(&self.pki.device_fingerprint)
-            .ok_or_else(|| "pki.device_fingerprint must be 64 hex digits (SHA-256)".to_string())
+    pub fn device_identity(&self) -> Result<[u8; 32], String> {
+        panicor_link::parse_fingerprint(&self.pki.device_identity)
+            .ok_or_else(|| "pki.device_identity must be 64 hex digits (SHA-256)".to_string())
     }
 
     pub fn device_config(&self) -> panicor_proto::app::Config {
@@ -238,10 +245,9 @@ mod tests {
     const MINIMAL: &str = r#"
         device = "/dev/ttyACM0"
         [pki]
-        ca_cert = "ca.crt"
         host_cert = "host.crt"
         host_key = "host.key"
-        device_fingerprint = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+        device_identity = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
     "#;
 
     #[test]

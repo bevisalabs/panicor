@@ -15,9 +15,10 @@ use std::time::{Duration, Instant};
 
 use panicor_link::framed::Framed;
 use panicor_link::session::Session;
-use panicor_link::tls::{client_config, Identity};
+use panicor_link::record::Record;
+use panicor_link::tls::{client_config, EpochPin, Identity};
 use panicor_link::LinkError;
-use panicor_proto::app::{reason, status_result, DeviceState, Message, Telemetry};
+use panicor_proto::app::{reason, state_flag, status_result, DeviceState, Message, Telemetry};
 
 use crate::config::Config;
 use crate::guard::{ArmedMarker, HwWatchdog, Watchdog};
@@ -120,10 +121,12 @@ fn link_reason(e: &LinkError) -> Reason {
 
 pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
     // --- prepare everything the trigger needs before touching the device ---
-    let pin = cfg.device_pin().map_err(ArmError::Setup)?;
-    let identity =
-        Identity::load(&cfg.pki.ca_cert, &cfg.pki.host_cert, &cfg.pki.host_key, pin).map_err(ArmError::Setup)?;
-    let tls = client_config(&identity).map_err(|e| ArmError::Setup(e.to_string()))?;
+    let device = cfg.device_identity().map_err(ArmError::Setup)?;
+    let mut record = Record::load(&cfg.system.record_dir, &device).map_err(ArmError::Setup)?;
+    let identity = Identity::load(cfg.pki.ca_cert.as_deref(), &cfg.pki.host_cert, &cfg.pki.host_key)
+        .map_err(ArmError::Setup)?;
+    let tls = client_config(&identity, device, EpochPin::Expect(record.epoch))
+        .map_err(|e| ArmError::Setup(e.to_string()))?;
     let wipe = WipeStage::prepare(&cfg.trigger.dm_crypt, cfg.dry_run)
         .map_err(|e| ArmError::Setup(format!("dm-crypt: {e}")))?;
     let trigger = Arc::new(
@@ -153,22 +156,18 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
         .map_err(|e| ArmError::Setup(format!("{}: {e}", cfg.device.display())))?;
     let deadline = Instant::now() + cfg.handshake_timeout();
     let mut session = Session::connect(Framed::new(port), tls, deadline)?;
-    log::info("device authenticated (TLS 1.3, CA chain and fingerprint pin verified)");
+    log::info(&format!(
+        "device authenticated (TLS 1.3, identity and epoch pinned{})",
+        if cfg.pki.ca_cert.is_some() { ", project CA chain" } else { "" }
+    ));
 
     let device_cfg = cfg.device_config();
     session.send(&Message::Config(device_cfg))?;
-    match session.recv(deadline)? {
-        Message::Status(s) if s.result != status_result::OK => {
-            return Err(ArmError::Device(status_result::describe(s.result).into()));
-        }
-        Message::Status(s) if s.config_echo != device_cfg.encode() => {
-            return Err(ArmError::Device("device applied a different configuration than requested".into()));
-        }
-        Message::Status(s) => log::info(&format!(
-            "device firmware {}.{}.{} accepted the configuration",
-            s.firmware[0], s.firmware[1], s.firmware[2]
-        )),
-        _ => return Err(ArmError::Device("expected STATUS".into())),
+    // Refusals end the session with a TLS close, so the device sees an orderly end.
+    let status = session.recv(deadline)?;
+    if let Err(e) = check_status(cfg, &mut record, status, &device_cfg) {
+        session.close();
+        return Err(e);
     }
 
     let mut csv = deps.telemetry_out.take();
@@ -327,6 +326,44 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
         log::warn(&format!("removing the armed marker: {e} (the next start will trigger)"));
     }
     outcome
+}
+
+/// STATUS: device result, configuration echo, then the device state against the record
+/// (PLAN.md C14). An accepted state is written to the record.
+fn check_status(
+    cfg: &Config,
+    record: &mut Record,
+    status: Message,
+    device_cfg: &panicor_proto::app::Config,
+) -> Result<(), ArmError> {
+    match status {
+        Message::Status(s) if s.result != status_result::OK => {
+            return Err(ArmError::Device(status_result::describe(s.result).into()));
+        }
+        Message::Status(s) if s.config_echo != device_cfg.encode() => {
+            return Err(ArmError::Device("device applied a different configuration than requested".into()));
+        }
+        Message::Status(s) => {
+            log::info(&format!(
+                "device firmware {}.{}.{} accepted the configuration; boot {} session {} tamper {} flags {}",
+                s.firmware[0],
+                s.firmware[1],
+                s.firmware[2],
+                s.state.boot_count,
+                s.state.session_count,
+                s.state.tamper_count,
+                state_flag::describe(s.state.flags)
+            ));
+            if let Err(r) = record.check(&s.state) {
+                record.log(&cfg.system.record_dir, &format!("refused: {r}"));
+                return Err(ArmError::Device(r.to_string()));
+            }
+            record.accept(&s.state);
+            record.store(&cfg.system.record_dir).map_err(ArmError::Setup)?;
+        }
+        _ => return Err(ArmError::Device("expected STATUS".into())),
+    }
+    Ok(())
 }
 
 /// Independent liveness check on CLOCK_BOOTTIME: fires even if the main thread is stuck

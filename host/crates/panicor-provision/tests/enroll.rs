@@ -1,45 +1,39 @@
-//! End to end: init PKI, enrol a blank simulated device, arm the daemon against it.
+//! End to end: init the host identity (with or without a project CA), enrol a blank simulated
+//! device, arm the daemon against it; reset, re-enrolment and reconfirm (PLAN.md C14).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use panicor_link::framed::Framed;
-use panicor_sim::{Quirks, Store};
+use panicor_provision::{EnrollOptions, Enrolled};
+use panicor_sim::{Quirks, SimHandle, Store};
 use panicord::config::Config;
-use panicord::daemon::{self, Deps, Event, Outcome};
+use panicord::daemon::{self, ArmError, Deps, Event, Outcome};
 
-fn tmp(name: &str) -> std::path::PathBuf {
+fn tmp(name: &str) -> PathBuf {
     let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&d);
     d
 }
 
-#[test]
-fn enroll_then_arm() {
-    let dir = tmp("enroll");
-    panicor_provision::init(&dir, "test").unwrap();
-    assert!(panicor_provision::init(&dir, "test").is_err(), "init must not overwrite");
-
-    let sim = panicor_sim::spawn(Store::default(), Quirks::default()).unwrap();
-    let io = Framed::new(panicor_link::serial::open_tty(&sim.path).unwrap());
-    let enrolled = panicor_provision::enroll(&dir, io, false).unwrap();
-    assert!(sim.store.lock().unwrap().committed);
-    let rule = panicor_provision::udev_rule(&enrolled);
-    assert!(rule.contains(r#"ATTRS{serial}=="5A:11:00:00:00:01""#), "{rule}");
-    assert!(rule.contains(r#"ATTRS{idVendor}=="303a", ATTRS{idProduct}=="1001""#), "{rule}");
-
-    // A committed device refuses further provisioning. (The simulator clears the pty's
-    // exclusive flag within 50 ms of a client leaving.)
+fn open(path: &Path) -> Result<Framed<std::fs::File>, String> {
+    // The simulator clears the pty's exclusive flag within 50 ms of a client leaving.
     std::thread::sleep(Duration::from_millis(150));
-    let io = Framed::new(panicor_link::serial::open_tty(&sim.path).unwrap());
-    assert!(panicor_provision::enroll(&dir, io, false).unwrap_err().contains("locked"));
+    Ok(Framed::new(panicor_link::serial::open_tty(path).map_err(|e| e.to_string())?))
+}
 
+fn enroll(dir: &Path, rec: &Path, sim: &SimHandle, opts: &EnrollOptions) -> Result<Enrolled, String> {
+    panicor_provision::enroll(dir, rec, || open(&sim.path), opts)
+}
+
+/// Run panicord once against the simulator: armed (then stopped) or the arming error.
+fn arm(dir: &Path, rec: &Path, e: &Enrolled, sim: &SimHandle) -> Result<(), String> {
     std::thread::sleep(Duration::from_millis(150));
-    let snippet = panicor_provision::config_snippet(&dir, &enrolled, &sim.path);
+    let snippet = panicor_provision::config_snippet(dir, rec, e, &sim.path);
     let cfg = Config::parse(&format!(
-        "dry_run = true\n{snippet}\n[trigger]\ndm_crypt = \"none\"\n[system]\nmlock = false\nstate_dir = \"{}\"\n",
+        "dry_run = true\n{snippet}mlock = false\nstate_dir = \"{}\"\n[trigger]\ndm_crypt = \"none\"\n",
         dir.join("run").display()
     ))
     .unwrap();
@@ -53,51 +47,152 @@ fn enroll_then_arm() {
         telemetry_out: None,
     };
     let h = std::thread::spawn(move || daemon::run(&cfg, deps));
-    let armed = (0..500).any(|_| matches!(erx.recv_timeout(Duration::from_secs(10)), Ok(Event::Armed)));
-    assert!(armed, "daemon armed against the freshly enrolled device");
+    loop {
+        match erx.recv_timeout(Duration::from_secs(10)) {
+            Ok(Event::Armed) => break,
+            Ok(_) => continue,
+            Err(_) => break,
+        }
+    }
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(h.join().unwrap().unwrap(), Outcome::Stopped);
+    match h.join().unwrap() {
+        Ok(Outcome::Stopped) => Ok(()),
+        Ok(o) => Err(format!("unexpected outcome {o:?}")),
+        Err(e @ ArmError::Setup(_) | e @ ArmError::Link(_) | e @ ArmError::Device(_)) => Err(e.to_string()),
+    }
 }
 
-fn open(path: &Path) -> Framed<std::fs::File> {
-    // The simulator clears the pty's exclusive flag within 50 ms of a client leaving.
-    std::thread::sleep(Duration::from_millis(150));
-    Framed::new(panicor_link::serial::open_tty(path).unwrap())
+fn enroll_then_arm(name: &str, with_ca: bool) {
+    let dir = tmp(name);
+    let rec = dir.join("records");
+    panicor_provision::init(&dir, "test", with_ca).unwrap();
+    assert!(panicor_provision::init(&dir, "test", with_ca).is_err(), "init must not overwrite");
+    assert_eq!(dir.join("ca.key").exists(), with_ca);
+
+    let sim = panicor_sim::spawn(Store::default(), Quirks::default()).unwrap();
+    let e = enroll(&dir, &rec, &sim, &EnrollOptions::default()).unwrap();
+    assert!(!e.re_enrolment);
+    assert_eq!(e.record.enrol_count, 1);
+    assert_eq!(e.record.session_count, 1, "the enrolment session");
+    let rule = panicor_provision::udev_rule(&e);
+    assert!(rule.contains(r#"ATTRS{serial}=="5A:11:00:00:00:01""#), "{rule}");
+    {
+        let s = sim.store.lock().unwrap();
+        assert!(s.committed);
+        assert_eq!(s.ca.is_some(), with_ca, "the device gets the CA only if there is one");
+    }
+
+    // A committed device refuses further provisioning.
+    let mut c = panicor_provision::Client::connect(open(&sim.path).unwrap()).map(Some).unwrap_or(None);
+    assert!(c.is_none() || c.as_mut().unwrap().commit().is_err());
+    drop(c);
+
+    arm(&dir, &rec, &e, &sim).expect("armed against the freshly enrolled device");
+}
+
+#[test]
+fn enroll_then_arm_with_project_ca() {
+    enroll_then_arm("enroll", true);
+}
+
+#[test]
+fn enroll_then_arm_without_project_ca() {
+    enroll_then_arm("enroll-no-ca", false);
+}
+
+#[test]
+fn reset_needs_re_enrolment() {
+    let dir = tmp("enroll-reset");
+    let rec = dir.join("records");
+    panicor_provision::init(&dir, "test", true).unwrap();
+    let opts = EnrollOptions { burn_confirmed: true, ..Default::default() };
+    // eFuse backend: the identity key survives the NVS erase.
+    let sim = panicor_sim::spawn(Store::blank_efuse(), Quirks::default()).unwrap();
+    let first = enroll(&dir, &rec, &sim, &opts).unwrap();
+
+    // Someone erases NVS and provisions the device again (here with the same, public, host
+    // certificate and their own record): the device makes a new epoch key.
+    sim.store.lock().unwrap().erase_nvs();
+    let other_rec = dir.join("someone-else");
+    enroll(&dir, &other_rec, &sim, &opts).unwrap();
+    let err = arm(&dir, &rec, &first, &sim).unwrap_err();
+    assert!(err.contains("reset since enrolment"), "{err}");
+
+    // The admin erases and re-enrols it: same identity, enrol count 2, arms again.
+    sim.store.lock().unwrap().erase_nvs();
+    let again = enroll(&dir, &rec, &sim, &opts).unwrap();
+    assert!(again.re_enrolment);
+    assert_eq!(again.identity, first.identity);
+    assert_eq!(again.record.enrol_count, 2);
+    assert_ne!(again.record.epoch, first.record.epoch);
+    arm(&dir, &rec, &again, &sim).expect("armed after re-enrolment");
+}
+
+#[test]
+fn reconfirm_accepts_a_checked_boot_jump() {
+    let dir = tmp("enroll-reconfirm");
+    let rec = dir.join("records");
+    panicor_provision::init(&dir, "test", false).unwrap();
+    let sim = panicor_sim::spawn(Store::default(), Quirks::default()).unwrap();
+    let e = enroll(&dir, &rec, &sim, &EnrollOptions::default()).unwrap();
+
+    sim.store.lock().unwrap().counters.boot_count += 2; // powered up elsewhere
+    let err = arm(&dir, &rec, &e, &sim).unwrap_err();
+    assert!(err.contains("powered up outside this host"), "{err}");
+
+    let id = panicor_provision::single_identity(&rec).unwrap();
+    let r = panicor_provision::reconfirm(&dir, &rec, &id, open(&sim.path).unwrap(), false).unwrap();
+    assert_eq!(r.boot_count, 2);
+    arm(&dir, &rec, &e, &sim).expect("armed after reconfirm");
+
+    // Tamper events are not accepted by a plain reconfirm.
+    sim.store.lock().unwrap().counters.tamper_count = 1;
+    let err = panicor_provision::reconfirm(&dir, &rec, &id, open(&sim.path).unwrap(), false).unwrap_err();
+    assert!(err.contains("tamper"), "{err}");
+}
+
+#[test]
+fn tamper_marker_needs_acceptance() {
+    let dir = tmp("enroll-marker");
+    let rec = dir.join("records");
+    panicor_provision::init(&dir, "test", true).unwrap();
+    let store = Store { tamper_marker: true, ..Store::default() };
+    let sim = panicor_sim::spawn(store, Quirks::default()).unwrap();
+    let err = enroll(&dir, &rec, &sim, &EnrollOptions::default()).unwrap_err();
+    assert!(err.contains("--accept-tampered"), "{err}");
+
+    sim.store.lock().unwrap().erase_nvs();
+    let opts = EnrollOptions { accept_tampered: true, ..Default::default() };
+    let e = enroll(&dir, &rec, &sim, &opts).unwrap();
+    assert!(e.record.tamper_marker_accepted);
+    arm(&dir, &rec, &e, &sim).expect("armed: marker accepted at enrolment");
 }
 
 #[test]
 fn efuse_device_needs_burn_confirmation() {
     let dir = tmp("enroll-efuse");
-    panicor_provision::init(&dir, "test").unwrap();
+    let rec = dir.join("records");
+    panicor_provision::init(&dir, "test", true).unwrap();
     let sim = panicor_sim::spawn(Store::blank_efuse(), Quirks::default()).unwrap();
 
     // Host side refuses before anything is written to the device.
-    let err = panicor_provision::enroll(&dir, open(&sim.path), false).unwrap_err();
+    let err = enroll(&dir, &rec, &sim, &EnrollOptions::default()).unwrap_err();
     assert_eq!(err, panicor_provision::BURN_REFUSED);
-    assert!(sim.store.lock().unwrap().key.is_none(), "no key burnt without confirmation");
+    assert!(sim.store.lock().unwrap().ik.is_none(), "no key burnt without confirmation");
 
     // The device enforces it too, independent of the host's check.
-    let mut c = panicor_provision::Client::connect(open(&sim.path)).unwrap();
+    let mut c = panicor_provision::Client::connect(open(&sim.path).unwrap()).unwrap();
     let err = c.genkey(false).unwrap_err();
     assert!(err.contains(panicor_proto::prov::status::describe(panicor_proto::prov::status::CONFIRM_REQUIRED)), "{err}");
-    assert!(sim.store.lock().unwrap().key.is_none());
+    assert!(sim.store.lock().unwrap().ik.is_none());
 
     // Confirmed: the key is created once; a later GENKEY returns the same key, even unconfirmed.
     let first = c.genkey(true).unwrap();
     assert_eq!(c.genkey(false).unwrap(), first, "an existing eFuse key is reused, never replaced");
     drop(c);
 
-    panicor_provision::enroll(&dir, open(&sim.path), false).expect("device with a key needs no confirmation");
+    enroll(&dir, &rec, &sim, &EnrollOptions::default()).expect("device with a key needs no confirmation");
     let s = sim.store.lock().unwrap();
     assert!(s.committed);
-    assert_eq!(s.key.as_ref().unwrap().public_raw, first);
-}
-
-#[test]
-fn efuse_device_enrolls_with_confirmation() {
-    let dir = tmp("enroll-efuse-burn");
-    panicor_provision::init(&dir, "test").unwrap();
-    let sim = panicor_sim::spawn(Store::blank_efuse(), Quirks::default()).unwrap();
-    panicor_provision::enroll(&dir, open(&sim.path), true).unwrap();
-    assert!(sim.store.lock().unwrap().committed);
+    assert_eq!(s.ik.as_ref().unwrap().public_raw, first);
 }

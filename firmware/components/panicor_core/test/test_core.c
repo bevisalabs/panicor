@@ -184,11 +184,16 @@ static void test_messages(void)
 
     /* STATUS */
     n = load_vector("msg_status", v, sizeof(v));
-    pc_status_t s = {.result = 0, .firmware = {1, 2, 3}};
+    pc_status_t s = {.result = 0, .firmware = {1, 2, 3}, .boot_count = 7, .session_count = 42, .tamper_count = 0,
+                     .flags = PC_STATE_FLAG_SECURE_BOOT | PC_STATE_FLAG_FLASH_ENCRYPTION | PC_STATE_FLAG_JTAG_DISABLED |
+                              PC_STATE_FLAG_SECURE_DOWNLOAD | PC_STATE_FLAG_EFUSE_IDENTITY};
     pc_config_encode(&want, s.config_echo);
     CHECK(pc_msg_status(&s, enc) == (size_t)n && memcmp(enc, v, (size_t)n) == 0);
     n = load_vector("msg_status_tampered", v, sizeof(v));
     s.result = PC_STATUS_TAMPERED;
+    s.session_count = 43;
+    s.tamper_count = 1;
+    s.flags |= PC_STATE_FLAG_TAMPER_MARKER;
     CHECK(pc_msg_status(&s, enc) == (size_t)n && memcmp(enc, v, (size_t)n) == 0);
 
     /* TELEMETRY: decode, compare fields, re-encode. */

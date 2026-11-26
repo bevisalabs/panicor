@@ -1,15 +1,24 @@
-//! Provisioning: project CA, host identity, and enrolment of a device over USB.
+//! Provisioning (PLAN.md C14): host identity with or without a project CA, enrolment of a
+//! device over USB (identity certificate, host pin, COMMIT = new epoch), the host's device
+//! record, and re-confirmation of a device's counters.
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
+use std::sync::{Arc, Mutex};
+
 use panicor_link::framed::Framed;
+use panicor_link::ids::{key_id, short_id};
+use panicor_link::record::Record;
+use panicor_link::session::Session;
+use panicor_link::tls::{client_config, EpochPin, Identity};
 use panicor_link::LinkError;
-use panicor_pki::{create_ca, fingerprint_hex, Ca};
+use panicor_pki::{create_ca, self_signed_host, Ca};
+use panicor_proto::app::{state_flag, status_result, DeviceCounters, Message};
 use panicor_proto::link::{Kind, Mode};
 use panicor_proto::prov::{self, DeviceProvState, Info};
 use rustls_pki_types::pem::PemObject;
@@ -32,22 +41,32 @@ fn write_new(path: &Path, data: &str, mode: u32) -> Result<(), String> {
     f.write_all(data.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Create CA and host identity in `dir`. Refuses to overwrite existing files.
-pub fn init(dir: &Path, host_name: &str) -> Result<(), String> {
+/// Create the host identity in `dir`, under a new project CA (`with_ca`) or self-signed.
+/// Refuses to overwrite existing files.
+pub fn init(dir: &Path, host_name: &str, with_ca: bool) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     for n in [CA_CERT, CA_KEY, HOST_CERT, HOST_KEY] {
         if dir.join(n).exists() {
             return Err(format!("{} already exists; refusing to overwrite", dir.join(n).display()));
         }
     }
-    let ca = create_ca().map_err(|e| e.to_string())?;
-    let issuer = Ca::from_key_pem(ca.key_pem.as_deref().expect("ca key")).map_err(|e| e.to_string())?;
-    let host = issuer.issue_host(host_name).map_err(|e| e.to_string())?;
-    write_new(&dir.join(CA_KEY), ca.key_pem.as_deref().expect("ca key"), 0o600)?;
-    write_new(&dir.join(CA_CERT), &ca.cert_pem, 0o644)?;
+    let host = if with_ca {
+        let ca = create_ca().map_err(|e| e.to_string())?;
+        let issuer = Ca::from_key_pem(ca.key_pem.as_deref().expect("ca key")).map_err(|e| e.to_string())?;
+        write_new(&dir.join(CA_KEY), ca.key_pem.as_deref().expect("ca key"), 0o600)?;
+        write_new(&dir.join(CA_CERT), &ca.cert_pem, 0o644)?;
+        issuer.issue_host(host_name).map_err(|e| e.to_string())?
+    } else {
+        self_signed_host(host_name).map_err(|e| e.to_string())?
+    };
     write_new(&dir.join(HOST_KEY), host.key_pem.as_deref().expect("host key"), 0o600)?;
     write_new(&dir.join(HOST_CERT), &host.cert_pem, 0o644)?;
     Ok(())
+}
+
+/// Whether `dir` holds a project CA (then devices get CA-issued identity certificates).
+pub fn has_ca(dir: &Path) -> bool {
+    dir.join(CA_CERT).exists()
 }
 
 /// Provisioning client on an open link.
@@ -129,8 +148,11 @@ impl<F: Read + Write + AsRawFd> Client<F> {
 #[derive(Debug)]
 pub struct Enrolled {
     pub serial: String,
-    pub fingerprint: String,
-    pub cert_path: PathBuf,
+    /// Hex SHA-256 of the identity key (panicord `pki.device_identity`).
+    pub identity: String,
+    pub record: Record,
+    /// Re-enrolment of a known identity (the device was reset).
+    pub re_enrolment: bool,
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -141,46 +163,205 @@ fn read(path: &Path) -> Result<String, String> {
 pub const BURN_REFUSED: &str = "the device has no key yet and creating it burns an eFuse key block, which is \
 irreversible; run enroll again with --burn-ecdsa-key to allow it";
 
-/// Full enrolment: key, certificate, CA, host pin, commit.
-///
-/// `burn_confirmed` allows a device whose key generation is irreversible (eFuse ECDSA) to
-/// create its key; without it such a device is refused before anything is written.
-pub fn enroll<F: Read + Write + AsRawFd>(dir: &Path, io: Framed<F>, burn_confirmed: bool) -> Result<Enrolled, String> {
-    let issuer = Ca::from_key_pem(&read(&dir.join(CA_KEY))?).map_err(|e| e.to_string())?;
-    let ca_der = CertificateDer::from_pem_file(dir.join(CA_CERT)).map_err(|e| format!("{CA_CERT}: {e}"))?;
-    let host_der = CertificateDer::from_pem_file(dir.join(HOST_CERT)).map_err(|e| format!("{HOST_CERT}: {e}"))?;
-    if ca_der.len() > prov::MAX_CERT_LEN {
-        return Err("CA certificate too large for the device".into());
-    }
+/// Enrolment options.
+#[derive(Debug, Clone, Default)]
+pub struct EnrollOptions {
+    /// Allow a device without a key to burn its eFuse key (irreversible).
+    pub burn_confirmed: bool,
+    /// Accept a device that carries the eFuse tamper marker.
+    pub accept_tampered: bool,
+}
 
-    let mut c = Client::connect(io)?;
+fn host_identity(dir: &Path) -> Result<Identity, String> {
+    let ca = has_ca(dir).then(|| dir.join(CA_CERT));
+    Identity::load(ca.as_deref(), &dir.join(HOST_CERT), &dir.join(HOST_KEY))
+}
+
+/// A configuration the device accepts, for the enrolment and reconfirm sessions.
+fn probe_config() -> panicor_proto::app::Config {
+    panicor_proto::app::Config {
+        frame_rate_hz: 10,
+        sensor_rate_hz: 50,
+        gyro_mrad_s: 150,
+        accel_mm_s2: 400,
+        tilt_mdeg: 3000,
+        orientation_mdeg: 10_000,
+        debounce_samples: 3,
+        baseline_samples: 50,
+        sensor_timeout_ms: 1000,
+        mag_delta_cut: 1000,
+    }
+}
+
+/// One session (HELLO, TLS, CONFIG, STATUS), then close: the device's state as it reports
+/// it, authenticated by the TLS session.
+fn session_state<F: Read + Write + AsRawFd>(
+    io: Framed<F>,
+    host: &Identity,
+    device: [u8; 32],
+    epoch: EpochPin,
+) -> Result<DeviceCounters, String> {
+    let tls = client_config(host, device, epoch).map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + TIMEOUT;
+    let mut s = Session::connect(io, tls, deadline).map_err(|e| e.to_string())?;
+    s.send(&Message::Config(probe_config())).map_err(|e| e.to_string())?;
+    let r = match s.recv(deadline).map_err(|e| e.to_string())? {
+        Message::Status(st) if st.result == status_result::TAMPERED => {
+            Err("device reports tampering (tamper flag set); do not trust it".to_string())
+        }
+        Message::Status(st) if st.result == status_result::OK => Ok(st.state),
+        Message::Status(st) => Err(format!("device: {}", status_result::describe(st.result))),
+        _ => Err("expected STATUS".into()),
+    };
+    s.close();
+    r
+}
+
+/// Full enrolment: identity certificate (from the project CA, if `dir` has one, otherwise
+/// self-issued by the device), CA, host pin, COMMIT (the device creates a new epoch key),
+/// then a first session that learns the epoch and the counters. Writes the device record
+/// into `record_dir`.
+///
+/// `open` opens the device port; it is called twice (provisioning, then the first session).
+pub fn enroll<F: Read + Write + AsRawFd>(
+    dir: &Path,
+    record_dir: &Path,
+    mut open: impl FnMut() -> Result<Framed<F>, String>,
+    opts: &EnrollOptions,
+) -> Result<Enrolled, String> {
+    let host = host_identity(dir)?;
+    let host_der = host.chain[0].clone();
+    let ca = if has_ca(dir) {
+        let issuer = Ca::from_key_pem(&read(&dir.join(CA_KEY))?).map_err(|e| e.to_string())?;
+        let der = CertificateDer::from_pem_file(dir.join(CA_CERT)).map_err(|e| format!("{CA_CERT}: {e}"))?;
+        if der.len() > prov::MAX_CERT_LEN {
+            return Err("CA certificate too large for the device".into());
+        }
+        Some((issuer, der))
+    } else {
+        None
+    };
+
+    let mut c = Client::connect(open()?)?;
     let info = c.info()?;
     if info.state == DeviceProvState::Committed {
-        return Err("device is already provisioned (committed)".into());
+        return Err("device is already provisioned (committed); erase it to re-enrol".into());
     }
-    if info.state == DeviceProvState::Empty && info.backend.generation_is_irreversible() && !burn_confirmed {
+    if info.state == DeviceProvState::Empty && info.backend.generation_is_irreversible() && !opts.burn_confirmed {
         return Err(BURN_REFUSED.into());
     }
     let serial = info.serial_hex();
-    let pubkey = c.genkey(burn_confirmed).map_err(|e| {
+    let pubkey = c.genkey(opts.burn_confirmed).map_err(|e| {
         if e.ends_with(prov::status::describe(prov::status::CONFIRM_REQUIRED)) {
             BURN_REFUSED.to_string()
         } else {
             e
         }
     })?;
-    let dev = issuer.issue_device(&serial, &pubkey).map_err(|e| e.to_string())?;
-    if dev.cert_der.len() > prov::MAX_CERT_LEN {
-        return Err("device certificate too large for the device".into());
+    let identity = key_id(&pubkey);
+    if let Some((issuer, ca_der)) = &ca {
+        let ik = issuer.issue_identity(&pubkey).map_err(|e| e.to_string())?;
+        if ik.cert_der.len() > prov::MAX_CERT_LEN {
+            return Err("identity certificate too large for the device".into());
+        }
+        c.set_cert(&ik.cert_der)?;
+        c.set_ca(ca_der)?;
     }
-    c.set_cert(&dev.cert_der)?;
-    c.set_ca(&ca_der)?;
     c.set_host_pin(&panicor_link::fingerprint(&host_der))?;
     c.commit()?;
+    drop(c);
 
-    let cert_path = dir.join(format!("device-{serial}.crt"));
-    fs::write(&cert_path, &dev.cert_pem).map_err(|e| format!("{}: {e}", cert_path.display()))?;
-    Ok(Enrolled { serial, fingerprint: fingerprint_hex(&dev.cert_der), cert_path })
+    // First session: learn the epoch key (issued by the pinned identity key) and the counters.
+    let seen = Arc::new(Mutex::new(None));
+    std::thread::sleep(Duration::from_millis(150)); // let the device's tty lock drop
+    let state = session_state(open()?, &host, identity, EpochPin::Learn(seen.clone()))?;
+    let epoch = (*seen.lock().unwrap()).ok_or("device did not present an epoch key")?;
+    if state.flags & state_flag::TAMPER_MARKER != 0 && !opts.accept_tampered {
+        return Err("device carries the eFuse tamper marker (it was tampered with before); \
+                    enrol it only after inspection, with --accept-tampered"
+            .into());
+    }
+    let previous = Record::load(record_dir, &identity).ok();
+    let mut record = Record {
+        identity,
+        epoch,
+        boot_count: 0,
+        session_count: 0,
+        tamper_count: 0,
+        tamper_marker_accepted: opts.accept_tampered,
+        enrol_count: previous.as_ref().map(|r| r.enrol_count + 1).unwrap_or(1),
+    };
+    record.accept(&state);
+    record.store(record_dir)?;
+    record.log(
+        record_dir,
+        &format!(
+            "{} (serial {serial}, flags {})",
+            if previous.is_some() { "re-enrolled after a reset" } else { "enrolled" },
+            state_flag::describe(state.flags)
+        ),
+    );
+    Ok(Enrolled { serial, identity: panicor_proto::to_hex(&identity), record, re_enrolment: previous.is_some() })
+}
+
+/// Accept the device's current counters after a refused boot jump or unknown session (the
+/// admin checked the device). The epoch must still match: a reset needs a re-enrolment.
+/// Tamper events are only accepted with `accept_tampered`.
+pub fn reconfirm<F: Read + Write + AsRawFd>(
+    dir: &Path,
+    record_dir: &Path,
+    identity: &[u8; 32],
+    io: Framed<F>,
+    accept_tampered: bool,
+) -> Result<Record, String> {
+    let host = host_identity(dir)?;
+    let mut record = Record::load(record_dir, identity)?;
+    let state = session_state(io, &host, *identity, EpochPin::Expect(record.epoch))?;
+    let tamper = state.tamper_count != record.tamper_count
+        || (state.flags & state_flag::TAMPER_MARKER != 0 && !record.tamper_marker_accepted);
+    if tamper && !accept_tampered {
+        return Err(format!(
+            "device reports tamper events (count {}) or the eFuse tamper marker; accept only after \
+             inspection, with --accept-tampered",
+            state.tamper_count
+        ));
+    }
+    let before = (record.boot_count, record.session_count, record.tamper_count);
+    record.accept(&state);
+    record.tamper_marker_accepted |= accept_tampered && state.flags & state_flag::TAMPER_MARKER != 0;
+    record.store(record_dir)?;
+    record.log(
+        record_dir,
+        &format!(
+            "reconfirmed: boot {}->{} session {}->{} tamper {}->{}",
+            before.0, record.boot_count, before.1, record.session_count, before.2, record.tamper_count
+        ),
+    );
+    Ok(record)
+}
+
+/// The only record in `record_dir`, for commands run without `--identity`.
+pub fn single_identity(record_dir: &Path) -> Result<[u8; 32], String> {
+    let mut ids = vec![];
+    for e in fs::read_dir(record_dir).map_err(|e| format!("{}: {e}", record_dir.display()))? {
+        let p = e.map_err(|e| e.to_string())?.path();
+        if p.extension().is_some_and(|x| x == "rec") {
+            let text = read(&p)?;
+            if let Some(v) = text.lines().find_map(|l| l.strip_prefix("identity = ")) {
+                ids.push(panicor_link::parse_fingerprint(v.trim()).ok_or("bad identity in record")?);
+            }
+        }
+    }
+    match ids.as_slice() {
+        [one] => Ok(*one),
+        [] => Err(format!("no device record in {}", record_dir.display())),
+        _ => Err("several device records; pass --identity".into()),
+    }
+}
+
+/// Short label of an identity (record file names).
+pub fn label(identity: &[u8; 32]) -> String {
+    short_id(identity)
 }
 
 /// USB serial number string of the device's USB-Serial-JTAG: the MAC address in upper-case
@@ -204,12 +385,14 @@ pub fn udev_rule(e: &Enrolled) -> String {
 }
 
 /// Configuration snippet for panicord.
-pub fn config_snippet(dir: &Path, e: &Enrolled, device: &Path) -> String {
+pub fn config_snippet(dir: &Path, record_dir: &Path, e: &Enrolled, device: &Path) -> String {
+    let ca = if has_ca(dir) { format!("ca_cert = \"{}/{CA_CERT}\"\n", dir.display()) } else { String::new() };
     format!(
-        "device = \"{dev}\"\n\n[pki]\nca_cert = \"{d}/{CA_CERT}\"\nhost_cert = \"{d}/{HOST_CERT}\"\n\
-         host_key = \"{d}/{HOST_KEY}\"\ndevice_fingerprint = \"{fp}\"\n",
+        "device = \"{dev}\"\n\n[pki]\n{ca}host_cert = \"{d}/{HOST_CERT}\"\nhost_key = \"{d}/{HOST_KEY}\"\n\
+         device_identity = \"{id}\"\n\n[system]\nrecord_dir = \"{r}\"\n",
         dev = device.display(),
         d = dir.display(),
-        fp = e.fingerprint
+        id = e.identity,
+        r = record_dir.display(),
     )
 }

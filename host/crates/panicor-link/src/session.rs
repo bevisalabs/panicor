@@ -29,16 +29,28 @@ impl<F: Read + Write + AsRawFd> Session<F> {
         Ok(s)
     }
 
-    /// Device role (simulator): HELLO_ACK has already been sent by the caller.
-    pub fn accept(io: Framed<F>, cfg: Arc<ServerConfig>, deadline: Instant) -> Result<Self, LinkError> {
-        let conn = ServerConnection::new(cfg)?;
+    /// Device role (simulator): HELLO_ACK has already been sent by the caller. On failure the
+    /// transport is handed back, so the device can wait for the next HELLO.
+    #[allow(clippy::type_complexity)]
+    pub fn accept(io: Framed<F>, cfg: Arc<ServerConfig>, deadline: Instant) -> Result<Self, Box<(LinkError, Framed<F>)>> {
+        let conn = match ServerConnection::new(cfg) {
+            Ok(c) => c,
+            Err(e) => return Err(Box::new((e.into(), io))),
+        };
         let mut s = Self { conn: conn.into(), io, plain: MessageDecoder::new() };
-        s.handshake(deadline)?;
-        Ok(s)
+        match s.handshake(deadline) {
+            Ok(()) => Ok(s),
+            Err(e) => Err(Box::new((e, s.io))),
+        }
     }
 
     pub fn framed(&self) -> &Framed<F> {
         &self.io
+    }
+
+    /// Give the transport back after the session ended (device side: next HELLO).
+    pub fn into_framed(self) -> Framed<F> {
+        self.io
     }
 
     fn handshake(&mut self, deadline: Instant) -> Result<(), LinkError> {

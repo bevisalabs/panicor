@@ -1,6 +1,8 @@
 //! Transport for panicor: serial/pty port, link framing, pinned mutual TLS 1.3 session.
 
 pub mod framed;
+pub mod ids;
+pub mod record;
 pub mod serial;
 pub mod session;
 pub mod tls;

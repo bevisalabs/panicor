@@ -9,11 +9,14 @@ device = "/dev/serial/by-id/usb-panicor_panicor_XXXXXXXXXXXX-if00"
 dry_run = true
 
 [pki]
+# Project CA: optional. Without it the device is trusted through its pinned identity alone
+# (`panicor-provision init --no-ca`); with it the device chain must also lead to the CA.
 ca_cert = "/etc/panicor/ca.crt"
 host_cert = "/etc/panicor/host.crt"
 host_key = "/etc/panicor/host.key"
-# SHA-256 of the device certificate (printed by panicor-provision enroll)
-device_fingerprint = "0000000000000000000000000000000000000000000000000000000000000000"
+# Device identity: SHA-256 of its identity key (printed by panicor-provision enroll). The
+# epoch key and the counters are in the device record (system.record_dir).
+device_identity = "0000000000000000000000000000000000000000000000000000000000000000"
 
 [link]
 # Maximum gap between two valid telemetry frames while armed.
@@ -56,3 +59,6 @@ state_dir = "/run/panicor"
 # timeout. A watchdog reset is a reset, not the key wipe: prefer it as a last resort.
 # watchdog = "/dev/watchdog0"
 watchdog_timeout_s = 5
+# Device records (pinned epoch key, last accepted boot/session/tamper counters, enrolment
+# count), written by panicor-provision enroll/reconfirm and by panicord.
+record_dir = "/var/lib/panicor"

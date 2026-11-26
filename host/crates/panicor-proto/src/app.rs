@@ -116,24 +116,76 @@ pub struct Status {
     pub result: u8,
     pub firmware: [u8; 3],
     pub config_echo: [u8; Config::LEN],
+    /// Device state since the current epoch (PLAN.md C14); reset to 0 at every COMMIT.
+    pub state: DeviceCounters,
+}
+
+/// Counters and security flags the device reports in STATUS, authenticated by the TLS session
+/// (whose handshake the epoch key signed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DeviceCounters {
+    /// Power-ups since COMMIT.
+    pub boot_count: u32,
+    /// Sessions since COMMIT, including this one.
+    pub session_count: u32,
+    /// Tamper mesh events since COMMIT.
+    pub tamper_count: u32,
+    pub flags: u16,
+}
+
+/// Bits of [`DeviceCounters::flags`].
+pub mod state_flag {
+    /// The one-time eFuse tamper marker is set (this die was tampered with, ever).
+    pub const TAMPER_MARKER: u16 = 1 << 0;
+    pub const SECURE_BOOT: u16 = 1 << 1;
+    /// Flash encryption in release mode.
+    pub const FLASH_ENCRYPTION: u16 = 1 << 2;
+    pub const JTAG_DISABLED: u16 = 1 << 3;
+    pub const SECURE_DOWNLOAD: u16 = 1 << 4;
+    /// The identity key is in an eFuse key block (not a development software key).
+    pub const EFUSE_IDENTITY: u16 = 1 << 5;
+
+    const NAMES: [&str; 6] =
+        ["tamper-marker", "secure-boot", "flash-encryption", "jtag-disabled", "secure-download", "efuse-identity"];
+
+    pub fn describe(bits: u16) -> String {
+        let v: Vec<&str> = (0..NAMES.len()).filter(|i| bits & (1 << i) != 0).map(|i| NAMES[i]).collect();
+        if v.is_empty() { "none".into() } else { v.join(",") }
+    }
 }
 
 impl Status {
-    pub const LEN: usize = 4 + Config::LEN;
+    pub const LEN: usize = 4 + Config::LEN + 16;
 
     pub fn encode(&self) -> [u8; Self::LEN] {
         let mut b = [0u8; Self::LEN];
         b[0] = self.result;
         b[1..4].copy_from_slice(&self.firmware);
-        b[4..].copy_from_slice(&self.config_echo);
+        b[4..4 + Config::LEN].copy_from_slice(&self.config_echo);
+        let o = 4 + Config::LEN;
+        b[o..o + 4].copy_from_slice(&self.state.boot_count.to_le_bytes());
+        b[o + 4..o + 8].copy_from_slice(&self.state.session_count.to_le_bytes());
+        b[o + 8..o + 12].copy_from_slice(&self.state.tamper_count.to_le_bytes());
+        b[o + 12..o + 14].copy_from_slice(&self.state.flags.to_le_bytes());
         b
     }
 
     pub fn decode(b: &[u8]) -> Result<Self, ProtoError> {
         check_len("STATUS", Self::LEN, b)?;
         let mut config_echo = [0u8; Config::LEN];
-        config_echo.copy_from_slice(&b[4..]);
-        Ok(Self { result: b[0], firmware: [b[1], b[2], b[3]], config_echo })
+        config_echo.copy_from_slice(&b[4..4 + Config::LEN]);
+        let o = 4 + Config::LEN;
+        Ok(Self {
+            result: b[0],
+            firmware: [b[1], b[2], b[3]],
+            config_echo,
+            state: DeviceCounters {
+                boot_count: rd_u32(b, o),
+                session_count: rd_u32(b, o + 4),
+                tamper_count: rd_u32(b, o + 8),
+                flags: rd_u16(b, o + 12),
+            },
+        })
     }
 }
 

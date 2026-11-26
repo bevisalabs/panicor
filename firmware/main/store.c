@@ -24,7 +24,38 @@ esp_err_t store_init(void)
 
 static const char *blob_key(store_blob_t which)
 {
-    return which == STORE_CERT ? "cert" : "ca";
+    static const char *const keys[] = {"cert", "ca", "ekcert", "ekkey"};
+    return keys[which];
+}
+
+static const char *counter_key(store_counter_t which)
+{
+    static const char *const keys[] = {"cnt_boot", "cnt_sess", "cnt_tamp"};
+    return keys[which];
+}
+
+uint32_t store_counter(store_counter_t which)
+{
+    uint32_t v = 0;
+    nvs_get_u32(s_nvs, counter_key(which), &v);
+    return v;
+}
+
+uint32_t store_counter_inc(store_counter_t which)
+{
+    uint32_t v = store_counter(which) + 1;
+    if (nvs_set_u32(s_nvs, counter_key(which), v) != ESP_OK || nvs_commit(s_nvs) != ESP_OK) {
+        return 0;
+    }
+    return v;
+}
+
+esp_err_t store_reset_counters(void)
+{
+    for (int i = STORE_CNT_BOOT; i <= STORE_CNT_TAMPER; i++) {
+        ESP_RETURN_ON_ERROR(nvs_set_u32(s_nvs, counter_key((store_counter_t)i), 0), TAG, "reset");
+    }
+    return nvs_commit(s_nvs);
 }
 
 bool store_committed(void)

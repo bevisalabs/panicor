@@ -6,7 +6,7 @@
 # Scenarios: blank INFO, enroll, locked re-provisioning, arm + motion trigger, arm + sensor
 # stall trigger, arm + SIGTERM disarm, foreign host identity, arm + device kill trigger,
 # daemon SIGKILL while armed + restart triggers, tamper mesh cut while armed + refused
-# re-arming.
+# re-arming, enrolment and arming without a project CA.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -44,7 +44,8 @@ bad() { echo "FAIL: $1"; fail=$((fail + 1)); }
 write_config() { # $1 = output, $2 = pki dir
     {
         echo "dry_run = true"
-        sed "s#$work/pki/#$2/#g" "$work/snippet.toml"
+        # the snippet's [system] part (record_dir) is merged into the section below
+        sed "s#$work/pki/#$2/#g; /^\[system\]/d; /^record_dir = /d" "$work/snippet.toml"
         cat <<EOF
 
 [link]
@@ -70,6 +71,7 @@ deadline_ms = 100
 inhibit_suspend = false
 mlock = false
 state_dir = "$work/run"
+record_dir = "$work/records"
 EOF
     } >"$1"
 }
@@ -104,7 +106,7 @@ grep -q "state    Empty" "$work/info0.txt" && grep -q "backend  Software" "$work
 
 # 2. Enroll
 "$bin/panicor-provision" init --dir "$work/pki" >/dev/null
-if "$bin/panicor-provision" enroll --dir "$work/pki" --port "$PANICOR_PTY_LINK" >"$work/enroll.txt" 2>&1; then
+if "$bin/panicor-provision" enroll --dir "$work/pki" --record-dir "$work/records" --port "$PANICOR_PTY_LINK" >"$work/enroll.txt" 2>&1; then
     ok "enroll"
 else
     bad "enroll"; cat "$work/enroll.txt"; exit 1
@@ -115,7 +117,7 @@ grep -q 'ATTRS{idProduct}=="1001", ATTRS{serial}==' "$work/enroll.txt" && ok "en
 grep -q "state    Committed" "$work/info1.txt" && ok "device committed (provisioning locked)" || { bad "committed"; cat "$work/info1.txt"; }
 
 # 3. Re-provisioning is refused
-if "$bin/panicor-provision" enroll --dir "$work/pki" --port "$PANICOR_PTY_LINK" >"$work/enroll2.txt" 2>&1; then
+if "$bin/panicor-provision" enroll --dir "$work/pki" --record-dir "$work/records" --port "$PANICOR_PTY_LINK" >"$work/enroll2.txt" 2>&1; then
     bad "second enroll succeeded"
 else
     ok "second enroll refused ($(tail -1 "$work/enroll2.txt"))"
@@ -169,7 +171,7 @@ if arm "$work/other.toml" "$work/d-other.log"; then
     kill "$daemon_pid"
 else
     wait_exit "$daemon_pid" 10
-    [ "$rc" = 2 ] && grep -q "handshake failed" "$work/device.log" && ok "foreign host identity refused by the device" || { bad "foreign host (rc=$rc)"; tail -5 "$work/d-other.log"; }
+    [ "$rc" = 2 ] && grep -q "session failed" "$work/device.log" && ok "foreign host identity refused by the device" || { bad "foreign host (rc=$rc)"; tail -5 "$work/d-other.log"; }
 fi
 
 # 7b. Same CA, but not the pinned host certificate -> refused by the device's pin check
@@ -183,13 +185,13 @@ openssl x509 -req -in "$work/pki-twin/host.csr" -CA "$work/pki/ca.crt" -CAkey "$
 openssl pkcs8 -topk8 -nocrypt -in "$work/pki-twin/host.key" -out "$work/pki-twin/host.key.p8"
 mv "$work/pki-twin/host.key.p8" "$work/pki-twin/host.key"
 write_config "$work/twin.toml" "$work/pki-twin"
-before=$(grep -ac "handshake failed" "$work/device.log" || true)
+before=$(grep -ac "session failed" "$work/device.log" || true)
 if arm "$work/twin.toml" "$work/d-twin.log"; then
     bad "unpinned host certificate armed"
     kill "$daemon_pid"
 else
     wait_exit "$daemon_pid" 10
-    after=$(grep -ac "handshake failed" "$work/device.log" || true)
+    after=$(grep -ac "session failed" "$work/device.log" || true)
     [ "$rc" = 2 ] && [ "$after" -gt "$before" ] && ok "same-CA host certificate without pin refused by the device" \
         || { bad "twin host (rc=$rc)"; tail -5 "$work/d-twin.log"; }
 fi
@@ -220,12 +222,45 @@ else
     bad "arming failed (kill)"; cat "$work/d-kill.log"
 fi
 
+# 9a. Without a project CA: self-signed host certificate, the device issues its own identity
+#     certificate; enrol, arm, disarm (PLAN.md C14). Fresh device (emulated flash is new).
+start_device
+"$bin/panicor-provision" init --dir "$work/pki-n" --no-ca >/dev/null
+if "$bin/panicor-provision" enroll --dir "$work/pki-n" --record-dir "$work/records" --port "$PANICOR_PTY_LINK" \
+    >"$work/enroll-n.txt" 2>&1; then
+    grep -q "self-issued identity certificate" "$work/enroll-n.txt" && ok "enroll without project CA" \
+        || bad "enroll without CA: no self-issued certificate"
+else
+    bad "enroll without CA"; cat "$work/enroll-n.txt"
+fi
+sed -n '/^# panicord configuration snippet/,/^# udev rule/p' "$work/enroll-n.txt" | sed '1d;$d' >"$work/snippet.toml"
+write_config "$work/no-ca.toml" "$work/pki-n"
+if arm "$work/no-ca.toml" "$work/d-no-ca.log"; then
+    kill -TERM "$daemon_pid"
+    wait_exit "$daemon_pid" 5
+    [ "$rc" = 0 ] && ok "arm and disarm without project CA" || { bad "no-CA disarm (rc=$rc)"; tail -5 "$work/d-no-ca.log"; }
+else
+    bad "arming failed (no CA)"; cat "$work/d-no-ca.log"
+fi
+# The device restarts with fresh (emulated) flash: a new identity, so this host refuses it.
+stop_device
+start_device
+if arm "$work/no-ca.toml" "$work/d-no-ca-new.log"; then
+    bad "a device with a new identity armed"
+    kill "$daemon_pid"
+else
+    wait_exit "$daemon_pid" 10
+    grep -q "not provisioned\|identity" "$work/d-no-ca-new.log" && ok "unknown device refused" \
+        || { bad "new identity (rc=$rc)"; tail -5 "$work/d-no-ca-new.log"; }
+fi
+stop_device
+
 # 9. Tamper mesh cut while armed -> SENSOR_FAULT (tamper) -> trigger; the flag is permanent,
 #    so the next arm is refused. Last, because it disables the device for good.
 #    The emulated flash is fresh after a restart, so the device is enrolled again first.
 start_device
 "$bin/panicor-provision" init --dir "$work/pki-t" >/dev/null
-"$bin/panicor-provision" enroll --dir "$work/pki-t" --port "$PANICOR_PTY_LINK" >"$work/enroll-t.txt" 2>&1 \
+"$bin/panicor-provision" enroll --dir "$work/pki-t" --record-dir "$work/records" --port "$PANICOR_PTY_LINK" >"$work/enroll-t.txt" 2>&1 \
     || { bad "enroll (tamper)"; cat "$work/enroll-t.txt"; }
 sed -n '/^# panicord configuration snippet/,/^# udev rule/p' "$work/enroll-t.txt" | sed '1d;$d' >"$work/snippet.toml"
 write_config "$work/tamper.toml" "$work/pki-t"

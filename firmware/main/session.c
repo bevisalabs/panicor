@@ -3,9 +3,10 @@
 #include <stdatomic.h>
 #include <string.h>
 
+#include "epoch.h"
 #include "esp_log.h"
 #include "esp_timer.h"
-#include "keystore.h"
+#include "secinfo.h"
 #include "mbedtls/platform_util.h"
 #include "mbedtls/sha256.h"
 #include "mbedtls/ssl.h"
@@ -53,6 +54,8 @@ static struct {
 static atomic_bool s_latched;
 
 static uint8_t s_host_pin[STORE_PIN_LEN];
+/* Without a provisioned project CA the host certificate is trusted by its pin alone. */
+static bool s_have_ca;
 
 void session_notify_latch(void)
 {
@@ -117,15 +120,15 @@ static int bio_recv_timeout(void *ctx, unsigned char *buf, size_t len, uint32_t 
     return (int)n;
 }
 
-/* Chain verification is done by mbedTLS against the provisioned CA; additionally the leaf
- * must be exactly the pinned host certificate. */
+/* With a CA, chain verification is done by mbedTLS against it; in every case the leaf must be
+ * exactly the pinned host certificate (checked again after the handshake, see pin_ok). */
 static int verify_cb(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *flags)
 {
     (void)ctx;
     if (depth != 0) {
         return 0;
     }
-    if (*flags) {
+    if (*flags && s_have_ca) {
         ESP_LOGW(TAG, "host certificate chain rejected (flags 0x%lx)", (unsigned long)*flags);
     }
     uint8_t h[32];
@@ -149,21 +152,33 @@ typedef struct {
     mbedtls_pk_context key;
 } tls_t;
 
+/* Own chain [EK, IK] with the epoch key (PLAN.md C14); the project CA if provisioned. */
 static int load_identity(tls_t *t)
 {
     static uint8_t der[STORE_CERT_MAX];
     size_t len;
-    if (store_get_blob(STORE_CERT, der, sizeof(der), &len) != ESP_OK ||
-        mbedtls_x509_crt_parse_der(&t->cert, der, len) != 0) {
+    if (epoch_tls_identity(&t->cert, &t->key) != ESP_OK || store_get_host_pin(s_host_pin) != ESP_OK) {
         return -1;
     }
-    if (store_get_blob(STORE_CA, der, sizeof(der), &len) != ESP_OK || mbedtls_x509_crt_parse_der(&t->ca, der, len) != 0) {
-        return -1;
-    }
-    if (store_get_host_pin(s_host_pin) != ESP_OK || ks_tls_key(&t->key) != ESP_OK) {
+    s_have_ca = store_get_blob(STORE_CA, der, sizeof(der), &len) == ESP_OK;
+    if (s_have_ca && mbedtls_x509_crt_parse_der(&t->ca, der, len) != 0) {
         return -1;
     }
     return 0;
+}
+
+/* After the handshake: the client proved possession of the key of the certificate it sent
+ * (CertificateVerify); it must be the pinned one. Without a CA, "not trusted" is the only
+ * verification result that is accepted. */
+static bool pin_ok(tls_t *t)
+{
+    const mbedtls_x509_crt *peer = mbedtls_ssl_get_peer_cert(&t->ssl);
+    uint8_t h[32];
+    if (!peer || mbedtls_sha256(peer->raw.p, peer->raw.len, h, 0) != 0 || memcmp(h, s_host_pin, sizeof(h)) != 0) {
+        return false;
+    }
+    uint32_t flags = mbedtls_ssl_get_verify_result(&t->ssl);
+    return s_have_ca ? flags == 0 : (flags & ~(uint32_t)MBEDTLS_X509_BADCERT_NOT_TRUSTED) == 0;
 }
 
 static int setup(tls_t *t)
@@ -185,8 +200,14 @@ static int setup(tls_t *t)
     mbedtls_ssl_conf_groups(c, GROUPS);
     mbedtls_ssl_conf_sig_algs(c, SIG_ALGS);
     mbedtls_ssl_conf_rng(c, rng_mbedtls, NULL);
-    mbedtls_ssl_conf_authmode(c, MBEDTLS_SSL_VERIFY_REQUIRED);
-    mbedtls_ssl_conf_ca_chain(c, &t->ca, NULL);
+    if (s_have_ca) {
+        mbedtls_ssl_conf_authmode(c, MBEDTLS_SSL_VERIFY_REQUIRED);
+        mbedtls_ssl_conf_ca_chain(c, &t->ca, NULL);
+    } else {
+        /* REQUIRED without a CA chain would abort before any pin check; the pin is enforced
+         * by pin_ok() right after the handshake instead. */
+        mbedtls_ssl_conf_authmode(c, MBEDTLS_SSL_VERIFY_OPTIONAL);
+    }
     mbedtls_ssl_conf_verify(c, verify_cb, NULL);
 #if defined(MBEDTLS_SSL_SESSION_TICKETS)
     mbedtls_ssl_conf_new_session_tickets(c, 0);
@@ -265,7 +286,13 @@ static int serve(tls_t *t)
     if (r != 0) {
         return r;
     }
-    pc_status_t st = {.firmware = {FW_VERSION_MAJOR, FW_VERSION_MINOR, FW_VERSION_PATCH}};
+    pc_status_t st = {
+        .firmware = {FW_VERSION_MAJOR, FW_VERSION_MINOR, FW_VERSION_PATCH},
+        .boot_count = store_counter(STORE_CNT_BOOT),
+        .session_count = store_counter(STORE_CNT_SESSION),
+        .tamper_count = store_counter(STORE_CNT_TAMPER),
+        .flags = secinfo_flags(),
+    };
     memcpy(st.config_echo, raw, PC_CONFIG_LEN);
     if (!pc_config_valid(&cfg)) {
         st.result = PC_STATUS_INVALID_CONFIG;
@@ -333,11 +360,17 @@ bool session_run(void)
         do {
             r = mbedtls_ssl_handshake(&t.ssl);
         } while (r == MBEDTLS_ERR_SSL_TIMEOUT && (int32_t)(s_bio.deadline - xTaskGetTickCount()) > 0);
-        if (r == 0) {
-            ESP_LOGI(TAG, "handshake ok, %s", mbedtls_ssl_get_ciphersuite(&t.ssl));
-            r = serve(&t);
-        } else {
-            ESP_LOGW(TAG, "handshake failed: -0x%04x", (unsigned)-r);
+        if (r == 0 && !pin_ok(&t)) {
+            ESP_LOGW(TAG, "host certificate is not the pinned one");
+            r = MBEDTLS_ERR_X509_CERT_VERIFY_FAILED;
+        } else if (r == 0) {
+            /* Counted before STATUS: the host expects every session it sees to be counted. */
+            uint32_t n = store_counter_inc(STORE_CNT_SESSION);
+            ESP_LOGI(TAG, "handshake ok, %s, session %lu", mbedtls_ssl_get_ciphersuite(&t.ssl), (unsigned long)n);
+            r = n ? serve(&t) : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+        }
+        if (r != 0 && s_bio.end == END_NONE && r != MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
+            ESP_LOGW(TAG, "session failed: -0x%04x", (unsigned)-r);
         }
     }
     sensor_stop();

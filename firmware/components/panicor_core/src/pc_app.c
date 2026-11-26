@@ -83,6 +83,12 @@ void pc_status_encode(const pc_status_t *s, uint8_t b[PC_STATUS_LEN])
     b[0] = s->result;
     memcpy(b + 1, s->firmware, 3);
     memcpy(b + 4, s->config_echo, PC_CONFIG_LEN);
+    uint8_t *o = b + 4 + PC_CONFIG_LEN;
+    w32(o + 0, s->boot_count);
+    w32(o + 4, s->session_count);
+    w32(o + 8, s->tamper_count);
+    w16(o + 12, s->flags);
+    w16(o + 14, 0);
 }
 
 void pc_telemetry_encode(const pc_telemetry_t *t, uint8_t b[PC_TELEMETRY_LEN])

@@ -139,6 +139,10 @@ void app_main(void)
 
     ESP_ERROR_CHECK(rng_init());
     ESP_ERROR_CHECK(store_init());
+    if (store_committed()) {
+        /* Power-ups since COMMIT: the host refuses a device that was powered elsewhere. */
+        ESP_LOGI(TAG, "boot %lu of this epoch", (unsigned long)store_counter_inc(STORE_CNT_BOOT));
+    }
     esp_err_t ks = ks_init();
     if (ks != ESP_OK) {
         /* Without the identity key no session can be established; provisioning INFO still

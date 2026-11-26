@@ -1,25 +1,66 @@
-//! Throw-away PKI for tests: CA, host identity and a software device identity, as files.
+//! Throw-away PKI for tests: host identity (with or without a project CA), a provisioned
+//! software device (IK, IK certificate, EK, EK certificate) and the host's device record.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use panicor_pki::{create_ca, fingerprint_hex, Ca};
+use panicor_link::ids::key_id;
+use panicor_link::record::Record;
+use panicor_pki::{create_ca, fingerprint_hex, self_signed_host, Ca, DeviceIssuer, SoftwareKey};
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+use rustls::pki_types::CertificateDer;
 
 use crate::Store;
 
 pub struct TestPki {
     pub dir: PathBuf,
-    pub ca_cert: PathBuf,
-    pub ca_key: PathBuf,
+    /// None: no project CA (pinning only).
+    pub ca_cert: Option<PathBuf>,
+    pub ca_key: Option<PathBuf>,
     pub host_cert: PathBuf,
     pub host_key: PathBuf,
-    pub device_fingerprint: String,
     pub host_fingerprint: String,
-    device_cert_der: Vec<u8>,
-    device_key_pkcs8: Vec<u8>,
-    ca_der: Vec<u8>,
+    /// Directory with the host's device record.
+    pub record_dir: PathBuf,
+    /// Hex SHA-256 of the device's IK public key (panicord `pki.device_identity`).
+    pub device_identity: String,
+    device: Device,
+}
+
+/// The provisioned device's key material.
+struct Device {
+    ik: SoftwareKey,
+    ik_cert: Vec<u8>,
+    ek: SoftwareKey,
+    ek_cert: Vec<u8>,
+    ca: Option<Vec<u8>>,
+    host_pin: [u8; 32],
+}
+
+impl Device {
+    fn new(ca: Option<(&Ca, Vec<u8>)>, host_pin: [u8; 32]) -> Self {
+        let ik = panicor_pki::generate_software_key().expect("ik");
+        let issuer = DeviceIssuer::new(&ik.pkcs8_der, &ik.public_raw).expect("device issuer");
+        let ik_cert = match &ca {
+            Some((ca, _)) => ca.issue_identity(&ik.public_raw).expect("ik cert").cert_der.to_vec(),
+            None => issuer.self_issue_identity().expect("self-issued ik cert").cert_der.to_vec(),
+        };
+        let (ek, ek_cert) = issuer.issue_epoch().expect("epoch");
+        Self { ik, ik_cert, ek, ek_cert: ek_cert.cert_der.to_vec(), ca: ca.map(|c| c.1), host_pin }
+    }
+
+    fn store(&self) -> Store {
+        Store {
+            ik: Some(SoftwareKey { pkcs8_der: self.ik.pkcs8_der.clone(), public_raw: self.ik.public_raw.clone() }),
+            ik_cert: Some(self.ik_cert.clone()),
+            ca: self.ca.clone(),
+            host_pin: Some(self.host_pin),
+            committed: true,
+            ek: Some(SoftwareKey { pkcs8_der: self.ek.pkcs8_der.clone(), public_raw: self.ek.public_raw.clone() }),
+            ek_cert: Some(self.ek_cert.clone()),
+            ..Store::default()
+        }
+    }
 }
 
 fn write(path: &Path, data: &str) {
@@ -27,60 +68,102 @@ fn write(path: &Path, data: &str) {
 }
 
 impl TestPki {
+    /// Host identity under a project CA; device IK certificate issued by that CA.
     pub fn generate(dir: &Path) -> Self {
-        fs::create_dir_all(dir).expect("create pki dir");
-        let ca = create_ca().expect("ca");
-        let issuer = Ca::from_key_pem(ca.key_pem.as_deref().unwrap()).expect("issuer");
-        let host = issuer.issue_host("test").expect("host");
-        let device = issuer.issue_device_with_key("5a1100000001").expect("device");
+        Self::build(dir, true)
+    }
 
+    /// No project CA: self-signed host certificate, self-issued IK certificate.
+    pub fn generate_no_ca(dir: &Path) -> Self {
+        Self::build(dir, false)
+    }
+
+    fn build(dir: &Path, with_ca: bool) -> Self {
+        fs::create_dir_all(dir).expect("create pki dir");
         let p = |n: &str| dir.join(n);
-        write(&p("ca.crt"), &ca.cert_pem);
-        write(&p("ca.key"), ca.key_pem.as_deref().unwrap());
+        let (ca, host) = if with_ca {
+            let ca = create_ca().expect("ca");
+            let issuer = Ca::from_key_pem(ca.key_pem.as_deref().unwrap()).expect("issuer");
+            let host = issuer.issue_host("test").expect("host");
+            write(&p("ca.crt"), &ca.cert_pem);
+            write(&p("ca.key"), ca.key_pem.as_deref().unwrap());
+            (Some((issuer, ca.cert_der.to_vec())), host)
+        } else {
+            (None, self_signed_host("test").expect("host"))
+        };
         write(&p("host.crt"), &host.cert_pem);
         write(&p("host.key"), host.key_pem.as_deref().unwrap());
+        let host_pin = panicor_link::fingerprint(&host.cert_der);
+        let device = Device::new(ca.as_ref().map(|(c, d)| (c, d.clone())), host_pin);
 
-        let device_key = PrivatePkcs8KeyDer::from_pem_slice(device.key_pem.as_deref().unwrap().as_bytes())
-            .expect("device key pem");
+        let identity = key_id(&device.ik.public_raw);
+        let record_dir = p("records");
+        Record {
+            identity,
+            epoch: key_id(&device.ek.public_raw),
+            boot_count: 0,
+            session_count: 0,
+            tamper_count: 0,
+            tamper_marker_accepted: false,
+            enrol_count: 1,
+        }
+        .store(&record_dir)
+        .expect("record");
         Self {
             dir: dir.to_path_buf(),
-            ca_cert: p("ca.crt"),
-            ca_key: p("ca.key"),
+            ca_cert: with_ca.then(|| p("ca.crt")),
+            ca_key: with_ca.then(|| p("ca.key")),
             host_cert: p("host.crt"),
             host_key: p("host.key"),
-            device_fingerprint: fingerprint_hex(&device.cert_der),
             host_fingerprint: fingerprint_hex(&host.cert_der),
-            device_cert_der: device.cert_der.to_vec(),
-            device_key_pkcs8: device_key.secret_pkcs8_der().to_vec(),
-            ca_der: ca.cert_der.to_vec(),
+            record_dir,
+            device_identity: panicor_proto::to_hex(&identity),
+            device,
         }
     }
 
-    /// A device store provisioned for this PKI.
+    /// The enrolled device.
     pub fn device_store(&self) -> Store {
-        let host_der = CertificateDer::from_pem_file(&self.host_cert).expect("host cert");
-        Store::provisioned(
-            self.device_key_pkcs8.clone(),
-            Vec::new(),
-            self.device_cert_der.clone(),
-            self.ca_der.clone(),
-            panicor_link::fingerprint(&host_der),
-        )
+        self.device.store()
     }
 
-    /// A device store with a different (unknown) device identity under the same CA.
-    pub fn impostor_store(&self) -> Store {
-        let other = TestPki::generate(&self.dir.join("impostor"));
-        let mut s = other.device_store();
-        // Same CA as the real device, so only the pin can tell them apart.
-        let issuer = Ca::from_key_pem(&fs::read_to_string(&self.ca_key).unwrap()).unwrap();
-        let fake = issuer.issue_device_with_key("5a11000000ff").unwrap();
-        let key = PrivatePkcs8KeyDer::from_pem_slice(fake.key_pem.unwrap().as_bytes()).unwrap();
-        s.key = Some(panicor_pki::SoftwareKey { pkcs8_der: key.secret_pkcs8_der().to_vec(), public_raw: vec![] });
-        s.cert = Some(fake.cert_der.to_vec());
-        s.ca = Some(self.ca_der.clone());
-        let host_der = CertificateDer::from_pem_file(&self.host_cert).unwrap();
-        s.host_pin = Some(panicor_link::fingerprint(&host_der));
+    /// The same die after an NVS erase and re-provisioning (by anyone): same IK, new epoch.
+    pub fn reset_store(&self) -> Store {
+        let mut s = self.device.store();
+        let issuer = DeviceIssuer::new(&self.device.ik.pkcs8_der, &self.device.ik.public_raw).unwrap();
+        let (ek, ek_cert) = issuer.issue_epoch().unwrap();
+        s.ek = Some(ek);
+        s.ek_cert = Some(ek_cert.cert_der.to_vec());
         s
+    }
+
+    /// Another device (different IK), provisioned for this host and, if used, this CA.
+    pub fn impostor_store(&self) -> Store {
+        let ca = self.ca_key.as_ref().map(|k| {
+            let issuer = Ca::from_key_pem(&fs::read_to_string(k).unwrap()).unwrap();
+            let der = CertificateDer::from_pem_file(self.ca_cert.as_ref().unwrap()).unwrap().to_vec();
+            (issuer, der)
+        });
+        let host_der = CertificateDer::from_pem_file(&self.host_cert).unwrap();
+        Device::new(ca.as_ref().map(|(c, d)| (c, d.clone())), panicor_link::fingerprint(&host_der)).store()
+    }
+
+    /// The enrolled device, but with an EK certificate for a name outside its IK's name
+    /// constraint (a compromised device trying to impersonate another one).
+    pub fn out_of_name_store(&self) -> Store {
+        let mut s = self.device.store();
+        let issuer = DeviceIssuer::new(&self.device.ik.pkcs8_der, &self.device.ik.public_raw).unwrap();
+        let (ek, ek_cert) = issuer.issue_epoch_for_name("other.dev.panicor.invalid").unwrap();
+        s.ek = Some(ek);
+        s.ek_cert = Some(ek_cert.cert_der.to_vec());
+        s
+    }
+
+    /// Pin the current EK of `store` in the record (as a re-enrolment would).
+    pub fn pin_epoch_of(&self, store: &Store) {
+        let id = panicor_link::parse_fingerprint(&self.device_identity).unwrap();
+        let mut r = Record::load(&self.record_dir, &id).unwrap();
+        r.epoch = key_id(&store.ek.as_ref().unwrap().public_raw);
+        r.store(&self.record_dir).unwrap();
     }
 }

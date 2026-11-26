@@ -23,6 +23,9 @@ OOMScoreAdjust=-1000
 RuntimeDirectory=panicor
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
+# Device records (system.record_dir): epoch pin and counters, updated after every session.
+StateDirectory=panicor
+StateDirectoryMode=0700
 
 # Needs root for reboot(2), /dev/mapper/control and mlockall; everything else is locked down.
 User=root

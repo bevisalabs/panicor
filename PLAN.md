@@ -420,6 +420,91 @@ flowchart LR
     (new: SIGKILL while armed -> restart triggers). Known flake: in about 1 of 3 interop
     runs the enrolment right after a device restart (step 9) times out after PROV cmd 4;
     reruns pass. Not yet on a real watchdog device.
+- [x] C14. **Device identity, trust epoch and verifiable state** (TODO-SEC.md item 1,
+      decided 2026-11-26). Goal: a reset of the device is allowed, but it destroys the trust,
+      which only an admin can re-establish; the identity stays unique per die; tamper state
+      and counters reach the host cryptographically bound to the device.
+  - Decisions: epoch key EK (lives from COMMIT to the next reset, private key only in
+    encrypted NVS) instead of a random epoch number; **EK is the TLS key**; the identity key
+    IK (eFuse) signs only the EK certificate at COMMIT; a boot-count jump **refuses**
+    arming; exact reset counter `enrol_count` on the host; one-time eFuse tamper marker
+    (BLOCK3). Not done: further delegation (see 9).
+  - Certificate chain (X.509, verifiable with standard tools):
+
+    | Certificate | Issued by | When | Profile |
+    |---|---|---|---|
+    | Project CA | itself | once, offline | CA, pathLen 1 |
+    | IK certificate ("device") | project CA | enrolment | CA:TRUE, **pathLen 0**, keyUsage keyCertSign + digitalSignature, nameConstraints permitted DNS `<ik16>.dev.panicor.invalid` (ik16 = first 16 hex of the IK key hash) |
+    | EK certificate ("epoch") | IK, **on the device** | every COMMIT | CA:FALSE, keyUsage digitalSignature, EKU serverAuth, SAN `<ik16>.dev.panicor.invalid`, random serial, validity 2026-01-01 to 9999-12-31 (no clock on the device), extension `panicor-birth` (private OID): host-pin hash, CA hash, fw version, BLOCK3 tamper marker |
+
+    The name constraint confines what a single IK can issue to its own name, even if its
+    firmware were compromised. The host verifies the chain (webpki: pathLen,
+    nameConstraints, EKU) and pins **IK key hash = identity** and **EK key hash = epoch**.
+  - Steps:
+    1. [x] Enrolment (`panicor-provision`): issue the IK certificate with the profile
+           above (the CA gets pathLen 1); the existing CA must be re-created (breaking).
+    2. [x] Firmware, COMMIT: generate EK (mbedTLS, software P-256, TRNG); write the EK
+           certificate with `mbedtls_x509write_crt`, signed by IK through the hardware
+           ECDSA (VERIFY that the pk wrapper signs certificates); store EK private key, EK
+           certificate and counters (boot, session, tamper = 0) in NVS before `committed`.
+           The eFuse peripheral signs only here: TLS no longer uses it (H2 ECDSA erratum).
+    3. [x] Firmware, session: TLS server certificate chain [EK, IK], key EK. Counters:
+           `boot_count` += 1 at startup (before the link), `session_count` += 1 after a
+           successful handshake, written to NVS before the device sends STATE.
+    4. [x] Protocol v4 (breaking):
+           - session: STATE (device -> host, the first message after the handshake, before
+             CONFIG): boot, session, tamper counters, security eFuses (Secure Boot, flash
+             encryption, JTAG, download mode), fw version, BLOCK3 marker. Authenticated
+             by the TLS session, whose handshake EK signed;
+           - provisioning (no TLS): ATTEST(nonce) -> EK + IK certificates and
+             sign_EK("panicor-attest-v1", nonce, STATE body).
+           Docs, test vectors, both codecs, simulator.
+    5. [x] Host (`panicor-link`, `panicord`): chain verifier (webpki + IK pin + EK pin);
+           config `device_identity` (IK hash) and `device_epoch` (EK hash) replace
+           `device_fingerprint`; state record `/var/lib/panicor/<ik16>.rec`
+           (StateDirectory=panicor: last boot/session/tamper, enrol_count, log). Checks
+           before CONFIG, each failure refuses arming with a clear message:
+           - EK not the pinned one (new epoch from the same IK): "device was reset since
+             enrolment: re-enrol";
+           - boot_count > last + 1: "the device was powered up outside this host";
+             boot_count < last or session_count != last + 1: "counter rollback or unknown
+             session";
+           - tamper_count > accepted, or BLOCK3 marker newly set: "tampered".
+           The record is updated when STATE is accepted.
+    6. [x] Tamper marker: the first tamper event writes BLOCK3 once ("TMPR" + EK hash +
+           cause) and write-protects it (`CONFIG_PANICOR_TAMPER_EFUSE_MARKER`: y in
+           release, n in dev builds so devkits are not marked by a missing jumper).
+    7. [x] Admin tooling: `enroll` refuses a device with the BLOCK3 marker unless
+           `--accept-tampered`; it increments enrol_count. `panicor-provision reconfirm`
+           (root on the host, no CA key) accepts the current counters after a refused boot
+           jump or session gap, logging who/when (USB re-enumeration or a brownout can
+           cause +2).
+    8. [x] Tests: unit (certificate profile on the linux-device target: mbedTLS-issued
+           chain verified by rustls); simulator: reset (new EK), boot jump, session gap,
+           tamper, EK certificate outside the name constraint, IK certificate without CA
+           flag or with pathLen > 0; interop with re-provisioning. Docs (protocol,
+           hardening, README), HISTORY.md, TODO-SEC item 1.
+  - Implemented 2026-11-26, with these refinements:
+    - the project CA is optional (requested): without it the host has a self-signed
+      certificate (`init --no-ca`), the device self-issues its IK certificate, and the host
+      verifies with the pinned IK as the trust anchor;
+    - STATE travels in STATUS (52 bytes), not in a separate message; enrolment learns EK in a
+      first TLS session, so no ATTEST command was needed;
+    - the birth extension was dropped: the EK pin already binds the epoch to the host;
+    - `panicord` reads the epoch pin from the device record (`/var/lib/panicor/<id16>.rec`),
+      the config holds only `device_identity`, so a re-enrolment touches only the record.
+    - Tests: cargo test (33 simulator, 6 enrolment tests) and clippy clean, unit 1610 checks,
+      interop 19/19 (CA-issued and self-issued IK certificates through mbedTLS), firmware
+      H2/release/swkey/C6. Hardware: `docs/hardware-tests.md` section 4.
+    9. [ ] Not planned (evaluated 2026-11-26): one more delegation level (IK pathLen 1,
+           EK as sub-CA, per-boot key BK only in RAM with boot_count inside its
+           certificate). Gains: the boot counter inside the TLS chain, a RAM-only TLS key.
+           But whoever can read NVS gets EK and can mint BKs, so the security gain is
+           small, while it costs key generation and signing per boot, a longer chain and
+           a delegation level nobody uses (least privilege). Can be added later through a
+           re-enrolment.
+  - Breaks: every enrolled device must be re-enrolled with a new CA; panicord config
+    format changes (`device_identity`, `device_epoch`); protocol v4.
 - [ ] C8. **Tests**:
   - `cargo test --workspace`;
   - `make -C firmware/components/panicor_core/test`;

@@ -1,32 +1,52 @@
-//! Project CA and certificate issuance for panicor.
+//! Certificates for panicor (PLAN.md C14). All keys are ECDSA P-256.
 //!
-//! - The CA has a fixed distinguished name, so an issuer can be rebuilt from the CA key alone.
-//! - Device certificates are issued over the raw P-256 public key reported by the device.
-//! - All keys are ECDSA P-256; certificates are valid for 100 years (the device has no clock,
-//!   identity is enforced by pinning).
+//! ```text
+//! project CA (optional, offline, pathLen 1)
+//!   └─ IK certificate  "panicor device <id16>"   CA:TRUE pathLen 0, nameConstraints <id16>.dev.panicor.invalid
+//!        │             issued by the project CA, or self-issued by the device without one
+//!        └─ EK certificate "panicor epoch <id16>" leaf, serverAuth, SAN <id16>.dev.panicor.invalid
+//!                      issued by the device at every COMMIT (epoch key, lives until a reset)
+//! ```
+//!
+//! Identity = SHA-256 of the IK public key (65-byte uncompressed point), epoch = the same for
+//! the EK. The DNs and the validity are fixed conventions shared with the firmware
+//! (`firmware/main/epoch.c`), so issuer and subject names match byte for byte.
 
 use rcgen::{
-    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
-    Issuer, KeyPair, KeyUsagePurpose, PublicKeyData, SignatureAlgorithm, PKCS_ECDSA_P256_SHA256,
+    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, GeneralSubtree,
+    IsCa, Issuer, KeyPair, KeyUsagePurpose, NameConstraints, PublicKeyData, SignatureAlgorithm,
+    PKCS_ECDSA_P256_SHA256,
 };
 use rustls_pki_types::CertificateDer;
 
 pub use rcgen::Error;
 
-pub const DEVICE_SAN: &str = "device.panicor.invalid";
+pub use panicor_link::ids::{device_name, key_id, short_id, DEVICE_DOMAIN};
 const VALID_YEARS: i32 = 100;
 
-/// PEM-encoded certificate and private key.
+/// PEM-encoded certificate and, where it was generated here, the private key.
 pub struct Issued {
     pub cert_der: CertificateDer<'static>,
     pub cert_pem: String,
     pub key_pem: Option<String>,
 }
 
-fn validity(params: &mut CertificateParams) {
+impl Issued {
+    fn from(cert: rcgen::Certificate, key: Option<&KeyPair>) -> Self {
+        Self { cert_pem: cert.pem(), cert_der: cert.der().clone(), key_pem: key.map(|k| k.serialize_pem()) }
+    }
+}
+
+fn validity_from_now(params: &mut CertificateParams) {
     let now = time_now_year();
     params.not_before = rcgen::date_time_ymd(now - 1, 1, 1);
     params.not_after = rcgen::date_time_ymd(now + VALID_YEARS, 1, 1);
+}
+
+/// Device certificates: the device has no clock, so a fixed window that covers its life.
+fn device_validity(params: &mut CertificateParams) {
+    params.not_before = rcgen::date_time_ymd(2026, 1, 1);
+    params.not_after = rcgen::date_time_ymd(9999, 12, 31);
 }
 
 fn time_now_year() -> i32 {
@@ -38,15 +58,55 @@ fn time_now_year() -> i32 {
     1970 + (secs / 31_556_952) as i32
 }
 
-fn ca_params() -> CertificateParams {
-    let mut p = CertificateParams::default();
+fn dn(cn: &str) -> DistinguishedName {
     let mut dn = DistinguishedName::new();
     dn.push(DnType::OrganizationName, "panicor");
-    dn.push(DnType::CommonName, "panicor CA");
-    p.distinguished_name = dn;
+    dn.push(DnType::CommonName, cn);
+    dn
+}
+
+fn ca_params() -> CertificateParams {
+    let mut p = CertificateParams::default();
+    p.distinguished_name = dn("panicor CA");
+    // pathLen 1: the CA issues IK certificates, which issue EK certificates.
+    p.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
+    p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::DigitalSignature];
+    validity_from_now(&mut p);
+    p
+}
+
+/// IK certificate profile: a sub-CA limited to its own device name.
+fn identity_params(identity: &[u8; 32]) -> CertificateParams {
+    let mut p = CertificateParams::default();
+    p.distinguished_name = dn(&format!("panicor device {}", short_id(identity)));
     p.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::DigitalSignature];
-    validity(&mut p);
+    p.name_constraints = Some(NameConstraints {
+        permitted_subtrees: vec![GeneralSubtree::DnsName(device_name(identity))],
+        excluded_subtrees: vec![],
+    });
+    device_validity(&mut p);
+    p
+}
+
+/// EK certificate profile (the device's TLS server certificate).
+fn epoch_params(identity: &[u8; 32]) -> Result<CertificateParams, Error> {
+    let mut p = CertificateParams::new(vec![device_name(identity)])?;
+    p.distinguished_name = dn(&format!("panicor epoch {}", short_id(identity)));
+    p.is_ca = IsCa::ExplicitNoCa;
+    p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    device_validity(&mut p);
+    Ok(p)
+}
+
+fn host_params(name: &str) -> CertificateParams {
+    let mut p = CertificateParams::default();
+    p.distinguished_name = dn(&format!("panicor host {name}"));
+    p.is_ca = IsCa::ExplicitNoCa;
+    p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    validity_from_now(&mut p);
     p
 }
 
@@ -54,10 +114,17 @@ fn ca_params() -> CertificateParams {
 pub fn create_ca() -> Result<Issued, Error> {
     let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
     let cert = ca_params().self_signed(&key)?;
-    Ok(Issued { cert_pem: cert.pem(), cert_der: cert.der().clone(), key_pem: Some(key.serialize_pem()) })
+    Ok(Issued::from(cert, Some(&key)))
 }
 
-/// The CA as an issuer, from its PEM private key.
+/// Host identity without a project CA: a self-signed client certificate (the device pins it).
+pub fn self_signed_host(name: &str) -> Result<Issued, Error> {
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+    let cert = host_params(name).self_signed(&key)?;
+    Ok(Issued::from(cert, Some(&key)))
+}
+
+/// The project CA as an issuer, from its PEM private key.
 pub struct Ca {
     issuer: Issuer<'static, KeyPair>,
 }
@@ -68,50 +135,64 @@ impl Ca {
         Ok(Self { issuer: Issuer::new(ca_params(), key) })
     }
 
-    fn leaf_params(cn: &str, san: Vec<String>, eku: ExtendedKeyUsagePurpose) -> Result<CertificateParams, Error> {
-        let mut p = CertificateParams::new(san)?;
-        let mut dn = DistinguishedName::new();
-        dn.push(DnType::OrganizationName, "panicor");
-        dn.push(DnType::CommonName, cn);
-        p.distinguished_name = dn;
-        p.is_ca = IsCa::ExplicitNoCa;
-        p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        p.extended_key_usages = vec![eku];
-        p.use_authority_key_identifier_extension = true;
-        validity(&mut p);
-        Ok(p)
-    }
-
     /// New host key pair and client certificate.
     pub fn issue_host(&self, name: &str) -> Result<Issued, Error> {
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
-        let p = Self::leaf_params(&format!("panicor host {name}"), vec![], ExtendedKeyUsagePurpose::ClientAuth)?;
+        let mut p = host_params(name);
+        p.use_authority_key_identifier_extension = true;
         let cert = p.signed_by(&key, &self.issuer)?;
-        Ok(Issued { cert_pem: cert.pem(), cert_der: cert.der().clone(), key_pem: Some(key.serialize_pem()) })
+        Ok(Issued::from(cert, Some(&key)))
     }
 
-    /// Server certificate for a device, over its 65-byte uncompressed P-256 public key.
-    pub fn issue_device(&self, serial: &str, public_key: &[u8]) -> Result<Issued, Error> {
+    /// IK certificate over the device's 65-byte uncompressed P-256 public key.
+    pub fn issue_identity(&self, public_key: &[u8]) -> Result<Issued, Error> {
         let pk = RawP256(validate_point(public_key)?);
-        let p = Self::leaf_params(
-            &format!("panicor device {serial}"),
-            vec![DEVICE_SAN.to_string()],
-            ExtendedKeyUsagePurpose::ServerAuth,
-        )?;
-        let cert = p.signed_by(&pk, &self.issuer)?;
-        Ok(Issued { cert_pem: cert.pem(), cert_der: cert.der().clone(), key_pem: None })
-    }
-
-    /// Server certificate plus key, for the simulator (software device key on the host).
-    pub fn issue_device_with_key(&self, serial: &str) -> Result<Issued, Error> {
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
-        let mut issued = self.issue_device(serial, key.public_key_raw())?;
-        issued.key_pem = Some(key.serialize_pem());
-        Ok(issued)
+        let cert = identity_params(&key_id(public_key)).signed_by(&pk, &self.issuer)?;
+        Ok(Issued::from(cert, None))
     }
 }
 
-/// A software P-256 key, as the simulator's stand-in for the device key.
+/// Device side of the certificate chain with a software IK (simulator; the firmware does the
+/// same in `epoch.c` with the eFuse key).
+pub struct DeviceIssuer {
+    identity: [u8; 32],
+    issuer: Issuer<'static, KeyPair>,
+}
+
+impl DeviceIssuer {
+    /// `ik_pkcs8`: the IK private key, `ik_point`: its public key.
+    pub fn new(ik_pkcs8: &[u8], ik_point: &[u8]) -> Result<Self, Error> {
+        let key = KeyPair::try_from(ik_pkcs8)?;
+        let identity = key_id(ik_point);
+        Ok(Self { identity, issuer: Issuer::new(identity_params(&identity), key) })
+    }
+
+    /// Self-issued IK certificate (no project CA).
+    pub fn self_issue_identity(&self) -> Result<Issued, Error> {
+        let cert = identity_params(&self.identity).self_signed(self.issuer.key())?;
+        Ok(Issued::from(cert, None))
+    }
+
+    /// New epoch key and its certificate, issued by IK.
+    pub fn issue_epoch(&self) -> Result<(SoftwareKey, Issued), Error> {
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+        let cert = epoch_params(&self.identity)?.signed_by(&key, &self.issuer)?;
+        let sk = SoftwareKey { pkcs8_der: key.serialize_der(), public_raw: key.public_key_raw().to_vec() };
+        Ok((sk, Issued::from(cert, None)))
+    }
+
+    /// An EK certificate for a name outside the IK's name constraint (tests).
+    pub fn issue_epoch_for_name(&self, name: &str) -> Result<(SoftwareKey, Issued), Error> {
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+        let mut p = epoch_params(&self.identity)?;
+        p.subject_alt_names = vec![rcgen::SanType::DnsName(name.try_into()?)];
+        let cert = p.signed_by(&key, &self.issuer)?;
+        let sk = SoftwareKey { pkcs8_der: key.serialize_der(), public_raw: key.public_key_raw().to_vec() };
+        Ok((sk, Issued::from(cert, None)))
+    }
+}
+
+/// A software P-256 key (simulator stand-in for the device keys).
 pub struct SoftwareKey {
     pub pkcs8_der: Vec<u8>,
     pub public_raw: Vec<u8>,
@@ -123,7 +204,7 @@ pub fn generate_software_key() -> Result<SoftwareKey, Error> {
 }
 
 /// Reject anything that is not an uncompressed point on P-256.
-fn validate_point(public_key: &[u8]) -> Result<Vec<u8>, Error> {
+pub fn validate_point(public_key: &[u8]) -> Result<Vec<u8>, Error> {
     if public_key.len() != 65 || public_key[0] != 0x04 {
         return Err(Error::RingUnspecified);
     }
@@ -159,22 +240,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ca_issues_host_and_device() {
+    fn ca_issues_host_and_identity() {
         let ca = create_ca().unwrap();
         let issuer = Ca::from_key_pem(ca.key_pem.as_deref().unwrap()).unwrap();
         let host = issuer.issue_host("test").unwrap();
-        let dev = issuer.issue_device_with_key("0011223344aa").unwrap();
+        let dev = generate_software_key().unwrap();
+        let ik = issuer.issue_identity(&dev.public_raw).unwrap();
         assert!(host.cert_pem.contains("BEGIN CERTIFICATE"));
-        assert!(dev.key_pem.is_some());
-        assert_eq!(fingerprint_hex(&dev.cert_der).len(), 64);
+        assert!(ik.key_pem.is_none());
+        assert_eq!(short_id(&key_id(&dev.public_raw)).len(), 16);
+    }
+
+    #[test]
+    fn device_issues_identity_and_epoch() {
+        let ik = generate_software_key().unwrap();
+        let d = DeviceIssuer::new(&ik.pkcs8_der, &ik.public_raw).unwrap();
+        let own = d.self_issue_identity().unwrap();
+        let (ek, ek_cert) = d.issue_epoch().unwrap();
+        assert!(!own.cert_der.is_empty() && !ek_cert.cert_der.is_empty());
+        assert_ne!(key_id(&ek.public_raw), key_id(&ik.public_raw));
     }
 
     #[test]
     fn rejects_malformed_device_key() {
         let ca = create_ca().unwrap();
         let issuer = Ca::from_key_pem(ca.key_pem.as_deref().unwrap()).unwrap();
-        assert!(issuer.issue_device("x", &[0u8; 64]).is_err());
-        assert!(issuer.issue_device("x", &[0x02; 65]).is_err());
-        assert!(issuer.issue_device("x", &[0x04; 65]).is_err());
+        assert!(issuer.issue_identity(&[0u8; 64]).is_err());
+        assert!(issuer.issue_identity(&[0x02; 65]).is_err());
+        assert!(issuer.issue_identity(&[0x04; 65]).is_err());
     }
 }

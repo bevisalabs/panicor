@@ -12,7 +12,7 @@ extern "C" {
 enum { PC_MSG_TELEMETRY = 0x01, PC_MSG_STATUS = 0x02, PC_MSG_CONFIG = 0x10 };
 
 #define PC_CONFIG_LEN 32
-#define PC_STATUS_LEN (4 + PC_CONFIG_LEN)
+#define PC_STATUS_LEN (4 + PC_CONFIG_LEN + 16)
 #define PC_TELEMETRY_LEN 80
 #define PC_MSG_MAX (2 + PC_TELEMETRY_LEN)
 
@@ -50,10 +50,25 @@ typedef struct {
     uint32_t mag_delta_cut; /* 0.01 uT, 0 = off */
 } pc_config_t;
 
+/* STATUS device state flags (docs/protocol.md). */
+enum {
+    PC_STATE_FLAG_TAMPER_MARKER = 1 << 0,    /* one-time eFuse tamper marker set */
+    PC_STATE_FLAG_SECURE_BOOT = 1 << 1,
+    PC_STATE_FLAG_FLASH_ENCRYPTION = 1 << 2, /* release mode */
+    PC_STATE_FLAG_JTAG_DISABLED = 1 << 3,
+    PC_STATE_FLAG_SECURE_DOWNLOAD = 1 << 4,
+    PC_STATE_FLAG_EFUSE_IDENTITY = 1 << 5,
+};
+
 typedef struct {
     uint8_t result;
     uint8_t firmware[3];
     uint8_t config_echo[PC_CONFIG_LEN];
+    /* since the current epoch (COMMIT) */
+    uint32_t boot_count;
+    uint32_t session_count;
+    uint32_t tamper_count;
+    uint16_t flags;
 } pc_status_t;
 
 typedef struct {

@@ -10,5 +10,6 @@ rust-version.workspace = true
 panicor-proto.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
+rustls-webpki.workspace = true
 ring.workspace = true
 libc.workspace = true

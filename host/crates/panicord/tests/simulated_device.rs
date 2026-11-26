@@ -33,16 +33,16 @@ fn state_dir(name: &str) -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join(name).join("run")
 }
 
-fn config(pki: &TestPki, device: &Path, pin: &str, state: &Path, extra: &str) -> Config {
+fn config(pki: &TestPki, device: &Path, identity: &str, state: &Path, extra: &str) -> Config {
+    let ca = pki.ca_cert.as_ref().map(|c| format!("ca_cert = \"{}\"\n", c.display())).unwrap_or_default();
     let text = format!(
         r#"
 device = "{dev}"
 dry_run = true
 [pki]
-ca_cert = "{ca}"
-host_cert = "{hc}"
+{ca}host_cert = "{hc}"
 host_key = "{hk}"
-device_fingerprint = "{pin}"
+device_identity = "{identity}"
 [link]
 timeout_ms = 120
 handshake_timeout_ms = 5000
@@ -56,13 +56,14 @@ deadline_ms = 50
 [system]
 mlock = false
 state_dir = "{state}"
+record_dir = "{rec}"
 {extra}
 "#,
-        state = state.display(),
         dev = device.display(),
-        ca = pki.ca_cert.display(),
         hc = pki.host_cert.display(),
         hk = pki.host_key.display(),
+        state = state.display(),
+        rec = pki.record_dir.display(),
     );
     Config::parse(&text).expect("valid test config")
 }
@@ -81,8 +82,8 @@ const NOT_SHUTTING_DOWN: u8 = 0;
 const SHUTTING_DOWN: u8 = 1;
 const UNKNOWN: u8 = 2;
 
-fn start(name: &str, store: impl FnOnce(&TestPki) -> Store, quirks: Quirks, pin: Option<&str>) -> Run {
-    start_with(name, store, quirks, pin, "")
+fn start(name: &str, store: impl FnOnce(&TestPki) -> Store, quirks: Quirks, identity: Option<&str>) -> Run {
+    start_with(name, store, quirks, identity, "")
 }
 
 /// `extra`: additional lines for the [system] section.
@@ -90,12 +91,22 @@ fn start_with(
     name: &str,
     store: impl FnOnce(&TestPki) -> Store,
     quirks: Quirks,
-    pin: Option<&str>,
+    identity: Option<&str>,
     extra: &str,
 ) -> Run {
     let pki = TestPki::generate(&tmp(name));
-    let sim = panicor_sim::spawn(store(&pki), quirks).unwrap();
-    let cfg = config(&pki, &sim.path, pin.unwrap_or(&pki.device_fingerprint), &state_dir(name), extra);
+    launch(name, &pki, store(&pki), quirks, identity, extra)
+}
+
+/// Like start(), without a project CA.
+fn start_no_ca(name: &str, store: impl FnOnce(&TestPki) -> Store) -> Run {
+    let pki = TestPki::generate_no_ca(&tmp(name));
+    launch(name, &pki, store(&pki), Quirks::default(), None, "")
+}
+
+fn launch(name: &str, pki: &TestPki, store: Store, quirks: Quirks, identity: Option<&str>, extra: &str) -> Run {
+    let sim = panicor_sim::spawn(store, quirks).unwrap();
+    let cfg = config(pki, &sim.path, identity.unwrap_or(&pki.device_identity), &state_dir(name), extra);
     let (etx, erx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let power_offs = Arc::new(AtomicUsize::new(0));
@@ -254,8 +265,11 @@ fn garbage_on_the_link_triggers() {
     assert_eq!(n, 1);
 }
 
-fn expect_arm_failure(name: &str, store: impl FnOnce(&TestPki) -> Store, quirks: Quirks, pin: Option<&str>) -> String {
-    let r = start(name, store, quirks, pin);
+fn expect_arm_failure(name: &str, store: impl FnOnce(&TestPki) -> Store, quirks: Quirks, identity: Option<&str>) -> String {
+    failure_of(name, start(name, store, quirks, identity))
+}
+
+fn failure_of(name: &str, r: Run) -> String {
     let (res, n) = outcome(r);
     assert_eq!(n, 0, "{name}: arming failures must never power off");
     match res {
@@ -265,15 +279,113 @@ fn expect_arm_failure(name: &str, store: impl FnOnce(&TestPki) -> Store, quirks:
 }
 
 #[test]
-fn wrong_pin_refuses_to_arm() {
-    let e = expect_arm_failure("wrong-pin", TestPki::device_store, Quirks::default(), Some(&"ab".repeat(32)));
-    assert!(e.contains("TLS"), "{e}");
+fn unknown_identity_refuses_to_arm() {
+    let e = expect_arm_failure("wrong-identity", TestPki::device_store, Quirks::default(), Some(&"ab".repeat(32)));
+    assert!(e.contains("enrol"), "no record for that identity: {e}");
 }
 
 #[test]
 fn impostor_with_same_ca_refuses_to_arm() {
     let e = expect_arm_failure("impostor", TestPki::impostor_store, Quirks::default(), None);
+    assert!(e.contains("identity key is not the pinned one"), "{e}");
+}
+
+// --- trust epoch and device state (PLAN.md C14) ---
+
+#[test]
+fn reset_device_refuses_until_re_enrolled() {
+    // Same die, NVS erased and re-provisioned with the public certificates: new epoch key.
+    let e = expect_arm_failure("reset", TestPki::reset_store, Quirks::default(), None);
+    assert!(e.contains("reset since enrolment"), "{e}");
+
+    // After a re-enrolment pinned the new epoch, it arms again.
+    let pki = TestPki::generate(&tmp("reset-reenrolled"));
+    let store = pki.reset_store();
+    pki.pin_epoch_of(&store);
+    let r = launch("reset-reenrolled", &pki, store, Quirks::default(), None, "");
+    wait_armed(&r);
+    r.stop.store(true, Ordering::SeqCst);
+    assert_eq!(outcome(r).0.unwrap(), Outcome::Stopped);
+}
+
+#[test]
+fn epoch_certificate_outside_the_name_constraint_refuses() {
+    let e = expect_arm_failure("out-of-name", TestPki::out_of_name_store, Quirks::default(), None);
     assert!(e.contains("TLS"), "{e}");
+}
+
+#[test]
+fn without_project_ca_arms_and_disarms() {
+    let r = start_no_ca("no-ca", TestPki::device_store);
+    wait_armed(&r);
+    settle(&r);
+    r.stop.store(true, Ordering::SeqCst);
+    assert_eq!(outcome(r).0.unwrap(), Outcome::Stopped);
+}
+
+#[test]
+fn without_project_ca_reset_refuses() {
+    let e = failure_of("no-ca-reset", start_no_ca("no-ca-reset", TestPki::reset_store));
+    assert!(e.contains("reset since enrolment"), "{e}");
+}
+
+#[test]
+fn boot_jump_refuses() {
+    // Powered up twice outside this host since the last session.
+    let e = expect_arm_failure(
+        "boot-jump",
+        |p| {
+            let mut s = p.device_store();
+            s.counters.boot_count = 1; // + this power-up = 2, record says 0
+            s
+        },
+        Quirks::default(),
+        None,
+    );
+    assert!(e.contains("powered up outside this host"), "{e}");
+}
+
+#[test]
+fn unknown_session_refuses() {
+    let e = expect_arm_failure(
+        "unknown-session",
+        |p| {
+            let mut s = p.device_store();
+            s.counters.session_count = 1; // a session the host never saw
+            s
+        },
+        Quirks::default(),
+        None,
+    );
+    assert!(e.contains("session this host does not know"), "{e}");
+}
+
+#[test]
+fn tamper_marker_refuses() {
+    let e = expect_arm_failure(
+        "tamper-marker",
+        |p| {
+            let mut s = p.device_store();
+            s.tamper_marker = true;
+            s
+        },
+        Quirks::default(),
+        None,
+    );
+    assert!(e.contains("eFuse tamper marker"), "{e}");
+}
+
+#[test]
+fn accepted_session_updates_the_record() {
+    let name = "record-update";
+    let pki = TestPki::generate(&tmp(name));
+    let r = launch(name, &pki, pki.device_store(), Quirks::default(), None, "");
+    wait_armed(&r);
+    r.stop.store(true, Ordering::SeqCst);
+    assert_eq!(outcome(r).0.unwrap(), Outcome::Stopped);
+    let id = panicor_link::parse_fingerprint(&pki.device_identity).unwrap();
+    let rec = panicor_link::record::Record::load(&pki.record_dir, &id).unwrap();
+    assert_eq!((rec.boot_count, rec.session_count), (1, 1));
 }
 
 #[test]
@@ -361,8 +473,9 @@ fn start_with_kept(name: &str, state: &Path) -> Run {
     let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name).join("pki");
     std::fs::create_dir_all(&base).unwrap();
     let pki = TestPki::generate(&base);
-    let sim = panicor_sim::spawn(TestPki::device_store(&pki), Quirks::default()).unwrap();
-    let cfg = config(&pki, &sim.path, &pki.device_fingerprint, state, "");
+    let store = pki.device_store();
+    let sim = panicor_sim::spawn(store, Quirks::default()).unwrap();
+    let cfg = config(&pki, &sim.path, &pki.device_identity, state, "");
     let (etx, erx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let power_offs = Arc::new(AtomicUsize::new(0));

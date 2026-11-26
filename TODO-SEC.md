@@ -4,7 +4,7 @@ Open attack paths from the review of 2026-11-26 (after C11/C12, branch `h2-modul
 Ordered as found; the suggested priority is at the end. Status: open / planned / done.
 Each item gets an entry in `HISTORY.md` when it is fixed.
 
-## 1. Tamper flag and provisioning lock only in NVS — open (WARNING)
+## 1. Tamper flag and provisioning lock only in NVS — done (PLAN C14, protocol v4)
 
 **Attack.** Both the tamper flag (`store_set_tampered`) and the "committed" lock live in NVS.
 If the ROM's secure download mode still allows flash write/erase (expected from the ESP-IDF
@@ -18,6 +18,13 @@ unchanged, so the identity matches; the tamper flag is gone.
   committed device without its NVS data refuses to work instead of accepting provisioning.
 - Remove the IO9 test pad from the production board, or burn `DIS_DOWNLOAD_MODE` (then no
   firmware update over USB at all).
+
+**Chosen design (PLAN C14, 2026-11-26):** a reset is allowed but destroys the trust. Epoch key
+EK generated at COMMIT (only in encrypted NVS) is the TLS key; the eFuse identity key IK
+signs its certificate (IK certificate = constrained sub-CA, pathLen 0). The host pins IK
+(identity) and EK (epoch), follows boot/session/tamper counters (boot jump = refuse) and
+counts re-enrolments; a one-time BLOCK3 eFuse marker keeps tamper evidence across resets.
+With that, the eFuse bits for "committed" and removing the IO9 pad are no longer needed.
 
 ## 2. The mesh does not see a BNO085 swap — open
 

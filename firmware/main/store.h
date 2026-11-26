@@ -11,7 +11,17 @@
 #define STORE_CERT_MAX 1000
 #define STORE_PIN_LEN 32
 
-typedef enum { STORE_CERT = 0, STORE_CA = 1 } store_blob_t;
+/* STORE_CERT: identity (IK) certificate, from the project CA or self-issued at COMMIT.
+ * STORE_CA: project CA (optional). STORE_EK_CERT / STORE_EK_KEY: epoch key certificate and
+ * private key (SEC1 DER), created at COMMIT (epoch.c). */
+typedef enum { STORE_CERT = 0, STORE_CA = 1, STORE_EK_CERT = 2, STORE_EK_KEY = 3 } store_blob_t;
+
+/* Counters since COMMIT (reported in STATUS, docs/protocol.md). */
+typedef enum { STORE_CNT_BOOT = 0, STORE_CNT_SESSION = 1, STORE_CNT_TAMPER = 2 } store_counter_t;
+uint32_t store_counter(store_counter_t which);
+/* Add one and commit; returns the new value (0 if writing failed). */
+uint32_t store_counter_inc(store_counter_t which);
+esp_err_t store_reset_counters(void);
 
 esp_err_t store_init(void);
 

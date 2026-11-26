@@ -34,6 +34,16 @@ menu "panicor"
             refuses new sessions with STATUS "tampered". On a devkit, wire the two GPIOs
             together. Boards without a mesh in board.h ignore this option.
 
+    config PANICOR_TAMPER_EFUSE_MARKER
+        bool "Burn a one-time eFuse tamper marker (BLOCK3)"
+        depends on PANICOR_TAMPER_MESH
+        default n
+        help
+            On the first tamper event, write "TMPR" into eFuse BLOCK3 (USER_DATA) and
+            write-protect it. Irreversible: the marker survives every erase, and hosts refuse
+            the device until an admin re-enrols it with --accept-tampered. On in release builds;
+            off by default so a devkit without the mesh jumper is not marked for good.
+
     config PANICOR_TAMPER_MESH_PERIOD_MS
         int "Tamper mesh check period (ms)"
         depends on PANICOR_TAMPER_MESH

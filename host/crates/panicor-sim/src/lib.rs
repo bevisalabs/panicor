@@ -20,7 +20,7 @@ use panicor_link::serial::Port;
 use panicor_link::session::Session;
 use panicor_link::tls::Identity;
 use panicor_link::LinkError;
-use panicor_proto::app::{reason, status_result, Config, DeviceState, Message, Status, Telemetry};
+use panicor_proto::app::{reason, state_flag, status_result, Config, DeviceCounters, DeviceState, Message, Status, Telemetry};
 use panicor_proto::link::{ack, HelloAck, Kind};
 use panicor_proto::prov::{self, DeviceProvState, Info, KeyBackend};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -68,32 +68,29 @@ pub struct Quirks {
     pub tampered: bool,
 }
 
-/// Device-side persistent state (what the firmware keeps in NVS / secure element).
+/// Device-side persistent state (what the firmware keeps in eFuse and NVS), PLAN.md C14.
 #[derive(Default)]
 pub struct Store {
-    pub key: Option<panicor_pki::SoftwareKey>,
-    pub cert: Option<Vec<u8>>,
+    /// Identity key IK (eFuse in the firmware).
+    pub ik: Option<panicor_pki::SoftwareKey>,
+    /// IK certificate: from SET_CERT (project CA) or self-issued at COMMIT.
+    pub ik_cert: Option<Vec<u8>>,
     pub ca: Option<Vec<u8>>,
     pub host_pin: Option<[u8; 32]>,
     pub committed: bool,
+    /// Epoch key EK and its certificate (issued by IK at COMMIT).
+    pub ek: Option<panicor_pki::SoftwareKey>,
+    pub ek_cert: Option<Vec<u8>>,
+    /// Counters since COMMIT; `flags` is derived, not stored.
+    pub counters: DeviceCounters,
+    /// One-time eFuse tamper marker.
+    pub tamper_marker: bool,
     /// Behave like the eFuse ECDSA backend: the first GENKEY "burns" the key and needs the
     /// burn confirmation; later GENKEYs return the same key. Otherwise: software backend.
     pub efuse_backend: bool,
 }
 
 impl Store {
-    /// A store that is already provisioned (skips the provisioning protocol).
-    pub fn provisioned(key_pkcs8: Vec<u8>, public_raw: Vec<u8>, cert: Vec<u8>, ca: Vec<u8>, host_pin: [u8; 32]) -> Self {
-        Self {
-            key: Some(panicor_pki::SoftwareKey { pkcs8_der: key_pkcs8, public_raw }),
-            cert: Some(cert),
-            ca: Some(ca),
-            host_pin: Some(host_pin),
-            committed: true,
-            efuse_backend: false,
-        }
-    }
-
     /// A blank device with the eFuse ECDSA backend.
     pub fn blank_efuse() -> Self {
         Self { efuse_backend: true, ..Self::default() }
@@ -110,22 +107,66 @@ impl Store {
     fn state(&self) -> DeviceProvState {
         if self.committed {
             DeviceProvState::Committed
-        } else if self.key.is_some() {
+        } else if self.ik.is_some() {
             DeviceProvState::Key
         } else {
             DeviceProvState::Empty
         }
     }
 
+    /// COMMIT: self-issue the IK certificate if there is no CA, then start a new epoch.
+    pub fn commit(&mut self) -> Result<(), u8> {
+        let (Some(ik), Some(_)) = (&self.ik, &self.host_pin) else {
+            return Err(prov::status::WRONG_STATE);
+        };
+        let issuer = panicor_pki::DeviceIssuer::new(&ik.pkcs8_der, &ik.public_raw).map_err(|_| prov::status::INTERNAL)?;
+        match (&self.ca, &self.ik_cert) {
+            // The firmware verifies the certificate against the CA; containment of the key is
+            // sufficient for the simulator.
+            (Some(_), Some(cert)) if cert.windows(65).any(|w| w == ik.public_raw.as_slice()) => {}
+            (Some(_), _) => return Err(prov::status::BAD_REQUEST),
+            (None, Some(_)) => return Err(prov::status::BAD_REQUEST),
+            (None, None) => {
+                self.ik_cert = Some(issuer.self_issue_identity().map_err(|_| prov::status::INTERNAL)?.cert_der.to_vec())
+            }
+        }
+        let (ek, ek_cert) = issuer.issue_epoch().map_err(|_| prov::status::INTERNAL)?;
+        self.ek = Some(ek);
+        self.ek_cert = Some(ek_cert.cert_der.to_vec());
+        self.counters = DeviceCounters::default();
+        self.committed = true;
+        Ok(())
+    }
+
+    /// NVS erased (the eFuse key and marker stay).
+    pub fn erase_nvs(&mut self) {
+        let keep = (self.ik.take(), self.efuse_backend, self.tamper_marker);
+        *self = Self { efuse_backend: keep.1, tamper_marker: keep.2, ..Self::default() };
+        if keep.1 {
+            self.ik = keep.0;
+        }
+    }
+
+    fn report(&self) -> DeviceCounters {
+        let mut c = self.counters;
+        c.flags = 0;
+        if self.tamper_marker {
+            c.flags |= state_flag::TAMPER_MARKER;
+        }
+        if self.efuse_backend {
+            c.flags |= state_flag::EFUSE_IDENTITY;
+        }
+        c
+    }
+
     fn identity(&self) -> Option<Identity> {
         Some(Identity {
-            ca: CertificateDer::from(self.ca.clone()?),
-            cert: CertificateDer::from(self.cert.clone()?),
+            ca: self.ca.clone().map(CertificateDer::from),
+            chain: vec![CertificateDer::from(self.ek_cert.clone()?), CertificateDer::from(self.ik_cert.clone()?)],
             key: panicor_link::tls::file_signer(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
-                self.key.as_ref()?.pkcs8_der.clone(),
+                self.ek.as_ref()?.pkcs8_der.clone(),
             )))
             .ok()?,
-            peer_pin: self.host_pin?,
         })
     }
 }
@@ -192,12 +233,16 @@ pub fn spawn(store: Store, quirks: Quirks) -> std::io::Result<SimHandle> {
     let path = pty.slave_path.clone();
     let (ctx, crx) = mpsc::channel();
     let (etx, erx) = mpsc::channel();
+    let mut store = store;
+    if store.committed {
+        store.counters.boot_count += 1; // power-up
+    }
     let store = Arc::new(Mutex::new(store));
     let st = store.clone();
     let join = thread::spawn(move || {
         let keep = pty.slave_keepalive;
         let mut dev = Device {
-            slave_fd: std::os::fd::AsRawFd::as_raw_fd(&keep), pending: None, framed: Some(Framed::new(Port::new(pty.master))), store: st, quirks, cmds: crx, events: etx };
+            slave_fd: std::os::fd::AsRawFd::as_raw_fd(&keep), pending: None, framed: Some(Framed::new(Port::new(pty.master))), store: st, quirks, cmds: crx, events: etx, unplugged: false };
         dev.run();
     });
     Ok(SimHandle { path, commands: ctx, events: erx, store, join: Some(join) })
@@ -213,6 +258,8 @@ struct Device {
     quirks: Quirks,
     cmds: Receiver<Command>,
     events: Sender<Event>,
+    /// A Disconnect command ended the session: stop instead of waiting for a new HELLO.
+    unplugged: bool,
 }
 
 enum Next {
@@ -330,7 +377,7 @@ impl Device {
                     return (prov::status::BAD_REQUEST, vec![]);
                 };
                 if s.efuse_backend {
-                    if let Some(k) = &s.key {
+                    if let Some(k) = &s.ik {
                         return (prov::status::OK, k.public_raw.clone());
                     }
                     if !burn {
@@ -340,8 +387,8 @@ impl Device {
                 match panicor_pki::generate_software_key() {
                     Ok(k) => {
                         let pubkey = k.public_raw.clone();
-                        s.key = Some(k);
-                        s.cert = None;
+                        s.ik = Some(k);
+                        s.ik_cert = None;
                         (prov::status::OK, pubkey)
                     }
                     Err(_) => (prov::status::INTERNAL, vec![]),
@@ -352,7 +399,7 @@ impl Device {
                     return (prov::status::BAD_REQUEST, vec![]);
                 }
                 if cmd == prov::CMD_SET_CERT {
-                    s.cert = Some(data.to_vec());
+                    s.ik_cert = Some(data.to_vec());
                 } else {
                     s.ca = Some(data.to_vec());
                 }
@@ -366,14 +413,9 @@ impl Device {
                 Err(_) => (prov::status::BAD_REQUEST, vec![]),
             },
             prov::CMD_COMMIT => {
-                let (Some(k), Some(cert), Some(_), Some(_)) = (&s.key, &s.cert, &s.ca, &s.host_pin) else {
-                    return (prov::status::WRONG_STATE, vec![]);
-                };
-                // The firmware parses the certificate; containment is sufficient for the sim.
-                if !cert.windows(k.public_raw.len()).any(|w| w == k.public_raw.as_slice()) {
-                    return (prov::status::BAD_REQUEST, vec![]);
+                if let Err(st) = s.commit() {
+                    return (st, vec![]);
                 }
-                s.committed = true;
                 drop(s);
                 self.emit(Event::Provisioned);
                 (prov::status::OK, vec![])
@@ -385,16 +427,16 @@ impl Device {
     fn session(&mut self) -> Next {
         let identity = {
             let s = self.store.lock().unwrap();
-            if s.committed { s.identity() } else { None }
+            if s.committed { s.identity().zip(s.host_pin) } else { None }
         };
-        let Some(identity) = identity else {
+        let Some((identity, host_pin)) = identity else {
             let _ = self.ack(1, ack::NOT_PROVISIONED);
             return Next::Continue;
         };
         if self.ack(1, ack::OK).is_err() {
             return Next::Stop;
         }
-        let cfg = match panicor_link::tls::server_config(&identity) {
+        let cfg = match panicor_link::tls::server_config(&identity, host_pin) {
             Ok(c) => c,
             Err(e) => {
                 self.emit(Event::HandshakeFailed(e.to_string()));
@@ -404,20 +446,30 @@ impl Device {
         let framed = self.framed.take().expect("transport present");
         let mut s = match Session::accept(framed, cfg, Instant::now() + Duration::from_secs(5)) {
             Ok(s) => s,
-            Err(e) => {
+            Err(failed) => {
+                let (e, framed) = *failed;
                 self.emit(Event::HandshakeFailed(e.to_string()));
-                return Next::Stop;
+                // Like the firmware: the next HELLO may come from a host it does trust.
+                self.framed = Some(framed);
+                return Next::Continue;
             }
         };
+        self.store.lock().unwrap().counters.session_count += 1;
         self.emit(Event::HandshakeOk);
         let r = self.serve(&mut s);
+        let ended = matches!(r, Ok(())) && !self.unplugged;
         self.emit(Event::SessionEnded(match &r {
             Ok(()) => "ended".into(),
             Err(e) => e.to_string(),
         }));
-        // The simulator does not reuse the transport after a session: one session per spawn
-        // keeps the tests deterministic.
-        Next::Stop
+        // Like the firmware: wait for the next HELLO on the same transport (enrolment runs
+        // a session, then panicord its own). A broken transport ends the simulator.
+        if ended {
+            self.framed = Some(s.into_framed());
+            Next::Continue
+        } else {
+            Next::Stop
+        }
     }
 
     fn serve(&mut self, s: &mut Session<File>) -> Result<(), LinkError> {
@@ -438,7 +490,8 @@ impl Device {
         } else {
             status_result::INVALID_CONFIG
         };
-        s.send(&Message::Status(Status { result, firmware: FIRMWARE, config_echo: echo }))?;
+        let state = self.store.lock().unwrap().report();
+        s.send(&Message::Status(Status { result, firmware: FIRMWARE, config_echo: echo, state }))?;
         if result != status_result::OK {
             // Like the firmware: keep the session until the host hangs up, so the STATUS is
             // not lost when the transport goes away.
@@ -459,6 +512,14 @@ impl Device {
         let mut override_seq = None;
         let mut one_off_state = None;
         loop {
+            // The host never sends after CONFIG: input means it closed the session (TLS
+            // close_notify) or the port. Then wait for the next HELLO, like the firmware.
+            match s.recv(Instant::now()) {
+                Err(LinkError::Timeout) | Err(LinkError::Interrupted) => {}
+                Ok(_) => return Err(LinkError::Unexpected("message after CONFIG")),
+                Err(LinkError::PeerClosed) | Err(LinkError::Eof) => return Ok(()),
+                Err(e) => return Err(e),
+            }
             let mut send_now = false;
             loop {
                 match self.cmds.try_recv() {
@@ -478,6 +539,7 @@ impl Device {
                         send_now = true;
                     }
                     Ok(Command::Tamper) => {
+                        self.store.lock().unwrap().counters.tamper_count += 1;
                         state = DeviceState::SensorFault;
                         reasons |= reason::TAMPER;
                         send_now = true;
@@ -495,7 +557,10 @@ impl Device {
                     Ok(Command::Garbage) => {
                         s.write_raw(b"garbage!").map_err(LinkError::Io)?;
                     }
-                    Ok(Command::Disconnect) | Err(TryRecvError::Disconnected) => return Ok(()),
+                    Ok(Command::Disconnect) | Err(TryRecvError::Disconnected) => {
+                        self.unplugged = true;
+                        return Ok(());
+                    }
                     Err(TryRecvError::Empty) => break,
                 }
             }

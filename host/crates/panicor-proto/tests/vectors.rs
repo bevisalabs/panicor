@@ -41,7 +41,7 @@ fn one_message(name: &str) -> Message {
 #[test]
 fn link_vectors() {
     let v = panicor_proto::PROTOCOL_VERSION;
-    assert_eq!(v, 3);
+    assert_eq!(v, 4);
     assert_eq!(one_frame("link_hello_session"), (Kind::Hello, vec![v, 1]));
     assert_eq!(one_frame("link_hello_provision"), (Kind::Hello, vec![v, 2]));
     assert_eq!(one_frame("link_hello_ack_ok"), (Kind::HelloAck, vec![v, 1, 0]));
@@ -68,6 +68,11 @@ fn message_vectors() {
     let Message::Status(s) = one_message("msg_status") else { panic!() };
     assert_eq!(s.firmware, [1, 2, 3]);
     assert_eq!(s.config_echo, c.encode());
+    assert_eq!((s.state.boot_count, s.state.session_count, s.state.tamper_count), (7, 42, 0));
+    assert_eq!(
+        panicor_proto::app::state_flag::describe(s.state.flags),
+        "secure-boot,flash-encryption,jtag-disabled,secure-download,efuse-identity"
+    );
 
     let Message::Telemetry(t) = one_message("msg_telemetry") else { panic!() };
     assert_eq!(t.seq, 0x0102_0304);
@@ -81,6 +86,8 @@ fn message_vectors() {
 
     let Message::Status(s) = one_message("msg_status_tampered") else { panic!() };
     assert_eq!(s.result, panicor_proto::app::status_result::TAMPERED);
+    assert_eq!((s.state.session_count, s.state.tamper_count), (43, 1));
+    assert!(s.state.flags & panicor_proto::app::state_flag::TAMPER_MARKER != 0);
     let Message::Telemetry(t) = one_message("msg_telemetry_tamper") else { panic!() };
     assert_eq!(t.state, DeviceState::SensorFault);
     assert_eq!(t.reasons, panicor_proto::app::reason::TAMPER);

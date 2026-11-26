@@ -1,4 +1,5 @@
-set(srcs "app_main.c" "usb_link.c" "session.c" "provision.c" "sensor.c" "store.c" "rng.c" "tamper.c")
+set(srcs "app_main.c" "usb_link.c" "session.c" "provision.c" "sensor.c" "store.c" "rng.c" "tamper.c" "epoch.c"
+         "secinfo.c")
 # Requirements are resolved before Kconfig values exist, so they do not depend on CONFIG_*.
 set(priv_requires panicor_core bno08x esp_driver_gpio esp_driver_usb_serial_jtag esp_timer nvs_flash mbedtls
                   bootloader_support efuse)

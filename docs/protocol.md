@@ -1,4 +1,4 @@
-# panicor wire protocol, version 3
+# panicor wire protocol, version 4
 
 All integers are little-endian. Both implementations (`host/crates/panicor-proto`,
 `firmware/components/panicor_core`) are tested against the vectors in
@@ -24,7 +24,7 @@ provisioning is a trusted physical step.
 
 | Kind | Name | Direction | Payload |
 |---|---|---|---|
-| `0x01` | HELLO | host → device | `version u8` (=3), `mode u8` (1 session, 2 provision) |
+| `0x01` | HELLO | host → device | `version u8` (=4), `mode u8` (1 session, 2 provision) |
 | `0x02` | HELLO_ACK | device → host | `version u8`, `mode u8`, `status u8` |
 | `0x03` | TLS | both | opaque TLS bytes; any chunking |
 | `0x04` | PROV_REQ | host → device | `cmd u8`, data |
@@ -51,11 +51,25 @@ Rules:
 - TLS 1.3 only; the device is the server, the host the client. ECDSA P-256 with SHA-256 on
   both sides (`ecdsa_secp256r1_sha256`). Cipher suites are TLS_AES_128_GCM_SHA256 and
   TLS_CHACHA20_POLY1305_SHA256. Key exchange group: `x25519` only.
-- Server certificate: issued by the project CA, SAN `device.panicor.invalid`. The host checks
-  the chain to the CA **and** that SHA-256 over the leaf certificate DER equals the pinned
-  device fingerprint.
-- Client certificate: issued by the same CA. The device checks the chain **and** the pinned
-  host fingerprint. Certificate validity dates are not checked on the device (no clock).
+- Server certificate chain `[EK, IK]` (PLAN.md C14):
+
+  ```mermaid
+  flowchart TD
+    CA["project CA (optional, offline), pathLen 1"] -. "issues at enrolment" .-> IK
+    IK["IK certificate: CN=panicor device id16, CA:TRUE pathLen 0,<br/>nameConstraints id16.dev.panicor.invalid<br/>(from the project CA, or self-issued by the device)"]
+    IK -- "issued by the device at every COMMIT" --> EK["EK certificate: CN=panicor epoch id16, serverAuth,<br/>SAN id16.dev.panicor.invalid (TLS key)"]
+  ```
+
+  - IK = identity key (eFuse), the device's permanent identity. EK = epoch key, created at
+    COMMIT, private key only in (encrypted) NVS: an NVS erase destroys it.
+  - `id16` = first 8 bytes in hex of SHA-256 over the IK public key (65-byte point).
+  - The host pins IK (`device_identity` = SHA-256 of the IK public key) and EK (in the device
+    record, learnt at enrolment), and verifies the chain with webpki: against the project
+    CA if configured, otherwise with the pinned IK certificate as the trust anchor. Both
+    apply the IK name constraint and pathLen.
+- Client certificate: the host certificate, issued by the project CA or self-signed. The device
+  checks that SHA-256 over it equals the pinned host fingerprint, and the chain to the CA if
+  it was given one. Certificate validity dates are not checked on the device (no clock).
 - Handshake timeout: 5 s on both sides by default.
 
 ### Application messages
@@ -86,13 +100,28 @@ Every type has one fixed length; anything else is a protocol error.
 
 At least one of the five thresholds must be non-zero.
 
-#### STATUS (`0x02`, 36 bytes)
+#### STATUS (`0x02`, 52 bytes)
 
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u8 | `result`: 0 ok, 1 invalid config, 2 sensor not ready, 3 tampered |
 | 1 | u8×3 | firmware version major, minor, patch |
 | 4 | 32 | echo of the CONFIG body as the device applied it |
+| 36 | u32 | `boot_count`: power-ups since COMMIT |
+| 40 | u32 | `session_count`: sessions since COMMIT, including this one |
+| 44 | u32 | `tamper_count`: tamper mesh events since COMMIT |
+| 48 | u16 | `flags`: 0 eFuse tamper marker, 1 Secure Boot, 2 flash encryption (release), 3 JTAG disabled, 4 secure download mode, 5 identity key in eFuse |
+| 50 | u16 | padding, 0 |
+
+The state is authenticated by the TLS session (EK signed the handshake). The host compares
+it with its device record before arming and refuses (PLAN.md C14):
+- `tamper_count` other than the accepted one, or the eFuse marker without acceptance;
+- `boot_count` lower than recorded, or `session_count` not exactly recorded + 1 (rollback or
+  a session this host did not see);
+- `boot_count` more than recorded + 1 (powered up outside this host).
+
+An accepted state is written to the record. `panicor-provision reconfirm` accepts the current
+counters after a check.
 
 #### TELEMETRY (`0x01`, 80 bytes)
 
@@ -124,7 +153,7 @@ At least one of the five thresholds must be non-zero.
 sequenceDiagram
   participant H as Host (panicord)
   participant D as Device
-  H->>D: HELLO(version 3, session)
+  H->>D: HELLO(version 4, session)
   D->>H: HELLO_ACK(ok)
   H-->D: TLS 1.3 handshake, mutual auth, pins checked
   H->>D: CONFIG
@@ -178,8 +207,8 @@ Commands (PROV_REQ `cmd`):
 |---|---|---|---|
 | `0x01` | INFO | — | `fw u8×3`, `state u8` (0 empty, 1 key, 2 committed), `backend u8` (1 software, 2 ATECC608B, 3 eFuse ECDSA), `serial u8×6` |
 | `0x02` | GENKEY | `flags u8`: bit 0 burn confirmed, other bits 0 | public key, 65 bytes uncompressed SEC1 |
-| `0x03` | SET_CERT | device certificate DER (≤ 1000 bytes) | — |
-| `0x04` | SET_CA | CA certificate DER (≤ 1000 bytes) | — |
+| `0x03` | SET_CERT | IK certificate DER (≤ 1000 bytes), only with a project CA | — |
+| `0x04` | SET_CA | project CA certificate DER (≤ 1000 bytes), optional | — |
 | `0x05` | SET_HOST_PIN | SHA-256 of host certificate DER (32 bytes) | — |
 | `0x06` | COMMIT | — | — |
 
@@ -188,8 +217,9 @@ PROV_RSP status: `0` ok, `1` bad request, `2` wrong state, `3` internal error, `
 
 - Once the device is committed, HELLO(provision) is answered with status `4` locked, so no
   command (not even INFO) is reachable; a committed device reveals nothing over USB before
-  the TLS handshake. There is no way back over USB; re-provisioning needs a reflash (impossible in production with Secure Boot and
-  flash encryption).
+  the TLS handshake. There is no way back over USB. Erasing NVS (download mode) makes the device provisionable
+  again, but it then has a new epoch key: every host that enrolled it refuses it until an
+  admin re-enrols it.
 - GENKEY always carries the one flag byte; a missing byte or an unknown bit is a bad request.
 - GENKEY with the software backend creates a new key and discards a stored certificate.
 - With the ATECC608B Trust&Go backend, the key in slot 0 was generated inside the chip at the
@@ -201,5 +231,11 @@ PROV_RSP status: `0` ok, `1` bad request, `2` wrong state, `3` internal error, `
     the host also refuses on its own before sending, based on INFO.
   - On a device that has a key, GENKEY returns that key and never burns another, with or
     without the bit. A reflashed development module is re-enrolled with the same key.
-- COMMIT requires a key, certificate, CA and host pin, and checks that the certificate's public
-  key matches the device key.
+- COMMIT requires a key and the host pin, and either both SET_CERT and SET_CA or neither:
+  - with a CA: the IK certificate's public key must be the device key, and the certificate
+    must verify against the CA;
+  - without: the device issues its IK certificate itself (self-signed, same profile).
+
+  Then it starts a new epoch: new EK, EK certificate issued by IK, counters reset to 0.
+- After COMMIT the enrolment tool runs one TLS session to learn EK (any EK correctly issued by
+  the pinned IK) and the counters, and writes the device record.

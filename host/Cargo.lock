@@ -252,12 +252,14 @@ dependencies = [
  "ring",
  "rustls",
  "rustls-pki-types",
+ "rustls-webpki",
 ]
 
 [[package]]
 name = "panicor-pki"
 version = "0.1.0"
 dependencies = [
+ "panicor-link",
  "rcgen",
  "ring",
  "rustls-pki-types",

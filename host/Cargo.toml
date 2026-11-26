@@ -22,6 +22,8 @@ panicor-pki = { path = "crates/panicor-pki" }
 panicor-sim = { path = "crates/panicor-sim" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging"] }
 rustls-pki-types = { version = "1", features = ["std"] }
+# Already part of rustls; used directly to read certificate public keys.
+rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }
 ring = "0.17"
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 libc = "0.2"

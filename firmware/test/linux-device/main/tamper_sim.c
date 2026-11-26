@@ -3,6 +3,7 @@
  * is stored in NVS and sensor_tamper() is called. */
 #include <stdatomic.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 #include "esp_log.h"
@@ -28,6 +29,9 @@ static void latch(const char *why)
     ESP_LOGE(TAG, "tamper detected (%s)", why);
     if (!store_tampered() && store_set_tampered() != ESP_OK) {
         ESP_LOGE(TAG, "storing the flag failed");
+    }
+    if (strcmp(why, "mesh open or shorted") == 0) {
+        store_counter_inc(STORE_CNT_TAMPER);
     }
     sensor_tamper();
 }

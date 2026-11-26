@@ -34,9 +34,10 @@ CONFIG = struct.pack(
 )
 assert len(CONFIG) == 32
 
-STATUS = struct.pack("<B3B", 0, 1, 2, 3) + CONFIG
-assert len(STATUS) == 36
-STATUS_TAMPERED = struct.pack("<B3B", 3, 1, 2, 3) + CONFIG
+STATE = struct.pack("<IIIHxx", 7, 42, 0, 0x003E)  # boot, session, tamper, flags
+STATUS = struct.pack("<B3B", 0, 1, 2, 3) + CONFIG + STATE
+assert len(STATUS) == 52
+STATUS_TAMPERED = struct.pack("<B3B", 3, 1, 2, 3) + CONFIG + struct.pack("<IIIHxx", 7, 43, 1, 0x003F)
 
 
 def telemetry(seq, uptime, state, reasons, samples, maxima, gyro, accel, mag, rot):
@@ -62,7 +63,7 @@ TELEMETRY_TAMPER = telemetry(78, 9020, 3, 0x80, 2, (3, 10, 50, 80, 0),
 TELEMETRY_MAGNETIC = telemetry(79, 9040, 2, 0x0100, 2, (3, 10, 50, 80, 1234),
                                (1, -2, 3), (4, -5, 6), (2600, -300, 4100), (0, 0, 0, 16384))
 
-VERSION = 3
+VERSION = 4
 
 VECTORS = [
     ("link_hello_session", link(0x01, bytes([VERSION, 1]))),

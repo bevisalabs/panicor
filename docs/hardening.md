@@ -13,7 +13,7 @@
 
 | Threat | Protection |
 |---|---|
-| Dummy device that reports "quiet" | P-256 device key in a read-protected eFuse block, usable only by the ECDSA peripheral; certificate signed by the project CA; the host pins the device certificate fingerprint |
+| Dummy device that reports "quiet" | P-256 identity key (IK) in a read-protected eFuse block, usable only by the ECDSA peripheral; the host pins IK and the device's epoch key, and checks the chain (against the project CA if used); IK's name constraint confines what it can issue |
 | Clone with the genuine identity | The key never leaves the die: firmware generates it, burns it with purpose `ECDSA_KEY` (read-protected, purpose write-protected), and wipes it from RAM. There is no separate chip to desolder |
 | Someone else's host talks to the device | Device pins the host certificate fingerprint (mutual TLS 1.3) |
 | Replay or suppression of telemetry | TLS 1.3 record protection (X25519 key exchange), strictly increasing `seq`, host timeout `timeout_ms` |
@@ -21,6 +21,8 @@
 | Reflashing malicious firmware that uses the eFuse key | Secure Boot v2 (only signed images run), flash encryption, JTAG off, secure download mode |
 | Reading the provisioning data from flash | Flash encryption and NVS encryption |
 | Re-provisioning a stolen dongle over USB | `COMMIT` is final: provisioning mode refuses after commit; there is no USB command to undo it |
+| Erasing NVS (download mode) and re-provisioning the device with its public certificates | The TLS key is an epoch key EK created at COMMIT, only in NVS; the host pins it. After an erase the device has a new EK: every host refuses it ("reset since enrolment") until an admin re-enrols it (PLAN.md C14, TODO-SEC 1) |
+| Using the dongle elsewhere between two sessions, hiding tamper events | Boot, session and tamper counters since COMMIT in STATUS, compared with the host's device record: a boot jump, an unknown session, a rollback or any tamper event refuses arming; `reconfirm` after a check. One-time eFuse tamper marker (BLOCK3, release builds) survives every erase |
 | Opening the potted dongle to feed the SoC fake sensor data | BNO085 under the module (bus = one via per signal between the packages) and a tamper mesh on an inner layer around it (PCB `h2-module-bottom-bno`). The firmware drives a random pattern through the mesh at boot and every 200 ms; a cut or short latches SENSOR_FAULT (tamper) while armed and is stored permanently in NVS, so the device refuses all later sessions (STATUS "tampered") |
 | Moving the machine without rotating it | Fifth threshold `mag_delta_cut` on the magnetic field vector against the baseline (protocol v3) |
 | Killing or freezing `panicord` while armed (OOM killer, crash, SIGKILL, SIGSTOP) | `OOMScoreAdjust=-1000`; an armed marker in `/run/panicor` makes the restarted daemon trigger instead of arming with a new baseline; optional hardware watchdog (`system.watchdog`) fed by the monitor thread resets the machine if the process dies or freezes |

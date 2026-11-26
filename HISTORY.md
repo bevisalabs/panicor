@@ -2,6 +2,26 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2026-11-26 — Trust epoch: a device reset destroys the trust (TODO-SEC 1, PLAN C14, protocol v4)
+
+**Before:** the tamper flag and the "committed" lock lived only in NVS. Erasing NVS (ROM
+download mode via the IO9 pad) and re-provisioning the device with its public certificate
+and the host's public certificate fingerprint restored the trust and cleared the tamper flag.
+
+**Now:**
+- The device's TLS key is an epoch key EK, generated at every COMMIT and kept only in NVS.
+  The eFuse identity key IK issues its certificate. The host pins IK (identity) and EK
+  (epoch), so after an NVS erase every host refuses the device until an admin re-enrols it.
+  The host counts the enrolments of each identity.
+- IK certificates are constrained sub-CAs (pathLen 0, name constraint on the device's own
+  name). They come from the project CA, which is now optional, or are self-issued by the
+  device.
+- STATUS carries boot, session and tamper counters plus security eFuse flags. The host
+  refuses a boot jump (powered up elsewhere), an unknown session, a rollback and any tamper
+  event; `panicor-provision reconfirm` accepts the state after a check.
+- Release builds burn a one-time eFuse tamper marker (BLOCK3) on the first tamper event; it
+  survives every erase, and enrolment then needs `--accept-tampered`.
+
 ## 2026-11-26 — A dying panicord no longer disarms quietly (TODO-SEC 5)
 
 **Before:** if `panicord` died while armed (OOM killer, crash, SIGKILL) or was frozen
