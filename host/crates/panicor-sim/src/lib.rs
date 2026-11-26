@@ -33,6 +33,8 @@ pub const SERIAL: [u8; 6] = [0x5a, 0x11, 0x00, 0x00, 0x00, 0x01];
 pub enum Command {
     /// Next TELEMETRY reports MOTION (gyro).
     Motion,
+    /// Next TELEMETRY reports MOTION (magnetic: moved without rotating).
+    Magnetic,
     /// Next TELEMETRY reports SENSOR_FAULT.
     SensorFault,
     /// Next TELEMETRY reports SENSOR_FAULT with the tamper reason (mesh cut while running).
@@ -450,7 +452,7 @@ impl Device {
         let start = Instant::now();
         let mut seq: u32 = 0;
         let mut state = DeviceState::Baseline;
-        let mut reasons = 0u8;
+        let mut reasons = 0u16;
         let mut stalled = false;
         let mut next_tick = Instant::now();
         // One-off modifications apply to the next frame sent.
@@ -468,6 +470,11 @@ impl Device {
                     Ok(Command::SensorFault) => {
                         state = DeviceState::SensorFault;
                         reasons |= reason::SENSOR_TIMEOUT;
+                        send_now = true;
+                    }
+                    Ok(Command::Magnetic) => {
+                        state = DeviceState::Motion;
+                        reasons |= reason::MAGNETIC;
                         send_now = true;
                     }
                     Ok(Command::Tamper) => {
@@ -507,6 +514,7 @@ impl Device {
                     accel_max_mm_s2: 10,
                     tilt_max_mdeg: 50,
                     orientation_max_mdeg: 80,
+                    mag_delta_max_cut: if reasons & reason::MAGNETIC != 0 { cfg.mag_delta_cut + 100 } else { 40 },
                     gyro_mrad_s: [1, -2, 3],
                     accel_mm_s2: [4, -5, 6],
                     mag_cut: [2500, -300, 4100],

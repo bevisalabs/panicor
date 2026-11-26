@@ -1,4 +1,4 @@
-# panicor wire protocol, version 2
+# panicor wire protocol, version 3
 
 All integers are little-endian. Both implementations (`host/crates/panicor-proto`,
 `firmware/components/panicor_core`) are tested against the vectors in
@@ -24,7 +24,7 @@ provisioning is a trusted physical step.
 
 | Kind | Name | Direction | Payload |
 |---|---|---|---|
-| `0x01` | HELLO | host → device | `version u8` (=2), `mode u8` (1 session, 2 provision) |
+| `0x01` | HELLO | host → device | `version u8` (=3), `mode u8` (1 session, 2 provision) |
 | `0x02` | HELLO_ACK | device → host | `version u8`, `mode u8`, `status u8` |
 | `0x03` | TLS | both | opaque TLS bytes; any chunking |
 | `0x04` | PROV_REQ | host → device | `cmd u8`, data |
@@ -65,11 +65,11 @@ Every type has one fixed length; anything else is a protocol error.
 
 | Type | Name | Direction | Body length |
 |---|---|---|---|
-| `0x01` | TELEMETRY | device → host | 72 |
-| `0x02` | STATUS | device → host | 32 |
-| `0x10` | CONFIG | host → device | 28 |
+| `0x01` | TELEMETRY | device → host | 80 |
+| `0x02` | STATUS | device → host | 36 |
+| `0x10` | CONFIG | host → device | 32 |
 
-#### CONFIG (`0x10`, 28 bytes)
+#### CONFIG (`0x10`, 32 bytes)
 
 | Offset | Type | Field | Valid range |
 |---|---|---|---|
@@ -82,37 +82,41 @@ Every type has one fixed length; anything else is a protocol error.
 | 20 | u16 | `debounce_samples` | 1–1000 |
 | 22 | u16 | `baseline_samples` | 1–1000 |
 | 24 | u32 | `sensor_timeout_ms` | 10–10 000 |
+| 28 | u32 | `mag_delta_cut`, 0.01 µT | 0 = off, else 1–50 000 |
 
-At least one of the four thresholds must be non-zero.
+At least one of the five thresholds must be non-zero.
 
-#### STATUS (`0x02`, 32 bytes)
+#### STATUS (`0x02`, 36 bytes)
 
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u8 | `result`: 0 ok, 1 invalid config, 2 sensor not ready, 3 tampered |
 | 1 | u8×3 | firmware version major, minor, patch |
-| 4 | 28 | echo of the CONFIG body as the device applied it |
+| 4 | 32 | echo of the CONFIG body as the device applied it |
 
-#### TELEMETRY (`0x01`, 72 bytes)
+#### TELEMETRY (`0x01`, 80 bytes)
 
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u32 | `seq`, 0 for the first TELEMETRY of the session, then +1 |
 | 4 | u32 | `uptime_ms`, device monotonic clock |
 | 8 | u8 | `state`: 0 BASELINE, 1 QUIET, 2 MOTION, 3 SENSOR_FAULT |
-| 9 | u8 | `reasons`, latched bit set, see below |
-| 10 | u16 | `samples`: sensor samples evaluated since the previous TELEMETRY |
-| 12 | u32 | `gyro_max_mrad_s` since the previous TELEMETRY |
-| 16 | u32 | `accel_max_mm_s2` since the previous TELEMETRY |
-| 20 | u32 | `tilt_max_mdeg` since the previous TELEMETRY |
-| 24 | u32 | `orientation_max_mdeg` since the previous TELEMETRY |
-| 28 | i32×3 | latest calibrated gyro, mrad/s (x, y, z) |
-| 40 | i32×3 | latest linear acceleration, mm/s² |
-| 52 | i32×3 | latest calibrated magnetic field, 0.01 µT |
-| 64 | i16×4 | latest rotation vector, Q14 (i, j, k, real) |
+| 9 | u8 | padding, 0 |
+| 10 | u16 | `reasons`, latched bit set, see below |
+| 12 | u16 | `samples`: sensor samples evaluated since the previous TELEMETRY |
+| 14 | u16 | padding, 0 |
+| 16 | u32 | `gyro_max_mrad_s` since the previous TELEMETRY |
+| 20 | u32 | `accel_max_mm_s2` since the previous TELEMETRY |
+| 24 | u32 | `tilt_max_mdeg` since the previous TELEMETRY |
+| 28 | u32 | `orientation_max_mdeg` since the previous TELEMETRY |
+| 32 | u32 | `mag_delta_max_cut` since the previous TELEMETRY, 0.01 µT |
+| 36 | i32×3 | latest calibrated gyro, mrad/s (x, y, z) |
+| 48 | i32×3 | latest linear acceleration, mm/s² |
+| 60 | i32×3 | latest calibrated magnetic field, 0.01 µT |
+| 72 | i16×4 | latest rotation vector, Q14 (i, j, k, real) |
 
 `reasons` bits: 0 gyro, 1 accel, 2 tilt, 3 orientation, 4 sensor timeout, 5 sensor reset,
-6 sensor error, 7 tamper.
+6 sensor error, 7 tamper, 8 magnetic.
 
 ### Session flow
 
@@ -120,7 +124,7 @@ At least one of the four thresholds must be non-zero.
 sequenceDiagram
   participant H as Host (panicord)
   participant D as Device
-  H->>D: HELLO(version 2, session)
+  H->>D: HELLO(version 3, session)
   D->>H: HELLO_ACK(ok)
   H-->D: TLS 1.3 handshake, mutual auth, pins checked
   H->>D: CONFIG
@@ -146,8 +150,12 @@ Device rules:
   - tilt: angle between the current gravity vector and the baseline gravity vector
   - orientation: angle between the current rotation vector (magnetometer-referenced) and the
     baseline rotation vector, `2·acos(|q0·q|)`
-- Baseline: the mean of the first `baseline_samples` gravity vectors and the sign-aligned,
-  normalised mean of the rotation vectors.
+  - magnetic: norm of the difference between the uncalibrated magnetic field vector and its
+    baseline (the sensor's dynamic calibration would make the calibrated field drift; the
+    constant hard-iron offset cancels in the difference). Catches moving the machine without
+    rotating it: indoors the field changes over a few decimetres.
+- Baseline: the mean of the first `baseline_samples` gravity vectors and uncalibrated magnetic
+  field vectors, and the sign-aligned, normalised mean of the rotation vectors.
 - No sensor report for `sensor_timeout_ms`, or an unexpected sensor reset, latches
   SENSOR_FAULT.
 - Tamper mesh (boards with a mesh, `docs/hardening.md`): a failed mesh check latches

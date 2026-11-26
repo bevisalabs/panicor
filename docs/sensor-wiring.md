@@ -119,6 +119,10 @@ Mechanical notes:
   moving the machine) and must not be used.
 - Magnetic orientation drifts near speakers, magnets and large steel parts. If false
   triggers happen, raise `orientation_mdeg` or disable it (0) and rely on gyro, accel and tilt.
+- `mag_delta_cut` (default 10 µT) compares the uncalibrated magnetic field vector with the
+  baseline: it is what catches sliding the machine without rotating it. A phone, a magnet or
+  a running motor close to the dongle can trigger it; tune with the telemetry CSV
+  (`mag_delta_max_cut`) and raise it, or set 0 to disable it.
 - Hand assembly: the LGA has no visible joints. Use the stencil, hot air or a hotplate (MSL 1,
   260 °C peak), and check for shorts between the 0.5 mm pads with a meter (VDD/VDDIO to GND,
   SPI lines to each other) before the first power-up.

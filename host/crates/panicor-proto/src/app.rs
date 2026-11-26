@@ -18,10 +18,12 @@ pub struct Config {
     pub debounce_samples: u16,
     pub baseline_samples: u16,
     pub sensor_timeout_ms: u32,
+    /// Magnetic field change against the baseline, 0.01 µT (0 = off).
+    pub mag_delta_cut: u32,
 }
 
 impl Config {
-    pub const LEN: usize = 28;
+    pub const LEN: usize = 32;
 
     pub fn validate(&self) -> Result<(), ProtoError> {
         let in_range = |v: u32, lo: u32, hi: u32| (lo..=hi).contains(&v);
@@ -36,6 +38,7 @@ impl Config {
             (self.accel_mm_s2, 160_000, "accel_mm_s2 must be 0 or 1..=160000"),
             (self.tilt_mdeg, 180_000, "tilt_mdeg must be 0 or 1..=180000"),
             (self.orientation_mdeg, 180_000, "orientation_mdeg must be 0 or 1..=180000"),
+            (self.mag_delta_cut, 50_000, "mag_delta_cut must be 0 or 1..=50000"),
         ];
         for (v, hi, msg) in thresholds {
             if v > hi {
@@ -68,6 +71,7 @@ impl Config {
         b[20..22].copy_from_slice(&self.debounce_samples.to_le_bytes());
         b[22..24].copy_from_slice(&self.baseline_samples.to_le_bytes());
         b[24..28].copy_from_slice(&self.sensor_timeout_ms.to_le_bytes());
+        b[28..32].copy_from_slice(&self.mag_delta_cut.to_le_bytes());
         b
     }
 
@@ -84,6 +88,7 @@ impl Config {
             debounce_samples: rd_u16(b, 20),
             baseline_samples: rd_u16(b, 22),
             sensor_timeout_ms: rd_u32(b, 24),
+            mag_delta_cut: rd_u32(b, 28),
         })
     }
 }
@@ -114,7 +119,7 @@ pub struct Status {
 }
 
 impl Status {
-    pub const LEN: usize = 32;
+    pub const LEN: usize = 4 + Config::LEN;
 
     pub fn encode(&self) -> [u8; Self::LEN] {
         let mut b = [0u8; Self::LEN];
@@ -156,19 +161,31 @@ impl TryFrom<u8> for DeviceState {
 
 /// Bits of `Telemetry::reasons`.
 pub mod reason {
-    pub const GYRO: u8 = 1 << 0;
-    pub const ACCEL: u8 = 1 << 1;
-    pub const TILT: u8 = 1 << 2;
-    pub const ORIENTATION: u8 = 1 << 3;
-    pub const SENSOR_TIMEOUT: u8 = 1 << 4;
-    pub const SENSOR_RESET: u8 = 1 << 5;
-    pub const SENSOR_ERROR: u8 = 1 << 6;
-    pub const TAMPER: u8 = 1 << 7;
+    pub const GYRO: u16 = 1 << 0;
+    pub const ACCEL: u16 = 1 << 1;
+    pub const TILT: u16 = 1 << 2;
+    pub const ORIENTATION: u16 = 1 << 3;
+    pub const SENSOR_TIMEOUT: u16 = 1 << 4;
+    pub const SENSOR_RESET: u16 = 1 << 5;
+    pub const SENSOR_ERROR: u16 = 1 << 6;
+    pub const TAMPER: u16 = 1 << 7;
+    /// Magnetic field changed against the baseline (moved without rotating).
+    pub const MAGNETIC: u16 = 1 << 8;
 
-    pub fn describe(bits: u8) -> String {
-        const NAMES: [&str; 8] =
-            ["gyro", "accel", "tilt", "orientation", "sensor-timeout", "sensor-reset", "sensor-error", "tamper"];
-        let v: Vec<&str> = (0..8).filter(|i| bits & (1 << i) != 0).map(|i| NAMES[i]).collect();
+    const NAMES: [&str; 9] = [
+        "gyro",
+        "accel",
+        "tilt",
+        "orientation",
+        "sensor-timeout",
+        "sensor-reset",
+        "sensor-error",
+        "tamper",
+        "magnetic",
+    ];
+
+    pub fn describe(bits: u16) -> String {
+        let v: Vec<&str> = (0..NAMES.len()).filter(|i| bits & (1 << i) != 0).map(|i| NAMES[i]).collect();
         if v.is_empty() { "none".into() } else { v.join(",") }
     }
 }
@@ -178,12 +195,14 @@ pub struct Telemetry {
     pub seq: u32,
     pub uptime_ms: u32,
     pub state: DeviceState,
-    pub reasons: u8,
+    pub reasons: u16,
     pub samples: u16,
     pub gyro_max_mrad_s: u32,
     pub accel_max_mm_s2: u32,
     pub tilt_max_mdeg: u32,
     pub orientation_max_mdeg: u32,
+    /// Largest magnetic field change against the baseline, 0.01 µT.
+    pub mag_delta_max_cut: u32,
     pub gyro_mrad_s: [i32; 3],
     pub accel_mm_s2: [i32; 3],
     pub mag_cut: [i32; 3],
@@ -191,28 +210,31 @@ pub struct Telemetry {
 }
 
 impl Telemetry {
-    pub const LEN: usize = 72;
+    pub const LEN: usize = 80;
 
     pub fn encode(&self) -> [u8; Self::LEN] {
         let mut b = [0u8; Self::LEN];
         b[0..4].copy_from_slice(&self.seq.to_le_bytes());
         b[4..8].copy_from_slice(&self.uptime_ms.to_le_bytes());
         b[8] = self.state as u8;
-        b[9] = self.reasons;
-        b[10..12].copy_from_slice(&self.samples.to_le_bytes());
-        b[12..16].copy_from_slice(&self.gyro_max_mrad_s.to_le_bytes());
-        b[16..20].copy_from_slice(&self.accel_max_mm_s2.to_le_bytes());
-        b[20..24].copy_from_slice(&self.tilt_max_mdeg.to_le_bytes());
-        b[24..28].copy_from_slice(&self.orientation_max_mdeg.to_le_bytes());
+        // 9: padding
+        b[10..12].copy_from_slice(&self.reasons.to_le_bytes());
+        b[12..14].copy_from_slice(&self.samples.to_le_bytes());
+        // 14..16: padding
+        b[16..20].copy_from_slice(&self.gyro_max_mrad_s.to_le_bytes());
+        b[20..24].copy_from_slice(&self.accel_max_mm_s2.to_le_bytes());
+        b[24..28].copy_from_slice(&self.tilt_max_mdeg.to_le_bytes());
+        b[28..32].copy_from_slice(&self.orientation_max_mdeg.to_le_bytes());
+        b[32..36].copy_from_slice(&self.mag_delta_max_cut.to_le_bytes());
         let vec3 = [self.gyro_mrad_s, self.accel_mm_s2, self.mag_cut];
         for (i, v) in vec3.iter().enumerate() {
             for (j, x) in v.iter().enumerate() {
-                let o = 28 + i * 12 + j * 4;
+                let o = 36 + i * 12 + j * 4;
                 b[o..o + 4].copy_from_slice(&x.to_le_bytes());
             }
         }
         for (j, x) in self.rotation_q14.iter().enumerate() {
-            b[64 + j * 2..66 + j * 2].copy_from_slice(&x.to_le_bytes());
+            b[72 + j * 2..74 + j * 2].copy_from_slice(&x.to_le_bytes());
         }
         b
     }
@@ -224,16 +246,17 @@ impl Telemetry {
             seq: rd_u32(b, 0),
             uptime_ms: rd_u32(b, 4),
             state: DeviceState::try_from(b[8])?,
-            reasons: b[9],
-            samples: rd_u16(b, 10),
-            gyro_max_mrad_s: rd_u32(b, 12),
-            accel_max_mm_s2: rd_u32(b, 16),
-            tilt_max_mdeg: rd_u32(b, 20),
-            orientation_max_mdeg: rd_u32(b, 24),
-            gyro_mrad_s: v3(28),
-            accel_mm_s2: v3(40),
-            mag_cut: v3(52),
-            rotation_q14: [rd_i16(b, 64), rd_i16(b, 66), rd_i16(b, 68), rd_i16(b, 70)],
+            reasons: rd_u16(b, 10),
+            samples: rd_u16(b, 12),
+            gyro_max_mrad_s: rd_u32(b, 16),
+            accel_max_mm_s2: rd_u32(b, 20),
+            tilt_max_mdeg: rd_u32(b, 24),
+            orientation_max_mdeg: rd_u32(b, 28),
+            mag_delta_max_cut: rd_u32(b, 32),
+            gyro_mrad_s: v3(36),
+            accel_mm_s2: v3(48),
+            mag_cut: v3(60),
+            rotation_q14: [rd_i16(b, 72), rd_i16(b, 74), rd_i16(b, 76), rd_i16(b, 78)],
         })
     }
 }
@@ -331,6 +354,7 @@ mod tests {
             debounce_samples: 3,
             baseline_samples: 50,
             sensor_timeout_ms: 200,
+            mag_delta_cut: 1000,
         }
     }
 
@@ -340,9 +364,10 @@ mod tests {
         assert!(c.validate().is_ok());
         assert!(Config { frame_rate_hz: 0, ..c }.validate().is_err());
         assert!(Config { sensor_rate_hz: 40, ..c }.validate().is_err());
-        assert!(Config { gyro_mrad_s: 0, accel_mm_s2: 0, tilt_mdeg: 0, orientation_mdeg: 0, ..c }
-            .validate()
-            .is_err());
+        let none = Config { gyro_mrad_s: 0, accel_mm_s2: 0, tilt_mdeg: 0, orientation_mdeg: 0, mag_delta_cut: 0, ..c };
+        assert!(none.validate().is_err());
+        assert!(Config { mag_delta_cut: 1, ..none }.validate().is_ok());
+        assert!(Config { mag_delta_cut: 50_001, ..c }.validate().is_err());
         assert!(Config { tilt_mdeg: 180_001, ..c }.validate().is_err());
         assert!(Config { sensor_timeout_ms: 5, ..c }.validate().is_err());
     }

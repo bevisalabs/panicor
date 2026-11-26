@@ -58,6 +58,8 @@ static void sim_task(void *arg)
         s.gravity[2] = 9.81f;
         s.quat[3] = 1.0f;
         s.mag[0] = 25.0f;
+        s.mag_raw[0] = 25.0f;
+        s.mag_raw[2] = 40.0f;
         if (exists("PANICOR_SIM_MOTION")) {
             s.gyro[2] = 2.0f;
         }

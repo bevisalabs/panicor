@@ -72,7 +72,7 @@ pub struct Deps {
 }
 
 const CSV_HEADER: &str = "seq,uptime_ms,state,reasons,samples,gyro_max_mrad_s,accel_max_mm_s2,tilt_max_mdeg,\
-orientation_max_mdeg,gx,gy,gz,ax,ay,az,mx,my,mz,qi,qj,qk,qr";
+orientation_max_mdeg,mag_delta_max_cut,gx,gy,gz,ax,ay,az,mx,my,mz,qi,qj,qk,qr";
 
 fn csv_line(t: &Telemetry) -> String {
     let g = t.gyro_mrad_s;
@@ -80,9 +80,9 @@ fn csv_line(t: &Telemetry) -> String {
     let m = t.mag_cut;
     let q = t.rotation_q14;
     format!(
-        "{},{},{:?},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+        "{},{},{:?},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
         t.seq, t.uptime_ms, t.state, reason::describe(t.reasons).replace(',', "|"), t.samples,
-        t.gyro_max_mrad_s, t.accel_max_mm_s2, t.tilt_max_mdeg, t.orientation_max_mdeg,
+        t.gyro_max_mrad_s, t.accel_max_mm_s2, t.tilt_max_mdeg, t.orientation_max_mdeg, t.mag_delta_max_cut,
         g[0], g[1], g[2], a[0], a[1], a[2], m[0], m[1], m[2], q[0], q[1], q[2], q[3]
     )
 }

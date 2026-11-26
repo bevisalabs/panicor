@@ -30,6 +30,7 @@ enum {
     SH2_ROTATION_VECTOR = 0x05,
     SH2_GRAVITY = 0x06,
     SH2_GAME_ROTATION_VECTOR = 0x08,
+    SH2_MAG_UNCAL = 0x0F,
     SH2_PRODUCT_ID_RESPONSE = 0xF8,
     SH2_PRODUCT_ID_REQUEST = 0xF9,
     SH2_TIMESTAMP_REBASE = 0xFA,
@@ -66,6 +67,7 @@ typedef struct {
     float lin_accel[3];
     float gravity[3];
     float mag[3];
+    float mag_raw[3];      /* uncalibrated field (hard-iron estimate not subtracted), uT */
     float quat[4];         /* i, j, k, real */
     uint8_t accuracy_quat; /* status bits 1:0 of the last rotation vector */
 } sh2_values_t;

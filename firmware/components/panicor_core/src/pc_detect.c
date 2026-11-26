@@ -57,7 +57,7 @@ static int latched(const pc_detect_t *d)
     return d->state == PC_STATE_MOTION || d->state == PC_STATE_SENSOR_FAULT;
 }
 
-void pc_detect_fault(pc_detect_t *d, uint8_t reason)
+void pc_detect_fault(pc_detect_t *d, uint16_t reason)
 {
     d->reasons |= reason;
     if (d->state != PC_STATE_MOTION) {
@@ -70,6 +70,7 @@ static void finish_baseline(pc_detect_t *d)
     float n = (float)d->baseline_n;
     for (int i = 0; i < 3; i++) {
         d->base_grav[i] = d->grav_sum[i] / n;
+        d->base_mag[i] = d->mag_sum[i] / n;
     }
     float qn = sqrtf(d->quat_sum[0] * d->quat_sum[0] + d->quat_sum[1] * d->quat_sum[1] +
                      d->quat_sum[2] * d->quat_sum[2] + d->quat_sum[3] * d->quat_sum[3]);
@@ -90,7 +91,7 @@ pc_state_t pc_detect_sample(pc_detect_t *d, const pc_sample_t *s)
     float accel = norm3(s->lin_accel);
     uint32_t gyro_m = to_milli(gyro);
     uint32_t accel_m = to_milli(accel);
-    uint32_t tilt_m = 0, orient_m = 0;
+    uint32_t tilt_m = 0, orient_m = 0, mag_c = 0;
 
     if (d->state == PC_STATE_BASELINE) {
         /* Sign-align quaternions (q and -q are the same rotation) before averaging. */
@@ -104,6 +105,7 @@ pc_state_t pc_detect_sample(pc_detect_t *d, const pc_sample_t *s)
         }
         for (int i = 0; i < 3; i++) {
             d->grav_sum[i] += s->gravity[i];
+            d->mag_sum[i] += s->mag_raw[i];
         }
         for (int i = 0; i < 4; i++) {
             d->quat_sum[i] += sign * s->quat[i];
@@ -112,24 +114,28 @@ pc_state_t pc_detect_sample(pc_detect_t *d, const pc_sample_t *s)
     } else {
         tilt_m = to_milli(pc_angle_between_vectors_deg(s->gravity, d->base_grav));
         orient_m = to_milli(pc_angle_between_quats_deg(s->quat, d->base_quat));
+        float dm[3] = {s->mag_raw[0] - d->base_mag[0], s->mag_raw[1] - d->base_mag[1], s->mag_raw[2] - d->base_mag[2]};
+        mag_c = to_milli(norm3(dm) / 10.0f); /* uT -> 0.01 uT */
     }
 
     if (gyro_m > d->gyro_max) d->gyro_max = gyro_m;
     if (accel_m > d->accel_max) d->accel_max = accel_m;
     if (tilt_m > d->tilt_max) d->tilt_max = tilt_m;
     if (orient_m > d->orient_max) d->orient_max = orient_m;
+    if (mag_c > d->mag_max) d->mag_max = mag_c;
 
     if (latched(d)) {
         return d->state;
     }
 
-    uint8_t over = 0;
+    uint16_t over = 0;
     const pc_config_t *c = &d->cfg;
     if (c->gyro_mrad_s && gyro_m > c->gyro_mrad_s) over |= PC_REASON_GYRO;
     if (c->accel_mm_s2 && accel_m > c->accel_mm_s2) over |= PC_REASON_ACCEL;
     if (d->state != PC_STATE_BASELINE) {
         if (c->tilt_mdeg && tilt_m > c->tilt_mdeg) over |= PC_REASON_TILT;
         if (c->orientation_mdeg && orient_m > c->orientation_mdeg) over |= PC_REASON_ORIENTATION;
+        if (c->mag_delta_cut && mag_c > c->mag_delta_cut) over |= PC_REASON_MAGNETIC;
     }
 
     if (over) {
@@ -175,6 +181,7 @@ void pc_detect_snapshot(pc_detect_t *d, pc_telemetry_t *t)
     t->accel_max_mm_s2 = d->accel_max;
     t->tilt_max_mdeg = d->tilt_max;
     t->orientation_max_mdeg = d->orient_max;
+    t->mag_delta_max_cut = d->mag_max;
     for (int i = 0; i < 3; i++) {
         t->gyro_mrad_s[i] = to_milli_signed(d->last.gyro[i]);
         t->accel_mm_s2[i] = to_milli_signed(d->last.lin_accel[i]);
@@ -184,5 +191,5 @@ void pc_detect_snapshot(pc_detect_t *d, pc_telemetry_t *t)
         t->rotation_q14[i] = to_q14(d->last.quat[i]);
     }
     d->samples = 0;
-    d->gyro_max = d->accel_max = d->tilt_max = d->orient_max = 0;
+    d->gyro_max = d->accel_max = d->tilt_max = d->orient_max = d->mag_max = 0;
 }

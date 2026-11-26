@@ -41,7 +41,7 @@ fn one_message(name: &str) -> Message {
 #[test]
 fn link_vectors() {
     let v = panicor_proto::PROTOCOL_VERSION;
-    assert_eq!(v, 2);
+    assert_eq!(v, 3);
     assert_eq!(one_frame("link_hello_session"), (Kind::Hello, vec![v, 1]));
     assert_eq!(one_frame("link_hello_provision"), (Kind::Hello, vec![v, 2]));
     assert_eq!(one_frame("link_hello_ack_ok"), (Kind::HelloAck, vec![v, 1, 0]));
@@ -62,6 +62,7 @@ fn link_vectors() {
 fn message_vectors() {
     let Message::Config(c) = one_message("msg_config") else { panic!() };
     assert_eq!((c.frame_rate_hz, c.sensor_rate_hz, c.debounce_samples), (50, 100, 3));
+    assert_eq!(c.mag_delta_cut, 1000);
     assert!(c.validate().is_ok());
 
     let Message::Status(s) = one_message("msg_status") else { panic!() };
@@ -84,4 +85,11 @@ fn message_vectors() {
     assert_eq!(t.state, DeviceState::SensorFault);
     assert_eq!(t.reasons, panicor_proto::app::reason::TAMPER);
     assert_eq!(panicor_proto::app::reason::describe(t.reasons), "tamper");
+
+    let Message::Telemetry(t) = one_message("msg_telemetry_magnetic") else { panic!() };
+    assert_eq!(t.state, DeviceState::Motion);
+    assert_eq!(t.reasons, panicor_proto::app::reason::MAGNETIC);
+    assert_eq!(t.mag_delta_max_cut, 1234);
+    assert_eq!(t.mag_cut, [2600, -300, 4100]);
+    assert_eq!(panicor_proto::app::reason::describe(t.reasons), "magnetic");
 }

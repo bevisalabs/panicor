@@ -40,10 +40,10 @@ bool pc_config_valid(const pc_config_t *c)
         return false;
     }
     if (c->gyro_mrad_s > 35000 || c->accel_mm_s2 > 160000 || c->tilt_mdeg > 180000 ||
-        c->orientation_mdeg > 180000) {
+        c->orientation_mdeg > 180000 || c->mag_delta_cut > 50000) {
         return false;
     }
-    if (!c->gyro_mrad_s && !c->accel_mm_s2 && !c->tilt_mdeg && !c->orientation_mdeg) {
+    if (!c->gyro_mrad_s && !c->accel_mm_s2 && !c->tilt_mdeg && !c->orientation_mdeg && !c->mag_delta_cut) {
         return false;
     }
     return in_range(c->debounce_samples, 1, 1000) && in_range(c->baseline_samples, 1, 1000) &&
@@ -61,6 +61,7 @@ void pc_config_encode(const pc_config_t *c, uint8_t b[PC_CONFIG_LEN])
     w16(b + 20, c->debounce_samples);
     w16(b + 22, c->baseline_samples);
     w32(b + 24, c->sensor_timeout_ms);
+    w32(b + 28, c->mag_delta_cut);
 }
 
 void pc_config_decode(const uint8_t b[PC_CONFIG_LEN], pc_config_t *c)
@@ -74,6 +75,7 @@ void pc_config_decode(const uint8_t b[PC_CONFIG_LEN], pc_config_t *c)
     c->debounce_samples = r16(b + 20);
     c->baseline_samples = r16(b + 22);
     c->sensor_timeout_ms = r32(b + 24);
+    c->mag_delta_cut = r32(b + 28);
 }
 
 void pc_status_encode(const pc_status_t *s, uint8_t b[PC_STATUS_LEN])
@@ -88,19 +90,22 @@ void pc_telemetry_encode(const pc_telemetry_t *t, uint8_t b[PC_TELEMETRY_LEN])
     w32(b + 0, t->seq);
     w32(b + 4, t->uptime_ms);
     b[8] = t->state;
-    b[9] = t->reasons;
-    w16(b + 10, t->samples);
-    w32(b + 12, t->gyro_max_mrad_s);
-    w32(b + 16, t->accel_max_mm_s2);
-    w32(b + 20, t->tilt_max_mdeg);
-    w32(b + 24, t->orientation_max_mdeg);
+    b[9] = 0;
+    w16(b + 10, t->reasons);
+    w16(b + 12, t->samples);
+    w16(b + 14, 0);
+    w32(b + 16, t->gyro_max_mrad_s);
+    w32(b + 20, t->accel_max_mm_s2);
+    w32(b + 24, t->tilt_max_mdeg);
+    w32(b + 28, t->orientation_max_mdeg);
+    w32(b + 32, t->mag_delta_max_cut);
     for (int i = 0; i < 3; i++) {
-        w32(b + 28 + 4 * i, (uint32_t)t->gyro_mrad_s[i]);
-        w32(b + 40 + 4 * i, (uint32_t)t->accel_mm_s2[i]);
-        w32(b + 52 + 4 * i, (uint32_t)t->mag_cut[i]);
+        w32(b + 36 + 4 * i, (uint32_t)t->gyro_mrad_s[i]);
+        w32(b + 48 + 4 * i, (uint32_t)t->accel_mm_s2[i]);
+        w32(b + 60 + 4 * i, (uint32_t)t->mag_cut[i]);
     }
     for (int i = 0; i < 4; i++) {
-        w16(b + 64 + 2 * i, (uint16_t)t->rotation_q14[i]);
+        w16(b + 72 + 2 * i, (uint16_t)t->rotation_q14[i]);
     }
 }
 
@@ -109,19 +114,20 @@ void pc_telemetry_decode(const uint8_t b[PC_TELEMETRY_LEN], pc_telemetry_t *t)
     t->seq = r32(b + 0);
     t->uptime_ms = r32(b + 4);
     t->state = b[8];
-    t->reasons = b[9];
-    t->samples = r16(b + 10);
-    t->gyro_max_mrad_s = r32(b + 12);
-    t->accel_max_mm_s2 = r32(b + 16);
-    t->tilt_max_mdeg = r32(b + 20);
-    t->orientation_max_mdeg = r32(b + 24);
+    t->reasons = r16(b + 10);
+    t->samples = r16(b + 12);
+    t->gyro_max_mrad_s = r32(b + 16);
+    t->accel_max_mm_s2 = r32(b + 20);
+    t->tilt_max_mdeg = r32(b + 24);
+    t->orientation_max_mdeg = r32(b + 28);
+    t->mag_delta_max_cut = r32(b + 32);
     for (int i = 0; i < 3; i++) {
-        t->gyro_mrad_s[i] = (int32_t)r32(b + 28 + 4 * i);
-        t->accel_mm_s2[i] = (int32_t)r32(b + 40 + 4 * i);
-        t->mag_cut[i] = (int32_t)r32(b + 52 + 4 * i);
+        t->gyro_mrad_s[i] = (int32_t)r32(b + 36 + 4 * i);
+        t->accel_mm_s2[i] = (int32_t)r32(b + 48 + 4 * i);
+        t->mag_cut[i] = (int32_t)r32(b + 60 + 4 * i);
     }
     for (int i = 0; i < 4; i++) {
-        t->rotation_q14[i] = (int16_t)r16(b + 64 + 2 * i);
+        t->rotation_q14[i] = (int16_t)r16(b + 72 + 2 * i);
     }
 }
 

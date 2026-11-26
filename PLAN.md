@@ -388,6 +388,34 @@ flowchart LR
     one via each; crystal pre-routed (XI 4.5, XO 3.8 mm; Y1 rotated 180°, it crossed
     before); mesh 352/437 cells. Open: the reset cause after the command reset and the
     sleep/wake behaviour on the devkit (C0/C8).
+- [ ] C13. **TODO-SEC.md items 4 and 5** (requested 2026-11-26).
+  - Item 4, magnetic threshold (translation without rotation):
+    1. [x] Protocol v3 (breaking, version byte 3): CONFIG 32 bytes with `mag_delta_cut` u32
+           at offset 28 (0.01 µT, 0 = off, else 1–50 000); STATUS 36 bytes; TELEMETRY 80
+           bytes, aligned: 8 state u8, 9 pad, 10 `reasons` u16 (bit 8 = magnetic), 12
+           samples u16, 14 pad, 16–31 the four maxima, 32 `mag_delta_max` u32, 36 gyro,
+           48 accel, 60 mag, 72 rotation. Docs, test vectors, C and Rust codecs, simulator.
+    2. [x] Firmware: enable the uncalibrated magnetic field report (0x0F, constant hard-iron
+           offset cancels in the difference; the calibrated one drifts with the BNO's
+           dynamic calibration); baseline = mean of the baseline samples; metric =
+           |m - baseline| in µT; exceeded for `debounce_samples` -> MOTION, reason magnetic.
+           Unit tests in `test_core.c`.
+    3. [x] Host config `[detection] mag_delta_cut` (default 1000 = 10 µT), log/CSV column.
+           Done 2026-11-26: unit tests 1610 checks, cargo test/clippy clean, interop 14/14,
+           firmware H2/C6. VERIFY on the devkit: report 0x0F layout (16 bytes, Q4) and the
+           real noise of the field delta.
+  - Item 5, daemon dies quietly:
+    4. [ ] Unit: `OOMScoreAdjust=-1000`, `RuntimeDirectory=panicor` with
+           `RuntimeDirectoryPreserve=yes`.
+    5. [ ] Armed marker `/run/panicor/armed`, written when armed, removed on a clean
+           disarm. A start that finds it fires `Reason::DaemonDied` (new trigger reason)
+           instead of arming. Test with the simulator (marker present -> triggered, no arm).
+    6. [ ] Hardware watchdog (`[system] watchdog = "/dev/watchdog0"`, optional): opened when
+           armed, timeout set, fed by the monitor thread, magic close on a clean disarm.
+           Configured but not openable (e.g. held by systemd's RuntimeWatchdogSec) =
+           arming fails. A fake for tests behind a trait.
+    7. [ ] Docs (`protocol.md`, README/config example, `hardening.md`), HISTORY.md,
+           TODO-SEC.md status; all tests, interop, firmware builds.
 - [ ] C8. **Tests**:
   - `cargo test --workspace`;
   - `make -C firmware/components/panicor_core/test`;

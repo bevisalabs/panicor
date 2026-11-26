@@ -32,6 +32,8 @@ orientation_mdeg = 10000   # change of the magnetometer-referenced orientation s
 debounce_samples = 3       # consecutive sensor samples above a threshold
 baseline_samples = 50      # samples averaged at arming
 sensor_timeout_ms = 200    # device reports a sensor fault after this much silence
+mag_delta_cut = 1000       # change of the magnetic field vector since arming, 0.01 uT
+                           # (10 uT): catches sliding the machine without rotating it
 
 [trigger]
 # "all" = every dm-crypt device present at arming, "none", or a list: ["cryptroot"]

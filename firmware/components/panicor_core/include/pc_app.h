@@ -11,9 +11,9 @@ extern "C" {
 
 enum { PC_MSG_TELEMETRY = 0x01, PC_MSG_STATUS = 0x02, PC_MSG_CONFIG = 0x10 };
 
-#define PC_CONFIG_LEN 28
-#define PC_STATUS_LEN 32
-#define PC_TELEMETRY_LEN 72
+#define PC_CONFIG_LEN 32
+#define PC_STATUS_LEN (4 + PC_CONFIG_LEN)
+#define PC_TELEMETRY_LEN 80
 #define PC_MSG_MAX (2 + PC_TELEMETRY_LEN)
 
 enum { PC_STATUS_OK = 0, PC_STATUS_INVALID_CONFIG = 1, PC_STATUS_SENSOR_NOT_READY = 2, PC_STATUS_TAMPERED = 3 };
@@ -33,7 +33,8 @@ enum {
     PC_REASON_SENSOR_TIMEOUT = 1 << 4,
     PC_REASON_SENSOR_RESET = 1 << 5,
     PC_REASON_SENSOR_ERROR = 1 << 6,
-    PC_REASON_TAMPER = 1 << 7, /* tamper mesh cut or shorted (PLAN.md C11) */
+    PC_REASON_TAMPER = 1 << 7,   /* tamper mesh cut or shorted (PLAN.md C11) */
+    PC_REASON_MAGNETIC = 1 << 8, /* magnetic field changed against the baseline (C13) */
 };
 
 typedef struct {
@@ -46,6 +47,7 @@ typedef struct {
     uint16_t debounce_samples;
     uint16_t baseline_samples;
     uint32_t sensor_timeout_ms;
+    uint32_t mag_delta_cut; /* 0.01 uT, 0 = off */
 } pc_config_t;
 
 typedef struct {
@@ -58,12 +60,13 @@ typedef struct {
     uint32_t seq;
     uint32_t uptime_ms;
     uint8_t state;
-    uint8_t reasons;
+    uint16_t reasons;
     uint16_t samples;
     uint32_t gyro_max_mrad_s;
     uint32_t accel_max_mm_s2;
     uint32_t tilt_max_mdeg;
     uint32_t orientation_max_mdeg;
+    uint32_t mag_delta_max_cut; /* 0.01 uT */
     int32_t gyro_mrad_s[3];
     int32_t accel_mm_s2[3];
     int32_t mag_cut[3];

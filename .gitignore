@@ -1,5 +1,5 @@
 # Rust
-/host/target/
+/host/target
 
 # ESP-IDF
 /firmware/build/

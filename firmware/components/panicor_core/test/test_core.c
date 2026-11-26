@@ -149,6 +149,7 @@ static pc_config_t vector_config(void)
         .debounce_samples = 3,
         .baseline_samples = 50,
         .sensor_timeout_ms = 200,
+        .mag_delta_cut = 1000,
     };
     return c;
 }
@@ -191,8 +192,9 @@ static void test_messages(void)
     CHECK(pc_msg_status(&s, enc) == (size_t)n && memcmp(enc, v, (size_t)n) == 0);
 
     /* TELEMETRY: decode, compare fields, re-encode. */
-    static const char *const tv[] = {"msg_telemetry", "msg_telemetry_motion", "msg_telemetry_tamper"};
-    for (int i = 0; i < 3; i++) {
+    static const char *const tv[] = {"msg_telemetry", "msg_telemetry_motion", "msg_telemetry_tamper",
+                                     "msg_telemetry_magnetic"};
+    for (int i = 0; i < 4; i++) {
         n = load_vector(tv[i], v, sizeof(v));
         CHECK(n == 2 + PC_TELEMETRY_LEN && v[0] == PC_MSG_TELEMETRY && v[1] == PC_TELEMETRY_LEN);
         pc_telemetry_t t;
@@ -200,14 +202,17 @@ static void test_messages(void)
         CHECK(pc_msg_telemetry(&t, enc) == (size_t)n && memcmp(enc, v, (size_t)n) == 0);
         if (i == 0) {
             CHECK(t.seq == 0x01020304 && t.uptime_ms == 123456 && t.state == PC_STATE_QUIET);
-            CHECK(t.samples == 2 && t.orientation_max_mdeg == 7800);
+            CHECK(t.samples == 2 && t.orientation_max_mdeg == 7800 && t.mag_delta_max_cut == 90);
             CHECK(t.gyro_mrad_s[0] == -5 && t.accel_mm_s2[1] == -200 && t.mag_cut[1] == -1250);
             CHECK(t.rotation_q14[2] == 16383 && t.rotation_q14[3] == -1);
         } else if (i == 1) {
             CHECK(t.state == PC_STATE_MOTION && t.reasons == (PC_REASON_GYRO | PC_REASON_TILT));
             CHECK(t.tilt_max_mdeg == 4100 && t.rotation_q14[3] == 16380);
-        } else {
+        } else if (i == 2) {
             CHECK(t.state == PC_STATE_SENSOR_FAULT && t.reasons == PC_REASON_TAMPER);
+        } else {
+            CHECK(t.state == PC_STATE_MOTION && t.reasons == PC_REASON_MAGNETIC);
+            CHECK(t.mag_delta_max_cut == 1234 && t.mag_cut[0] == 2600);
         }
     }
 }
@@ -246,10 +251,16 @@ static void test_config_validation(void)
     BAD(gyro_mrad_s, 35001);
     BAD(tilt_mdeg, 180001);
 
+    BAD(mag_delta_cut, 50001);
+    GOOD(mag_delta_cut, 0);
+
     c = base;
-    c.gyro_mrad_s = c.accel_mm_s2 = c.tilt_mdeg = c.orientation_mdeg = 0;
+    c.gyro_mrad_s = c.accel_mm_s2 = c.tilt_mdeg = c.orientation_mdeg = c.mag_delta_cut = 0;
     CHECK(!pc_config_valid(&c)); /* at least one detector must be enabled */
     c.tilt_mdeg = 1;
+    CHECK(pc_config_valid(&c));
+    c.tilt_mdeg = 0;
+    c.mag_delta_cut = 1;
     CHECK(pc_config_valid(&c));
 #undef BAD
 #undef GOOD
@@ -266,6 +277,8 @@ static pc_sample_t still(void)
     s.gravity[2] = 9.81f;
     s.quat[3] = 1.0f;
     s.mag[0] = 30.0f;
+    s.mag_raw[0] = 30.0f;
+    s.mag_raw[2] = 40.0f;
     return s;
 }
 
@@ -355,6 +368,52 @@ static void test_detect_motion_during_baseline(void)
 }
 
 /* A slow tilt never exceeds the rate thresholds but crosses the tilt threshold. */
+/* Sliding without rotating: only the magnetic field changes (0.05 uT per sample). */
+static void test_detect_magnetic(void)
+{
+    pc_config_t cfg = vector_config(); /* 10 uT */
+    pc_detect_t d = armed(cfg);
+    pc_state_t st = PC_STATE_QUIET;
+    float delta = 0.0f;
+    int steps = 0;
+    while (st == PC_STATE_QUIET && steps < 1000) {
+        delta += 0.05f;
+        pc_sample_t s = still();
+        s.mag_raw[1] += delta;
+        st = pc_detect_sample(&d, &s);
+        steps++;
+    }
+    CHECK(st == PC_STATE_MOTION);
+    CHECK(d.reasons == PC_REASON_MAGNETIC);
+    CHECK(delta > 10.0f && delta < 10.2f); /* threshold + debounce (3 samples) */
+    pc_telemetry_t t;
+    pc_detect_snapshot(&d, &t);
+    CHECK(t.mag_delta_max_cut > 1000 && t.mag_delta_max_cut < 1020);
+
+    /* Noise of +-2 uT never triggers; with the threshold off a large change does not either. */
+    d = armed(cfg);
+    for (int i = 0; i < 500; i++) {
+        pc_sample_t s = still();
+        s.mag_raw[i % 3] += (i & 1) ? 2.0f : -2.0f;
+        CHECK(pc_detect_sample(&d, &s) == PC_STATE_QUIET);
+    }
+    cfg.mag_delta_cut = 0;
+    d = armed(cfg);
+    for (int i = 0; i < 10; i++) {
+        pc_sample_t s = still();
+        s.mag_raw[0] += 50.0f;
+        CHECK(pc_detect_sample(&d, &s) == PC_STATE_QUIET);
+    }
+    /* The baseline is the mean, so a constant offset of the field itself never counts. */
+    cfg.mag_delta_cut = 1000;
+    pc_detect_init(&d, &cfg);
+    for (int i = 0; i < cfg.baseline_samples + 100; i++) {
+        pc_sample_t s = still();
+        s.mag_raw[0] = 200.0f;
+        CHECK(pc_detect_sample(&d, &s) != PC_STATE_MOTION);
+    }
+}
+
 static void test_detect_slow_tilt(void)
 {
     pc_config_t cfg = vector_config();
@@ -515,13 +574,22 @@ static void test_sh2(void)
     gr[0] = SH2_GRAVITY;
     put16(gr + 8, (int16_t)(9.8f * 256)); /* Q8 */
     n += 10;
+    uint8_t *mu = c + n;
+    memset(mu, 0, 16);
+    mu[0] = SH2_MAG_UNCAL;
+    put16(mu + 4, 30 * 16);  /* 30 uT (Q4) */
+    put16(mu + 6, -5 * 16);
+    put16(mu + 8, 40 * 16);
+    put16(mu + 10, 7 * 16);  /* hard-iron bias, ignored */
+    n += 16;
 
     sh2_values_t v;
     memset(&v, 0, sizeof(v));
     cb_count = 0;
-    CHECK(sh2_parse_input_reports(c, n, &v, count_cb, NULL) == 3);
-    CHECK(cb_count == 3 && cb_ids[0] == SH2_GYRO_CAL && cb_ids[1] == SH2_ROTATION_VECTOR &&
-          cb_ids[2] == SH2_GRAVITY);
+    CHECK(sh2_parse_input_reports(c, n, &v, count_cb, NULL) == 4);
+    CHECK(cb_count == 4 && cb_ids[0] == SH2_GYRO_CAL && cb_ids[1] == SH2_ROTATION_VECTOR &&
+          cb_ids[2] == SH2_GRAVITY && cb_ids[3] == SH2_MAG_UNCAL);
+    CHECK(v.mag_raw[0] == 30.0f && v.mag_raw[1] == -5.0f && v.mag_raw[2] == 40.0f);
     CHECK(v.gyro[0] == 1.0f && v.gyro[1] == -0.5f && v.gyro[2] == 0.0f);
     CHECK(v.quat[3] == 1.0f && v.accuracy_quat == 3);
     CHECK(fabsf(v.gravity[2] - 9.8f) < 0.01f);
@@ -613,6 +681,7 @@ int main(void)
     test_detect_accel();
     test_detect_motion_during_baseline();
     test_detect_slow_tilt();
+    test_detect_magnetic();
     test_detect_heading();
     test_detect_quat_sign();
     test_detect_fault();

@@ -53,6 +53,8 @@ static int report_len(uint8_t id)
         return 14;
     case SH2_GAME_ROTATION_VECTOR:
         return 12;
+    case SH2_MAG_UNCAL: /* x, y, z uncalibrated + x, y, z hard-iron bias, Q4 (VERIFY) */
+        return 16;
     case SH2_BASE_TIMESTAMP:
     case SH2_TIMESTAMP_REBASE:
         return 5;
@@ -92,6 +94,9 @@ int sh2_parse_input_reports(const uint8_t *c, size_t len, sh2_values_t *v, sh2_r
             break;
         case SH2_MAG_CAL:
             vec3(data, 4, v->mag);
+            break;
+        case SH2_MAG_UNCAL:
+            vec3(data, 4, v->mag_raw); /* the bias estimate (bytes 10..15) is not used */
             break;
         case SH2_LINEAR_ACCEL:
             vec3(data, 8, v->lin_accel);

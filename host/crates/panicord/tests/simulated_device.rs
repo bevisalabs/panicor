@@ -186,6 +186,11 @@ fn sensor_fault_triggers() {
 }
 
 #[test]
+fn magnetic_change_while_armed_triggers() {
+    expect_trigger("magnetic", Command::Magnetic, Reason::Motion);
+}
+
+#[test]
 fn tamper_while_armed_triggers() {
     expect_trigger("tamper", Command::Tamper, Reason::SensorFault);
 }

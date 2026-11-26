@@ -15,28 +15,32 @@ typedef struct {
     float lin_accel[3]; /* m/s^2, gravity removed */
     float gravity[3];   /* m/s^2 */
     float mag[3];       /* uT, calibrated */
+    float mag_raw[3];   /* uT, uncalibrated (constant hard-iron offset cancels in the delta) */
     float quat[4];      /* rotation vector i, j, k, real (magnetometer referenced) */
 } pc_sample_t;
 
 typedef struct {
     pc_config_t cfg;
     pc_state_t state;
-    uint8_t reasons;
+    uint16_t reasons;
     /* baseline */
     uint32_t baseline_n;
     float grav_sum[3];
     float quat_sum[4];
+    float mag_sum[3];
     float base_grav[3];
     float base_quat[4];
+    float base_mag[3];
     /* debounce */
     uint32_t over_count;
-    uint8_t over_bits;
+    uint16_t over_bits;
     /* aggregates since last snapshot */
     uint16_t samples;
     uint32_t gyro_max;
     uint32_t accel_max;
     uint32_t tilt_max;
     uint32_t orient_max;
+    uint32_t mag_max; /* 0.01 uT */
     pc_sample_t last;
 } pc_detect_t;
 
@@ -46,7 +50,7 @@ void pc_detect_init(pc_detect_t *d, const pc_config_t *cfg);
 pc_state_t pc_detect_sample(pc_detect_t *d, const pc_sample_t *s);
 
 /* Latch SENSOR_FAULT with the given PC_REASON_* bit. */
-void pc_detect_fault(pc_detect_t *d, uint8_t reason);
+void pc_detect_fault(pc_detect_t *d, uint16_t reason);
 
 /* Fill state, reasons and metrics of `t` (not seq/uptime) and reset the aggregates. */
 void pc_detect_snapshot(pc_detect_t *d, pc_telemetry_t *t);

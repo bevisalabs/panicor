@@ -2,6 +2,20 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2026-11-26 — Magnetic threshold against moving without rotating (TODO-SEC 4, protocol v3)
+
+**Before:** translation was only seen through linear acceleration (400 mm/s² with
+debounce); sliding the machine smoothly without rotating it could stay below every
+threshold.
+
+**Now:**
+- A fifth threshold `mag_delta_cut` (default 10 µT) on the difference between the
+  uncalibrated magnetic field vector and its baseline. Indoors the field changes over a few
+  decimetres.
+- Reason bit 8 `magnetic`.
+- Protocol v3 (breaking): CONFIG 32, STATUS 36, TELEMETRY 80 bytes with a 16-bit `reasons`
+  field and `mag_delta_max_cut`.
+
 ## 2026-11-26 — No reset line to the BNO085 (C12)
 
 **Before:** BNO085 NRST on ESP32 GPIO11 with a pull-up at the board edge (24.9 mm, mostly on

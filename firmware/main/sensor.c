@@ -43,7 +43,7 @@ static bool latch_check(pc_state_t before)
     return !was && is;
 }
 
-static void fault(uint8_t reason)
+static void fault(uint16_t reason)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     pc_state_t before = s_det.state;
@@ -70,6 +70,7 @@ static void on_report(void *ctx, uint8_t id, const sh2_values_t *v)
     memcpy(s.lin_accel, v->lin_accel, sizeof(s.lin_accel));
     memcpy(s.gravity, v->gravity, sizeof(s.gravity));
     memcpy(s.mag, v->mag, sizeof(s.mag));
+    memcpy(s.mag_raw, v->mag_raw, sizeof(s.mag_raw));
     memcpy(s.quat, v->quat, sizeof(s.quat));
     pc_state_t before = s_det.state;
     pc_detect_sample(&s_det, &s);
@@ -88,9 +89,10 @@ static esp_err_t configure(const pc_config_t *cfg)
     /* The gyro report is the sample clock, so enable it last: all other values are present
      * from the first sample on. */
     static const uint8_t reports[] = {SH2_LINEAR_ACCEL, SH2_GRAVITY, SH2_ROTATION_VECTOR, SH2_MAG_CAL,
-                                      SH2_GYRO_CAL};
+                                      SH2_MAG_UNCAL, SH2_GYRO_CAL};
     for (size_t i = 0; i < sizeof(reports); i++) {
-        uint32_t interval = reports[i] == SH2_MAG_CAL ? mag_us : us;
+        bool mag = reports[i] == SH2_MAG_CAL || reports[i] == SH2_MAG_UNCAL;
+        uint32_t interval = mag ? mag_us : us;
         ESP_RETURN_ON_ERROR(bno08x_enable_report(s_bno, reports[i], interval), TAG, "enable 0x%02x", reports[i]);
     }
     return ESP_OK;

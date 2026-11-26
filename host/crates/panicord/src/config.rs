@@ -67,6 +67,8 @@ pub struct Detection {
     pub debounce_samples: u16,
     pub baseline_samples: u16,
     pub sensor_timeout_ms: u32,
+    /// Magnetic field change against the baseline, 0.01 µT (0 = off).
+    pub mag_delta_cut: u32,
 }
 
 impl Default for Detection {
@@ -81,6 +83,7 @@ impl Default for Detection {
             debounce_samples: 3,
             baseline_samples: 50,
             sensor_timeout_ms: 200,
+            mag_delta_cut: 1000,
         }
     }
 }
@@ -193,6 +196,7 @@ impl Config {
             debounce_samples: d.debounce_samples,
             baseline_samples: d.baseline_samples,
             sensor_timeout_ms: d.sensor_timeout_ms,
+            mag_delta_cut: d.mag_delta_cut,
         }
     }
 
