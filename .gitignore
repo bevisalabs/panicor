@@ -46,3 +46,6 @@ flash_encryption_key*
 
 # Python bytecode
 __pycache__/
+
+# VM test credentials and state (host/vmtest/vm.env.example is the template)
+/host/vmtest/vm.env

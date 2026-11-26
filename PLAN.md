@@ -521,6 +521,24 @@ flowchart LR
          Done 2026-11-26: 26 checks; mutation-checked (without the drain or without restoring
          WAKE the tests fail). The fake also showed why WAKE must stay high while a reset
          is pending: a command sent with WAKE low during the reboot violates the PS0 strap.
+- [ ] C16. **Host trigger in VMs, watchdog, Debian + Arch** (requested 2026-11-26). Test
+      machines: Debian 13 and Arch images with LUKS (`/home/pix/transfer-ai`, outside the repo;
+      credentials only in the gitignored `host/vmtest/vm.env`).
+  1. [ ] `host/vmtest/`: QEMU without libvirt. Every VM runs on a qcow2 overlay over the
+         untouched original image plus fresh OVMF variables; `reset` deletes both (clean
+         state for every experiment). Serial console and QMP on Unix sockets; `vmctl.py`
+         (Python, no dependencies) for console I/O with expect, screenshots and key input.
+  2. [ ] Serial console in both guests: kernel `console=ttyS0,115200` (LUKS passphrase prompt
+         on serial too) and a getty on ttyS0, set up once through the graphical console and
+         kept as a prepared overlay ("base") that `reset` returns to.
+  3. [ ] Watchdog: q35 iTCO watchdog (action reset), `iTCO_wdt` in the guest, panicord
+         `system.watchdog = "/dev/watchdog0"`; test: SIGSTOP while armed resets the VM,
+         a clean disarm does not.
+  4. [ ] Dongle: the linux-device firmware on the host, its pty attached as the guest's
+         second serial port (`/dev/ttyS1`); enrol and arm from inside the guest.
+  5. [ ] `host/install.sh` for Debian and Arch (binaries, unit, config template, udev rule
+         template, record/state dirs, distro checks), tested in both VMs. Real trigger in
+         the VM: dm-crypt key wipe and power-off, measured.
 - [ ] C8. **Tests**:
   - `cargo test --workspace`;
   - `make -C firmware/components/panicor_core/test`;
