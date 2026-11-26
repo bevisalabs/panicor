@@ -2,6 +2,20 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2026-11-26 — No reset line to the BNO085 (C12)
+
+**Before:** BNO085 NRST on ESP32 GPIO11 with a pull-up at the board edge (24.9 mm, mostly on
+the bottom surface). Holding NRST low releases the BNO085 from the SPI bus, which is what an
+emulator needs to take the bus over cleanly.
+
+**Now:**
+- NRST is on the ESP32's EN net: pulling it low resets the ESP32 too (an armed host
+  triggers; an unarmed device runs nothing that could be fooled).
+- The firmware resets the sensor with the SHTP reset command and puts it to sleep between
+  sessions.
+- WAKE moved to IO23 (6.7 mm). All pull-ups sit at their pads. No BNO line is longer than
+  7.5 mm.
+
 ## 2026-11-26 — Tamper mesh check (PCB variant `h2-module-bottom-bno`)
 
 **Before:** nothing detected someone opening the potted dongle while it was not armed and

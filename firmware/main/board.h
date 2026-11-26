@@ -4,11 +4,12 @@
  *
  * ESP32-H2 (production, PCB with ESP32-H2-MINI-1, devkit with ESP32-H2FH4S):
  *   Avoided: strapping GPIO8, GPIO9, GPIO25; JTAG GPIO2/GPIO3; USB-Serial-JTAG GPIO26 (D-) /
- *   GPIO27 (D+); UART0 GPIO23 (RX) / GPIO24 (TX), console and test pads; GPIO15-GPIO21
- *   (in-package flash). GPIO13/GPIO14 (XTAL_32K) are free: no 32 kHz crystal is fitted.
- *   The BNO085 signals are assigned so that the module pin order (MINI-1 pins 16-24) matches
- *   the BNO085 pad order: routable on two layers without crossings. SPI therefore goes
+ *   GPIO27 (D+); UART0 TX GPIO24 (console output); GPIO15-GPIO21 (in-package flash).
+ *   GPIO13/GPIO14 (XTAL_32K, no 32 kHz crystal fitted) carry the tamper mesh.
+ *   The BNO085 sits on the PCB bottom under the module (hardware/README.md): each signal uses
+ *   the module pin closest to its BNO pad, so the bus is a few mm with one via. SPI goes
  *   through the GPIO matrix (only MOSI/MISO are IO_MUX pins), which is fine at 3 MHz.
+ *   The BNO085 has no reset line of its own (NRST on the ESP32 reset, PLAN.md C12).
  *
  * ESP32-C6 (fallback, devkit only): see the second block. VERIFY against the board.
  *
@@ -42,8 +43,10 @@
 #define BOARD_BNO_MISO          GPIO_NUM_0    /* MINI-1 pin 9  <- BNO pin 20 H_SDA/H_MISO      */
 #define BOARD_BNO_CS            GPIO_NUM_4    /* MINI-1 pin 18 -> BNO pin 18 H_CSN             */
 #define BOARD_BNO_INT           GPIO_NUM_10   /* MINI-1 pin 20 <- BNO pin 14 H_INTN (active low) */
-#define BOARD_BNO_RST           GPIO_NUM_11   /* MINI-1 pin 21 -> BNO pin 11 NRST (active low) */
-#define BOARD_BNO_WAKE          GPIO_NUM_22   /* MINI-1 pin 24 -> BNO pin 6 PS0/WAKE (high at reset) */
+/* BNO pin 11 NRST is on the ESP32's EN net (reset RC): no GPIO, software reset only. */
+#define BOARD_BNO_RST           GPIO_NUM_NC
+/* IO23 is UART0 RX: the console takes no input on this board (IO24 TX still logs). */
+#define BOARD_BNO_WAKE          GPIO_NUM_23   /* MINI-1 pin 30 -> BNO pin 6 PS0/WAKE (R8 pull-up) */
 #define BOARD_BNO_BOOTN         GPIO_NUM_NC   /* BNO pin 4 BOOTN only pulled up (no BNO firmware update) */
 #define BOARD_LED               GPIO_NUM_1    /* MINI-1 pin 10, active high, 1 kOhm */
 /* Tamper mesh (hardware/gen/gen_pcb.py add_mesh): one meander line on In2.Cu under the module

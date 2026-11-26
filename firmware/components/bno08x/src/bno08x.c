@@ -70,12 +70,14 @@ esp_err_t bno08x_create(const bno08x_pins_t *p, bno08x_t **out)
 
     /* WAKE (PS0) and CS high before anything else: PS0 must be high through reset. */
     gpio_config_t outs = {
-        .pin_bit_mask = (1ULL << p->cs) | (1ULL << p->wake) | (1ULL << p->rst),
+        .pin_bit_mask = (1ULL << p->cs) | (1ULL << p->wake) | (p->rst != GPIO_NUM_NC ? 1ULL << p->rst : 0),
         .mode = GPIO_MODE_OUTPUT,
     };
     gpio_set_level(p->cs, 1);
     gpio_set_level(p->wake, 1);
-    gpio_set_level(p->rst, 0);
+    if (p->rst != GPIO_NUM_NC) {
+        gpio_set_level(p->rst, 0);
+    }
     ESP_RETURN_ON_ERROR(gpio_config(&outs), TAG, "gpio out");
     if (p->bootn != GPIO_NUM_NC) {
         gpio_set_level(p->bootn, 1);
@@ -184,13 +186,51 @@ static esp_err_t send(bno08x_t *b, uint8_t channel, const uint8_t *cargo, size_t
     return transfer(b, pkt, n, pdMS_TO_TICKS(200), &hdr, scratch, sizeof(scratch), &got);
 }
 
+/* Read and drop pending packets until H_INTN stays high for 20 ms (at most 64 packets): old
+ * messages, e.g. the "reset complete" from power-up, must not be taken for the answer to a
+ * software reset. */
+static void drain(bno08x_t *b)
+{
+    shtp_header_t hdr;
+    uint8_t cargo[64];
+    size_t len;
+    for (int i = 0; i < 64; i++) {
+        if (bno08x_read(b, pdMS_TO_TICKS(20), &hdr, cargo, sizeof(cargo), &len) == ESP_ERR_TIMEOUT) {
+            return;
+        }
+    }
+}
+
+static esp_err_t exec_cmd(bno08x_t *b, uint8_t cmd)
+{
+    return send(b, SHTP_CH_EXECUTABLE, &cmd, 1);
+}
+
+esp_err_t bno08x_standby(bno08x_t *b)
+{
+    if (b->pins.rst != GPIO_NUM_NC) {
+        gpio_set_level(b->pins.rst, 0);
+        return ESP_OK;
+    }
+    drain(b);
+    return exec_cmd(b, SHTP_EXEC_CMD_SLEEP);
+}
+
 esp_err_t bno08x_reset(bno08x_t *b, bno08x_product_id_t *id)
 {
-    memset(b->tx_seq, 0, sizeof(b->tx_seq));
     gpio_set_level(b->pins.wake, 1);
-    gpio_set_level(b->pins.rst, 0);
-    vTaskDelay(pdMS_TO_TICKS(10));
-    gpio_set_level(b->pins.rst, 1);
+    if (b->pins.rst != GPIO_NUM_NC) {
+        memset(b->tx_seq, 0, sizeof(b->tx_seq));
+        gpio_set_level(b->pins.rst, 0);
+        vTaskDelay(pdMS_TO_TICKS(10));
+        gpio_set_level(b->pins.rst, 1);
+    } else {
+        drain(b);
+        /* WAKE also wakes a sleeping hub; it is high again once the command is sent, so
+         * PS0 is high through the reset (SPI strap). */
+        ESP_RETURN_ON_ERROR(exec_cmd(b, SHTP_EXEC_CMD_RESET), TAG, "reset command");
+        memset(b->tx_seq, 0, sizeof(b->tx_seq));
+    }
 
     /* Advertisement, reset complete (ch 1), unsolicited init (ch 2). First H_INTN after
      * about 94 ms per datasheet. */

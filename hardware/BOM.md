@@ -16,14 +16,14 @@ listed specification fits. Buy a few spare passives; 0402 parts get lost.
 | C1, C2, C5 | 3 | Capacitor | 1 µF 10 V X5R 0402 | C52923 (verify) | C5 bottom side |
 | C4, C6, C7, C8 | 4 | Capacitor | 100 nF 16 V X7R 0402 | C1525 | bottom side |
 | C9, C10 | 2 | Capacitor | 18 pF 50 V C0G 0402 | C1549 (verify) | crystal load, see docs/sensor-wiring.md |
-| R1, R2, R8, R9, R10, R11 | 6 | Resistor | 10 kΩ 1 % 0402 | C25744 | bottom side; R11 = IO8 strap pull-up |
+| R1, R2, R8, R9, R11 | 5 | Resistor | 10 kΩ 1 % 0402 | C25744 | bottom side; R11 = IO8 strap pull-up |
 | R3, R4 | 2 | Resistor | 2.2 kΩ 1 % 0402 | C25879 (verify) | |
 | R7 | 1 | Resistor | 1 kΩ 1 % 0402 | C11702 (verify) | |
 | D1 | 1 | LED red 0603 | | C2286 | lit while a session is active |
 
 Not populated: TP1–TP3 are bare pads on the bottom side (IO9 boot, GND, 3V3).
 
-U4, Y1, C3–C10, R1–R4, R8–R11 are on the bottom side, everything else on the top.
+U4, Y1, C3–C10, R1–R4, R8, R9, R11 are on the bottom side, everything else on the top.
 
 No secure element: the device key lives in an eFuse key block of the ESP32-H2.
 

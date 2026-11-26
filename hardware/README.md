@@ -52,11 +52,12 @@ overwrites them, so either keep editing in KiCad from now on, or change `design.
 
 - Schematic: ERC clean (all severities); netlist identical to `design.py` (115 pins).
 - Board: **routed with Freerouting** (2026-11-26), 4 layers:
-  - 51 vias; tamper mesh line 385 mm;
+  - 49 vias; tamper mesh line 423 mm (352 of 437 cells);
   - DRC 0 violations, 0 unconnected, 0 footprint/parity errors;
   - Gerber zip produced. **Not reviewed by a person yet** (checklist below).
-- RST (24.9 mm) and WAKE (20.9 mm) take detours through their pull-ups; worth shortening
-  by hand.
+- No BNO085 reset line: NRST is on the ESP32's EN net (PLAN.md C12). Every pull-up sits at
+  its BNO pad; bus lengths: SCK 2.6, MOSI 2.9, INT 3.0, MISO 5.2, WAKE 6.7, CS 7.5 mm, one
+  via each. The 32 kHz crystal is pre-routed (XI 4.5, XO 3.8 mm, no vias).
 - Track widths are 0.2 mm (some 0.15 mm), power included. Freerouting ignores the 0.4 mm
   power class; with about 0.1 A total (no radio) 0.2 mm on 1 oz copper is plenty.
 - USB D+ is 35.7 mm and D− 27.1 mm. At full speed (12 Mbit/s) the mismatch does not matter.

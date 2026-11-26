@@ -38,20 +38,23 @@ ESP_PINS = {
     "14": GND, "15": None,                               # 15: VBAT, internally on 3V3 (default)
     "16": "BNO_SCK", "17": None,                         # IO12; 17: NC
     "18": "BNO_CS", "19": "BNO_MOSI",                    # IO4, IO5 (FSPID); order matches the BNO085 pads
-    "20": "BNO_INT", "21": "BNO_RST",                    # IO10, IO11
+    "20": "BNO_INT", "21": None,                         # IO10, IO11 (no BNO reset line)
     "22": "IO8_STRAP", "23": "BOOT",                     # IO8 (strap, pulled up), IO9 (strap): test pad
-    "24": "BNO_WAKE",                                    # IO22
+    "24": None,                                          # IO22
     "25": None,                                          # IO25 (strap, JTAG source; unused while JTAG_SEL_ENABLE = 0)
     "26": "USB_DN", "27": "USB_DP",                      # IO26 USB_D-, IO27 USB_D+
     "28": None, "29": None,                              # NC
-    "30": None, "31": None,                              # IO23 RXD0, IO24 TXD0: console not brought out
+    # IO23 (UART0 RX, console input unused) is WAKE: the pin next to BNO pad 6. IO24 TXD0.
+    "30": "BNO_WAKE", "31": None,
     "32": None, "33": None, "34": None, "35": None,      # NC
     **{str(n): GND for n in range(36, 54)},              # 36-48 GND, 49 EPAD, 50-53 corner GND
 }
 
+# NRST (pin 11) is on the ESP32's EN net (reset RC R1/C5): no separate line that switches the
+# sensor off; pulling it low resets the ESP32 as well (PLAN.md C12).
 BNO_PINS = {  # research.md 1.1 / 1.4
     "1": None, "2": GND, "3": V3, "4": "BNO_BOOTN", "5": V3, "6": "BNO_WAKE",
-    "7": None, "8": None, "9": "BNO_CAP", "10": GND, "11": "BNO_RST", "12": None, "13": None,
+    "7": None, "8": None, "9": "BNO_CAP", "10": GND, "11": "EN", "12": None, "13": None,
     "14": "BNO_INT", "15": "BNO_ENV_SCL", "16": "BNO_ENV_SDA", "17": "BNO_MOSI", "18": "BNO_CS",
     "19": "BNO_SCK", "20": "BNO_MISO", "21": None, "22": None, "23": None, "24": None,
     "25": GND, "26": "BNO_XO", "27": "BNO_XI", "28": V3,
@@ -97,7 +100,6 @@ PARTS = [
     # PS0/WAKE high before the ESP drives it (SPI strap at power-up), CS idle high, NRST idle high
     R("R8", "10k", "BNO_WAKE", V3, "C25744", "10 kOhm 1% 0402"),
     R("R9", "10k", "BNO_CS", V3, "C25744", "10 kOhm 1% 0402"),
-    R("R10", "10k", "BNO_RST", V3, "C25744", "10 kOhm 1% 0402"),
     # Status LED (research.md 5.4): K = pad 1
     part("D1", "red", "LED", "LED_0603_1608Metric", {"1": GND, "2": "LED_A"}, "C2286", "KENTO KT-0603R"),
     R("R7", "1k", "LED", "LED_A", "C11702?", "1 kOhm 1% 0402"),

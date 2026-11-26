@@ -367,7 +367,27 @@ flowchart LR
       H2, H2 release (option forced on), H2 swkey, C6 (no mesh: no-op). Not yet on hardware.
     - Not done: ADC resistance check (the line is about 2.4 Ω; the ESP32 ADC cannot resolve a
       bypass without an extra current source), monitoring while unpowered (no battery).
-  - [ ] Hand-shorten RST/WAKE; tented vias in the fab order; review checklist.
+  - [x] RST/WAKE: solved by C12.
+  - [ ] Tented vias in the fab order; review checklist.
+- [x] C12. **No BNO085 reset line, short WAKE, pull-ups at the pads** (branch
+      `h2-module-bottom-bno`, decided 2026-11-26: option A). Goal: no separate line that
+      switches the real sensor off (NRST held low releases the bus for an emulator), and every
+      BNO line short. Breaks: the devkit wiring (RST, WAKE pins) and the firmware can no longer
+      hold the sensor in reset; a hung sensor needs re-plugging.
+  1. [x] Hardware: BNO NRST on the EN net (ESP32 reset RC R1/C5): pulling it low also resets
+         the ESP32. R10 and the IO11 link removed. WAKE moves to IO23 (module pin 30, next to
+         BNO pad 6); UART0 RX is no longer the console input. Pull-ups R8 (WAKE), R9 (CS),
+         R2 (BOOTN), R3/R4 (ENV) next to their pads; the pull-up row at the board edge goes.
+  2. [x] Firmware: `bno08x` without RST: software reset (SHTP channel 1, command 1) at
+         session start, sleep (command 3) between sessions; expect reset cause "internal"
+         after the software reset (VERIFY on the devkit), log it. `board.h`: RST = NC,
+         WAKE = IO23; console UART RX off (Kconfig).
+  3. [x] Route again, mesh, lengths; docs (`sensor-wiring.md` devkit tables, README, BOM).
+  4. [x] Tests: unit, interop, all firmware builds.
+  - Result (2026-11-26): DRC 0/0; SCK 2.6, MOSI 2.9, INT 3.0, MISO 5.2, WAKE 6.7, CS 7.5 mm,
+    one via each; crystal pre-routed (XI 4.5, XO 3.8 mm; Y1 rotated 180°, it crossed
+    before); mesh 352/437 cells. Open: the reset cause after the command reset and the
+    sleep/wake behaviour on the devkit (C0/C8).
 - [ ] C8. **Tests**:
   - `cargo test --workspace`;
   - `make -C firmware/components/panicor_core/test`;

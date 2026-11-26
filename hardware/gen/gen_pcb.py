@@ -44,19 +44,21 @@ PLACE = {
     "U1": (MX, MY, 90, TOP),
     # --- bottom, under the module (x 54.6 .. 65.8, outside the antenna region) ---
     "U4": (62.0, 50.0, 0, BOTTOM),           # BNO085 under pins 12-24
-    "Y1": (61.8, 45.3, 0, BOTTOM),           # 32.768 kHz
-    "C9": (58.9, 45.3, 90, BOTTOM),
-    "C10": (64.7, 45.3, 90, BOTTOM),
+    # Every part next to the BNO pad it serves (pads: XI/XO 27/26 on the +y row, WAKE 6,
+    # CAP 9, ENV_SCL 15 on the -y row, BOOTN 4 on the -x side, ENV_SDA 16 / CS 18 on the +x
+    # side, where the bus vias to module pins 16-20 go).
+    "Y1": (60.4, 53.6, 180, BOTTOM),         # 32.768 kHz, under XI/XO (180: XI left, no crossing)
+    "C9": (57.8, 53.6, 90, BOTTOM),
+    "C10": (63.0, 53.6, 90, BOTTOM),
     "C6": (58.0, 49.0, 90, BOTTOM),
     "C7": (58.0, 51.0, 90, BOTTOM),
-    "C8": (62.0, 53.4, 0, BOTTOM),
-    "R3": (56.2, 55.2, 90, BOTTOM),          # BNO pull-ups, one row along the +y edge
-    "R4": (57.4, 55.2, 90, BOTTOM),          # (ends left of the mesh lead vias at x = 64)
-    "R8": (58.6, 55.2, 90, BOTTOM),
-    "R10": (59.8, 55.2, 90, BOTTOM),
-    "R2": (61.0, 55.2, 90, BOTTOM),
-    "R9": (62.2, 55.2, 90, BOTTOM),
-    "C3": (55.8, 52.0, 90, BOTTOM),          # 3V3 bulk (module pin 3 at y = MY + 5.9)
+    "C8": (61.5, 46.9, 0, BOTTOM),           # CAP (pad 9)
+    "R8": (58.9, 46.9, 0, BOTTOM),           # WAKE pull-up (pad 6)
+    "R3": (64.2, 46.5, 90, BOTTOM),          # ENV_SCL pull-up (pad 15)
+    "R4": (65.3, 46.5, 90, BOTTOM),          # ENV_SDA pull-up (pad 16)
+    "R2": (56.9, 50.0, 90, BOTTOM),          # BOOTN pull-up (pad 4)
+    "R9": (66.9, 50.3, 90, BOTTOM),          # CS pull-up, beyond the bus vias
+    "C3": (55.6, 53.3, 90, BOTTOM),          # 3V3 bulk (module pin 3 at y = MY + 5.9)
     "C4": (55.6, 48.6, 90, BOTTOM),
     "R1": (56.0, 45.8, 90, BOTTOM),          # EN RC
     "C5": (55.0, 45.8, 90, BOTTOM),
@@ -414,6 +416,13 @@ class ClearanceMap:
 PREROUTED = {        # net: [(layer, [points])]; locked copper Freerouting keeps
     "MESH@13": [("F", [(64.9, 54.0), (64.0, 54.0)]), ("In2", [(63.4, 54.25), (64.0, 54.0)])],
     "MESH@12": [("F", [(64.9, 54.8), (64.0, 54.8)]), ("In2", [(63.4, 54.55), (64.0, 54.8)])],
+    # 32.768 kHz crystal, bottom: BNO pads 27 XI (60.75, 51.66) / 26 XO (61.25, 51.66) ->
+    # Y1 pads (59.15 / 61.65, 53.6) -> load caps C9 / C10 (pad 1 at y 54.08). Freerouting
+    # took 7-15 mm detours for these.
+    "BNO_XI": [("B", [(60.75, 51.66), (60.75, 52.3), (59.45, 53.6), (59.15, 53.6)]),
+               ("B", [(57.8, 54.08), (58.9, 54.08)])],
+    "BNO_XO": [("B", [(61.25, 51.66), (61.25, 52.3), (61.65, 52.7), (61.65, 53.6)]),
+               ("B", [(63.0, 54.08), (61.9, 54.08)])],
 } if COPPER_LAYERS == 4 else {}
 PREROUTED_VIAS = [("MESH@13", (64.0, 54.0)), ("MESH@12", (64.0, 54.8))] \
     if COPPER_LAYERS == 4 else []  # [(net, (x, y))]

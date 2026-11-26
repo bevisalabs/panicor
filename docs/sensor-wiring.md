@@ -25,8 +25,8 @@ flowchart LR
     IO12["IO12"]
     IO0["IO0"]
     IO10["IO10"]
-    IO11["IO11"]
-    IO22["IO22"]
+    EN["EN (chip reset)"]
+    IO23["IO23"]
   end
   subgraph BNO["BNO085"]
     CS["18 H_CSN"]
@@ -42,8 +42,8 @@ flowchart LR
   IO12 --> SCK
   MISO --> IO0
   INT --> IO10
-  IO11 --> RST
-  IO22 --> WAKE
+  EN --- RST
+  IO23 --> WAKE
 ```
 
 ## Pin table
@@ -55,9 +55,9 @@ flowchart LR
 | 2, 25 | GND | GND | |
 | 9 | CAP | 100 nF to GND (C8) | internal regulator |
 | 5 | PS1 | 3V3 | protocol select: PS1 = PS0 = 1 → SPI |
-| 6 | PS0/WAKE | IO22, 10 kΩ pull-up (R8) | must be high from before reset until the first H_INTN (SPI strap); afterwards active-low WAKE |
+| 6 | PS0/WAKE | IO23, 10 kΩ pull-up (R8) at the pad | must be high from before reset until the first H_INTN (SPI strap); afterwards active-low WAKE |
 | 4 | BOOTN | 10 kΩ pull-up (R2) only | high = normal boot; no link to the ESP32 (no BNO firmware update, one bus line less to tamper with) |
-| 11 | NRST | IO11, 10 kΩ pull-up (R10) | the firmware resets the sensor at every session start |
+| 11 | NRST | ESP32 EN net (reset RC R1/C5) | no GPIO: BNO085 and ESP32 reset together at power-up. Holding NRST low to switch the sensor off (and take over its bus) resets the ESP32 as well. The firmware resets the sensor by command at every session start |
 | 14 | H_INTN | IO10 (internal pull-up enabled) | data ready / WAKE acknowledge, active low |
 | 18 | H_CSN | IO4, 10 kΩ pull-up (R9) | chip select; idle high while the ESP32 boots |
 | 19 | H_SCL/SCK | IO12 | SPI clock |
@@ -87,8 +87,9 @@ gives 18–20 pF, so the board uses 18 pF C0G. If the sensor reports clock probl
 | Chip select | driven manually: one transaction = 4-byte SHTP header, then the rest |
 | Reading | wait for H_INTN low, assert CS, read the header (length), read the cargo, release CS |
 | Writing | pull WAKE low, wait for H_INTN, assert CS, release WAKE, full-duplex write + read |
-| Reset | NRST low 10 ms, then wait for "reset complete" on channel 1 (about 94 ms) |
-| Identification | Product ID request 0xF9, response 0xF8 (logged) |
+| Reset | PCB: drain pending packets, SHTP reset command (channel 1, cmd 1), wait for "reset complete" on channel 1. C6 devkit with a RST GPIO: NRST low 10 ms instead |
+| Between sessions | PCB: SHTP sleep command (channel 1, cmd 3); with a RST GPIO: NRST held low |
+| Identification | Product ID request 0xF9, response 0xF8 (logged, incl. the reset cause: expected "internal" after the command reset, VERIFY on the devkit) |
 
 Reports enabled at `sensor_rate_hz` (CONFIG from the host), mag at most 100 Hz:
 
@@ -144,8 +145,8 @@ The breakout must expose these pins:
 | DI / SA0 / MOSI | GPIO5 | |
 | CS | GPIO4 | 10 kΩ to 3V3 if the breakout has none (idle high while the H2 boots) |
 | INT | GPIO10 | |
-| RST | GPIO11 | |
-| P0 / PS0 / WAKE | GPIO22 | add 10 kΩ to 3V3 if the breakout has none |
+| RST | the board's EN/RST pin | or leave it on the breakout's pull-up; the firmware uses no reset GPIO |
+| P0 / PS0 / WAKE | GPIO23 | add 10 kΩ to 3V3 if the breakout has none |
 | P1 / PS1 | 3V3 | or close the breakout's PS1 solder jumper |
 | BT / BOOTN | not connected | breakouts pull it up |
 | (status LED) | GPIO1 | optional LED + 1 kΩ to GND; the board's own LED is not used |
@@ -164,7 +165,7 @@ Pins kept free on the ESP32-H2:
 - strapping pins GPIO8, GPIO9 (boot mode) and GPIO25 (JTAG source);
 - GPIO2/GPIO3 (JTAG MTMS/MTDO);
 - GPIO26/27 (USB D−/D+, the panicor link);
-- GPIO23/24 (UART0, console);
+- GPIO24 (UART0 TX, console output; GPIO23 = UART0 RX is WAKE, the console takes no input);
 - GPIO15–21 (in-package flash).
 
 Notes:

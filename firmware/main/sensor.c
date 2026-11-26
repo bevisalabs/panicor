@@ -96,9 +96,13 @@ static esp_err_t configure(const pc_config_t *cfg)
     return ESP_OK;
 }
 
-static void hold_reset(void)
+static void standby(void)
 {
-    gpio_set_level(BOARD_BNO_RST, 0);
+    esp_err_t err = bno08x_standby(s_bno);
+    if (err != ESP_OK) {
+        /* Harmless: the next run resets the sensor anyway. */
+        ESP_LOGW(TAG, "standby: %s", esp_err_to_name(err));
+    }
 }
 
 static void handle_command(void)
@@ -117,7 +121,7 @@ static void handle_command(void)
             s_last_sample_us = esp_timer_get_time();
             s_running = true;
         } else {
-            hold_reset();
+            standby();
         }
         xSemaphoreGive(s_lock);
         s_cmd_result = err;
@@ -125,7 +129,7 @@ static void handle_command(void)
         xSemaphoreTake(s_lock, portMAX_DELAY);
         s_running = false;
         xSemaphoreGive(s_lock);
-        hold_reset();
+        standby();
         s_cmd_result = ESP_OK;
     }
     xSemaphoreGive(s_done);
@@ -201,6 +205,8 @@ esp_err_t sensor_init(void (*on_latch)(void))
     ESP_RETURN_ON_ERROR(bno08x_create(&pins, &s_bno), TAG, "bno08x");
     BaseType_t ok = xTaskCreate(sensor_task, "sensor", 4096, NULL, 6, &s_task);
     ESP_RETURN_ON_FALSE(ok == pdPASS, ESP_ERR_NO_MEM, TAG, "task");
+    /* Without NRST the sensor runs from power-up on: put it to sleep until a session. */
+    sensor_stop();
     return ESP_OK;
 }
 

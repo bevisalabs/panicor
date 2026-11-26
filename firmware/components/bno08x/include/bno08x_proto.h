@@ -38,7 +38,11 @@ enum {
     SH2_SET_FEATURE = 0xFD,
 };
 
-#define SHTP_EXEC_RESET_COMPLETE 1
+#define SHTP_EXEC_RESET_COMPLETE 1 /* hub -> host on channel 1 */
+/* host -> hub commands on channel 1 (executable) */
+#define SHTP_EXEC_CMD_RESET 1
+#define SHTP_EXEC_CMD_ON 2
+#define SHTP_EXEC_CMD_SLEEP 3
 
 typedef struct {
     uint16_t length; /* total incl. header, continuation bit removed */
