@@ -266,6 +266,53 @@ flowchart LR
     - GND stitching vias.
   - Open decision: keep the MINI-1 board, switch the bare chip to 4 layers, or finish the
     2-layer bare chip by hand in KiCad.
+- [ ] C10. **Harden the sensor link against tampering** (module board; review 2026-11-26).
+      Threat: someone opens the potted dongle while it is not armed (unpowered or unplugged)
+      and inserts something that feeds the ESP32 fake "quiet" BNO085 data. The BNO085 has no
+      authentication, so only layout, potting and detection help. Moving the dongle while
+      armed already triggers.
+  - Findings on the routed module board (`b777ea1`):
+    - All copper is on outer layers (2 layers).
+    - SCK 3.9 mm and MOSI 3.7 mm run on the top only, with no vias.
+    - MISO 9.1 and CS 8.9 mm have 2 vias each and part of their run on the bottom.
+    - RST 11.1 mm (2 vias), WAKE 20.5 mm, BOOTN 23.3 mm (3 vias, mostly on the bottom).
+    - Every via on these nets is a ready-made probe and injection point.
+    - The pull-ups R8 (WAKE), R9 (CS), R10 (RST), R2 (BOOTN) sit on the top with 0402 pads:
+      easy places to solder a wire.
+    - 8 test pads; TX/RX/EN/TAMPER are not needed in a potted device.
+  - Proposed changes:
+    - [ ] a. **BNO085 on the bottom side, directly under the module's pins 12–24.** The bus
+          becomes vias of about 1.6 mm, hidden between the two packages, with no trace on
+          either surface. The board also gets shorter, because the sensor region on the top
+          disappears.
+    - [ ] b. Drop the BOOTN link to the MCU (pull-up only) and the TAMPER switch input; route
+          RST and WAKE from module pins next to their BNO pads (no long runs).
+    - [ ] c. Pull-ups: R9 (CS) is replaced by the ESP32's internal pull-up, set at boot
+          before the SPI starts. R8/R10/R2 (needed before firmware runs) go under the BNO
+          footprint on the bottom.
+    - [ ] d. Test pads only IO9, 3V3, GND (not needed in the potted device), and **tented
+          vias** (solder mask over every via, JLCPCB option).
+    - [ ] e. **Tamper mesh** (active detection):
+      - two meandering traces over the BNO and module region on both outer layers, driven
+        and read by two freed GPIOs (IO1, IO14); one is a loop, the other is interleaved to
+        GND, so both opens and shorts (bridging) are seen;
+      - checked at every boot and continuously while running;
+      - a break latches a tamper flag in encrypted NVS, so it survives power cycles. The
+        device then reports SENSOR_FAULT, so a host triggers while armed and refuses to arm
+        otherwise;
+      - a repaired mesh does not clear the flag; only a reflash does, which Secure Boot and
+        flash encryption prevent.
+    - [ ] f. Firmware plausibility checks:
+      - the BNO085 product ID and firmware version must match at each reset;
+      - real sensor noise must be present (gyro/accel not perfectly constant);
+      - the magnetometer magnitude must be in the geomagnetic range (about 25–65 µT).
+
+      These make an emulator harder to build; the host sees the raw samples and can check
+      the same.
+    - [ ] g. Potting: hard, opaque epoxy (not silicone) over both sides with no voids; ideally
+          poured after the mesh check in production test.
+    - Optional, h: 4 layers with the bus on an inner layer between GND planes. Not needed if
+      (a) hides the bus between the packages.
 - [ ] C8. **Tests**:
   - `cargo test --workspace`;
   - `make -C firmware/components/panicor_core/test`;
