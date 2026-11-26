@@ -14,9 +14,16 @@ LDLIBS  += -lm
 SRCS := test_core.c $(CORE)/src/pc_link.c $(CORE)/src/pc_app.c $(CORE)/src/pc_detect.c $(CORE)/src/pc_mesh.c \
         $(BNO)/src/bno08x_proto.c
 
+BNO_SRCS := test_bno.c $(BNO)/src/bno08x_core.c $(BNO)/src/bno08x_proto.c
+
 .PHONY: test clean
-test: $(OUT)/test_core
+test: $(OUT)/test_core $(OUT)/test_bno
 	./$(OUT)/test_core
+	./$(OUT)/test_bno
+
+$(OUT)/test_bno: $(BNO_SRCS) $(BNO)/include/bno08x_core.h $(BNO)/include/bno08x_proto.h
+	mkdir -p $(OUT)
+	$(CC) $(CFLAGS) -o $@ $(BNO_SRCS) $(LDLIBS)
 
 $(OUT)/test_core: $(SRCS) $(wildcard $(CORE)/include/*.h) $(BNO)/include/bno08x_proto.h
 	mkdir -p $(OUT)

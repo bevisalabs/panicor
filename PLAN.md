@@ -513,11 +513,14 @@ flowchart LR
          erase). Interop: power cycle accepted, boot jump refused, reconfirm, NVS erase +
          re-provisioning refused ("reset"), admin re-enrolment, tamper flag across restarts,
          eFuse tamper marker needs `--accept-tampered`. Done 2026-11-26: interop 32/32 (13 new).
-  2. [ ] BNO085 driver against an emulated sensor: the protocol part of `bno08x.c` moves to a
+  2. [x] BNO085 driver against an emulated sensor: the protocol part of `bno08x.c` moves to a
          portable core (`bno08x_core.c`, transport callbacks); the ESP32 port keeps GPIO,
          SPI and the interrupt. Host unit tests with a fake SHTP hub (virtual time, delayed
          reset, report stream, sleep, WAKE/PS0 strap check): stale power-up messages,
          software reset, reset cause, sleep/wake, hardware reset variant, dead sensor.
+         Done 2026-11-26: 26 checks; mutation-checked (without the drain or without restoring
+         WAKE the tests fail). The fake also showed why WAKE must stay high while a reset
+         is pending: a command sent with WAKE low during the reboot violates the PS0 strap.
 - [ ] C8. **Tests**:
   - `cargo test --workspace`;
   - `make -C firmware/components/panicor_core/test`;

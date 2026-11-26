@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "bno08x_core.h"
 #include "bno08x_proto.h"
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
@@ -26,12 +27,6 @@ typedef struct {
     int clock_hz;
 } bno08x_pins_t;
 
-typedef struct {
-    uint8_t reset_cause;
-    uint8_t sw_major, sw_minor;
-    uint32_t sw_part, sw_build;
-    uint16_t sw_patch;
-} bno08x_product_id_t;
 
 typedef struct bno08x bno08x_t;
 
