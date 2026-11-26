@@ -27,7 +27,6 @@ flowchart LR
     IO10["IO10"]
     IO11["IO11"]
     IO22["IO22"]
-    IO1["IO1"]
   end
   subgraph BNO["BNO085"]
     CS["18 H_CSN"]
@@ -37,7 +36,6 @@ flowchart LR
     INT["14 H_INTN"]
     RST["11 NRST"]
     WAKE["6 PS0/WAKE"]
-    BOOT["4 BOOTN"]
   end
   IO4 --> CS
   IO5 --> MOSI
@@ -46,7 +44,6 @@ flowchart LR
   INT --> IO10
   IO11 --> RST
   IO22 --> WAKE
-  IO1 --> BOOT
 ```
 
 ## Pin table
@@ -59,7 +56,7 @@ flowchart LR
 | 9 | CAP | 100 nF to GND (C8) | internal regulator |
 | 5 | PS1 | 3V3 | protocol select: PS1 = PS0 = 1 → SPI |
 | 6 | PS0/WAKE | IO22, 10 kΩ pull-up (R8) | must be high from before reset until the first H_INTN (SPI strap); afterwards active-low WAKE |
-| 4 | BOOTN | IO1, 10 kΩ pull-up (R2) | high = normal boot; IO1 allows a later DFU (firmware update of the BNO) |
+| 4 | BOOTN | 10 kΩ pull-up (R2) only | high = normal boot; no link to the ESP32 (no BNO firmware update, one bus line less to tamper with) |
 | 11 | NRST | IO11, 10 kΩ pull-up (R10) | the firmware resets the sensor at every session start |
 | 14 | H_INTN | IO10 (internal pull-up enabled) | data ready / WAKE acknowledge, active low |
 | 18 | H_CSN | IO4, 10 kΩ pull-up (R9) | chip select; idle high while the ESP32 boots |
@@ -150,8 +147,8 @@ The breakout must expose these pins:
 | RST | GPIO11 | |
 | P0 / PS0 / WAKE | GPIO22 | add 10 kΩ to 3V3 if the breakout has none |
 | P1 / PS1 | 3V3 | or close the breakout's PS1 solder jumper |
-| BT / BOOTN | GPIO1 | optional (breakouts pull it up) |
-| (status LED) | GPIO13 | optional LED + 1 kΩ to GND; the board's own LED is not used |
+| BT / BOOTN | not connected | breakouts pull it up |
+| (status LED) | GPIO1 | optional LED + 1 kΩ to GND; the board's own LED is not used |
 
 These are the same GPIOs as on the PCB (`firmware/main/board.h`). If the Ulegqin board does
 not break out one of them, change `board.h` and `hardware/gen/design.py` together.

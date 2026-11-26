@@ -313,6 +313,31 @@ flowchart LR
           poured after the mesh check in production test.
     - Optional, h: 4 layers with the bus on an inner layer between GND planes. Not needed if
       (a) hides the bus between the packages.
+- [ ] C11. **Module board with the BNO085 on the bottom and a tamper mesh** (branch
+      `h2-module-bottom-bno`, 2026-11-26). Implements C10 a, b, d (without tenting) and the
+      PCB part of e.
+  - [x] BNO085, its crystal and passives on the bottom under the module; LED, LDO, ESD on
+        top after the module. Board 31.5 × 15.2 mm (was 42.4).
+  - [x] 2 layers tried: 4–6 connections stayed open in 12 Freerouting runs, and a mesh needs
+        an inner layer, so **4 layers**: In1 GND plane, In2 tamper mesh (and +3V3 plane
+        right of the module).
+  - [x] BOOTN link, TAMPER, UART/EN test pads dropped; test pads IO9, GND, 3V3.
+        Pin map: MISO IO0, LED IO1, mesh IO13 (drive) / IO14 (read); `board.h` updated.
+  - [x] Tamper mesh (`gen_pcb.py` add_mesh, generated after routing): one 0.15 mm line at
+        0.3 mm pitch on In2, laid along a spanning tree of the free cells of a 0.6 mm grid,
+        both ends at module pins 12/13; the rest of the region on In2 is a GND fill. Routed
+        result: 385 mm line, 320 of 437 cells (115 mm²) under the module and the BNO085.
+        Every via in the region is a hole in the mesh (51 vias on the board).
+        An A + GND pair (open and short detection, `MESH_PAIR = True`) only reached 62 mm².
+  - [x] Freerouting: In2 switched off with a rules file (`panicor.rules`, `-dr`); an
+        `autoroute_settings` block in the DSN makes it drop the netlist, the "power" layer
+        type is ignored, and a wire keep-out also blocks vias.
+  - [x] Routed: DRC 0/0, SCK 2.8 mm, MOSI 2.6, INT 2.5, MISO 5.0 mm (1 via each); RST
+        24.9 mm and WAKE 20.9 mm (Freerouting detours through the pull-ups, under the mesh).
+  - [ ] Firmware mesh check (C10 e): random pattern on IO13, read on IO14, at boot and
+        periodically; latch the tamper flag in encrypted NVS; optional ADC resistance check
+        (about 2.4 Ω at 0.5 oz inner copper).
+  - [ ] Hand-shorten RST/WAKE; tented vias in the fab order; review checklist.
 - [ ] C8. **Tests**:
   - `cargo test --workspace`;
   - `make -C firmware/components/panicor_core/test`;

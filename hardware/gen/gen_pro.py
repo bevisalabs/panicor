@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write hardware/panicor.kicad_pro: design rules (JLCPCB 2-layer, research.md 6) and net
+"""Write hardware/panicor.kicad_pro: design rules (JLCPCB, research.md 6) and net
 classes. Run before gen_pcb.py."""
 import json
 import os
@@ -23,7 +23,7 @@ PRO = {
             "rules": {
                 # JLCPCB 1-2 layer, 1 oz: 0.10/0.10 mm minimum; we stay above it.
                 "min_clearance": 0.127,
-                "min_track_width": 0.127,
+                "min_track_width": 0.1,  # JLCPCB minimum (1-2 layer 0.10, 4 layer 0.09; research.md 6); Freerouting necks down at QFN pads
                 "min_via_diameter": 0.5,
                 "min_via_annular_width": 0.13,
                 "min_through_hole_diameter": 0.2,  # module EPAD vias
@@ -48,11 +48,11 @@ PRO = {
     },
     "net_settings": {
         "classes": [
-            {"name": "Default", "clearance": 0.15, "track_width": 0.2, "via_diameter": 0.6, "via_drill": 0.3,
+            {"name": "Default", "clearance": 0.127, "track_width": 0.15, "via_diameter": 0.6, "via_drill": 0.3,
              "microvia_diameter": 0.3, "microvia_drill": 0.1, "diff_pair_width": 0.2, "diff_pair_gap": 0.25,
              "wire_width": 6, "bus_width": 12, "line_style": 0, "schematic_color": "rgba(0, 0, 0, 0.000)",
              "pcb_color": "rgba(0, 0, 0, 0.000)", "priority": 2147483647},
-            {"name": "Power", "clearance": 0.15, "track_width": 0.4, "via_diameter": 0.6, "via_drill": 0.3,
+            {"name": "Power", "clearance": 0.127, "track_width": 0.4, "via_diameter": 0.6, "via_drill": 0.3,
              "microvia_diameter": 0.3, "microvia_drill": 0.1, "diff_pair_width": 0.2, "diff_pair_gap": 0.25,
              "wire_width": 6, "bus_width": 12, "line_style": 0, "schematic_color": "rgba(0, 0, 0, 0.000)",
              "pcb_color": "rgba(0, 0, 0, 0.000)", "priority": 0},

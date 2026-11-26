@@ -34,7 +34,6 @@
 #define BOARD_BNO_WAKE          GPIO_NUM_21   /* -> BNO pin 6 PS0/WAKE (high at reset)         */
 #define BOARD_BNO_BOOTN         GPIO_NUM_22   /* -> BNO pin 4 BOOTN (10k pull-up)              */
 #define BOARD_LED               GPIO_NUM_23   /* active high */
-#define BOARD_TAMPER            GPIO_NUM_3    /* optional switch to GND, internal pull-up */
 
 #else /* ESP32-H2 */
 
@@ -45,8 +44,12 @@
 #define BOARD_BNO_INT           GPIO_NUM_10   /* MINI-1 pin 20 <- BNO pin 14 H_INTN (active low) */
 #define BOARD_BNO_RST           GPIO_NUM_11   /* MINI-1 pin 21 -> BNO pin 11 NRST (active low) */
 #define BOARD_BNO_WAKE          GPIO_NUM_22   /* MINI-1 pin 24 -> BNO pin 6 PS0/WAKE (high at reset) */
-#define BOARD_BNO_BOOTN         GPIO_NUM_1    /* MINI-1 pin 10 -> BNO pin 4 BOOTN (10k pull-up) */
-#define BOARD_LED               GPIO_NUM_13   /* active high, 1 kOhm */
-#define BOARD_TAMPER            GPIO_NUM_14   /* optional switch to GND, internal pull-up */
+#define BOARD_BNO_BOOTN         GPIO_NUM_NC   /* BNO pin 4 BOOTN only pulled up (no BNO firmware update) */
+#define BOARD_LED               GPIO_NUM_1    /* MINI-1 pin 10, active high, 1 kOhm */
+/* Tamper mesh (hardware/gen/gen_pcb.py add_mesh): one meander line on In2.Cu under the module
+ * and the BNO085, surrounded by a GND fill. Drive a random pattern on OUT and read it back on
+ * IN: a cut line (open) or contact with GND (short) changes the read-back. */
+#define BOARD_MESH_OUT          GPIO_NUM_13   /* MINI-1 pin 12 */
+#define BOARD_MESH_IN           GPIO_NUM_14   /* MINI-1 pin 13 */
 
 #endif

@@ -13,6 +13,6 @@ jar="${FREEROUTING_JAR:-$HOME/.local/share/freerouting/freerouting.jar}"
 [ -f "$jar" ] || { echo "Freerouting jar not found: $jar"; exit 2; }
 
 python3 "$here/gen_pcb.py"                      # fresh placement + panicor.dsn
-java -jar "$jar" -de "$hw/panicor.dsn" -do "$hw/panicor.ses" -mp 100 --gui.enabled=false
+java -jar "$jar" -de "$hw/panicor.dsn" -dr "$hw/panicor.rules" -do "$hw/panicor.ses" -mp 100 --gui.enabled=false
 python3 "$here/gen_pcb.py" --ses "$hw/panicor.ses"
 echo "routed board written; run hardware/gen/fab.sh next"

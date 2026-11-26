@@ -1,7 +1,8 @@
 # panicor hardware
 
-USB-A stick, 42.4 × 15.2 mm, 2 layers: ESP32-H2-MINI-1-H4S, BNO085 (SPI), AP2112K LDO, USBLC6
-ESD. There is no secure element: the device key is a P-256 key in an eFuse block of the
+USB-A stick, 31.5 × 15.2 mm, 4 layers: ESP32-H2-MINI-1-H4S on top, BNO085 (SPI) on the
+bottom directly under the module, AP2112K LDO, USBLC6 ESD, tamper mesh on In2.Cu
+(branch `h2-module-bottom-bno`, PLAN.md C11). There is no secure element: the device key is a P-256 key in an eFuse block of the
 ESP32-H2. Parts: [BOM.md](BOM.md). Sensor binding: [../docs/sensor-wiring.md](../docs/sensor-wiring.md).
 Sources and datasheet values: [research.md](research.md).
 
@@ -13,17 +14,22 @@ Sources and datasheet values: [research.md](research.md).
 
 ```mermaid
 flowchart LR
-  T["tip: module antenna<br/>(copper keep-out)"] --- M["ESP32-H2-MINI-1<br/>(bottom side: C3 C4 R1 C5,<br/>test pads TP1-TP8)"]
-  M --- B["BNO085, 32 kHz crystal,<br/>pull-ups, LED"]
-  B --- A["LDO, ESD"]
+  T["tip: module antenna<br/>(copper keep-out)"] --- M["top: ESP32-H2-MINI-1<br/>bottom: BNO085, crystal,<br/>pull-ups, C3-C10<br/>In2: tamper mesh"]
+  M --- A["top: LED, LDO, ESD<br/>bottom: TP1-TP3"]
   A --- J["USB-A plug"]
 ```
 
-The module is rotated so that its pin row 12–24 faces the BNO085. The GPIOs on that row
-(IO22 WAKE, IO11 RST, IO10 INT, IO5 MOSI, IO4 CS, IO12 SCK) are in the same order as the
-BNO085 pads, so the bundle routes without crossings. Pins 25–35 (USB D−/D+ on 26/27,
-UART0 on 30/31) are on the −y edge, where the ESD chip U2 sits as well. Pins 1–11 (3V3, EN,
-IO0 MISO, IO1 BOOTN) are on the +y edge. The pin map is `firmware/main/board.h`.
+Stack-up: F.Cu signals + GND pour, In1.Cu GND plane, In2.Cu tamper mesh (under the module)
+and +3V3 plane (right of it), B.Cu signals + GND pour.
+
+The BNO085 sits on the bottom under the module's pin row 12–24, so SCK, MOSI, INT and MISO
+are one via each (2.5–5 mm) between the two packages. The pin map is `firmware/main/board.h`.
+
+Tamper mesh: `gen_pcb.py` (add_mesh) draws it after routing: a single 0.15 mm line at
+0.3 mm pitch along a spanning tree of the free cells of a 0.6 mm grid, both ends at module
+pins 12/13 (IO13 drives, IO14 reads). The rest of the mesh region on In2 is GND. Each via in
+the region is a hole in the mesh; the generator prints the coverage (routed: 320 of 437 cells).
+Freerouting does not route on In2 (`panicor.rules`, layer switched off).
 
 ## Files
 
@@ -44,18 +50,17 @@ overwrites them, so either keep editing in KiCad from now on, or change `design.
 
 ## Status
 
-- Schematic: ERC clean (all severities); netlist identical to `design.py` (124 pins).
-- Board: **routed with Freerouting** (2026-11-26):
-  - 480 track segments, 31 vias;
-  - GND routed as tracks plus pours on both layers;
+- Schematic: ERC clean (all severities); netlist identical to `design.py` (115 pins).
+- Board: **routed with Freerouting** (2026-11-26), 4 layers:
+  - 51 vias; tamper mesh line 385 mm;
   - DRC 0 violations, 0 unconnected, 0 footprint/parity errors;
   - Gerber zip produced. **Not reviewed by a person yet** (checklist below).
+- RST (24.9 mm) and WAKE (20.9 mm) take detours through their pull-ups; worth shortening
+  by hand.
 - Track widths are 0.2 mm (some 0.15 mm), power included. Freerouting ignores the 0.4 mm
   power class; with about 0.1 A total (no radio) 0.2 mm on 1 oz copper is plenty.
 - USB D+ is 35.7 mm and D− 27.1 mm. At full speed (12 Mbit/s) the mismatch does not matter.
-- Size: 42.4 × 15.2 mm (the ESP32-S3-WROOM-1 board was 50.5 × 20 mm); 3 mm were added to
-  make it routable on two layers. Further reduction: the bare ESP32-H2FH4S instead of the
-  module (needs a 32 MHz crystal and RF pin handling), or 4 layers.
+- Size: 31.5 × 15.2 mm (the 2-layer module board with the BNO085 on top was 42.4 mm).
 
 ## Build the board files
 
@@ -73,7 +78,8 @@ Either:
    ```
    FREEROUTING_JAR=~/.local/share/freerouting/freerouting.jar hardware/gen/route.sh
    ```
-   then open the board in KiCad, check the result, and clean up where needed.
+   then open the board in KiCad, check the result, and clean up where needed. Results vary
+   between runs; repeat until `fab.sh` reports 0 unconnected.
 2. **Interactively in KiCad**: open `panicor.kicad_pcb`, route with `X`. Suggested order:
    1. USB D+/D−: short and parallel, from J1 via U2 to U1 pins 27/26 on the −y edge.
    2. 3V3 at 0.4 mm.
@@ -90,8 +96,8 @@ hardware/gen/fab.sh            # fails unless ERC/DRC are clean
 hardware/gen/fab.sh --preview  # PDFs, BOM, CPL from an unrouted board
 ```
 
-Upload `fab/panicor-gerber-jlcpcb.zip` to JLCPCB: 2 layers, 1.6 mm, add a stencil (top; the
-bottom only carries C3, C4, C5, R1, which are easy to solder with an iron).
+Upload `fab/panicor-gerber-jlcpcb.zip` to JLCPCB: 4 layers, 1.6 mm, tented vias, stencils
+for both sides.
 
 ## Review checklist
 
@@ -106,18 +112,20 @@ bottom only carries C3, C4, C5, R1, which are easy to solder with an iron).
 - [ ] LDO input/output capacitors next to U3; 22 µF + 100 nF next to module pin 3 (bottom).
 - [ ] Freerouting result: track run of D+/D−, the 3V3 path from U3 to module pin 3 and C3,
       vias next to the module's GND pad, nothing under the antenna.
-- [ ] Strapping: IO9 (TP2) pulled up internally, IO8 pulled up by R11, IO25 left open
+- [ ] Strapping: IO9 (TP1) pulled up internally, IO8 pulled up by R11, IO25 left open
       (JTAG source strap, ignored while `EFUSE_JTAG_SEL_ENABLE` = 0).
 - [ ] Antenna keep-out: no copper under the module antenna (radio is unused, kept for good practice).
 - [ ] Test pads reachable after potting/heat-shrink, or drop them for the final enclosure.
+- [ ] Tamper mesh on In2: continuous from pin 13 to pin 12, coverage under the BNO085.
 - [ ] Crystal load caps (18 pF) per `docs/sensor-wiring.md`.
 
 ## Assembly order (hand soldering)
 
-1. Top side with stencil and hot air / hotplate: U4 (BNO085) first, inspect, then U2, U3,
-   Y1, passives, D1; the module U1 (pads underneath, hot air) and J1 last.
-2. Measure: VBUS–GND, 3V3–GND not shorted; BNO085 pins 3/28 to GND not shorted.
-3. Bottom side with an iron: C3, C4, C5, R1.
+1. Bottom side first with stencil and hotplate: U4 (BNO085), Y1, passives. Inspect.
+2. Top side with stencil and hot air (the board now has parts underneath, so no hotplate):
+   U2, U3, passives, D1, the module U1 and J1 last.
+3. Measure: VBUS–GND, 3V3–GND not shorted; continuity of the mesh between module pins 12
+   and 13 (a few ohms) and no contact to GND.
 4. First power-up from a current-limited USB port; 3V3 present, LED off.
-5. Flash over the USB plug (USB-Serial-JTAG). If the firmware does not respond, hold TP2
+5. Flash over the USB plug (USB-Serial-JTAG). If the firmware does not respond, hold TP1
    "IO9" to GND while plugging in (ROM download mode). Then run `panicor-provision info`.

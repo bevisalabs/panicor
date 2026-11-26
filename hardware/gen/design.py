@@ -30,9 +30,11 @@ ESP_PINS = {
     "1": GND, "2": GND, "3": V3, "4": None,              # 4: NC
     "5": None, "6": None,                                # IO2 (MTMS), IO3 (MTDO)
     "7": None, "8": "EN",                                # 7: NC
-    "9": "BNO_MISO", "10": "BNO_BOOTN",                  # IO0 (FSPIQ), IO1
+    "9": "BNO_MISO", "10": "LED",                        # IO0 (FSPIQ), IO1
     "11": GND,
-    "12": "LED", "13": "TAMPER",                         # IO13, IO14 (XTAL_32K pins, no crystal fitted)
+    # IO13 drives, IO14 reads the tamper mesh line (gen_pcb.py add_mesh): both ends of one
+    # meander on In2.Cu, interleaved with a GND line (XTAL_32K pins, no crystal fitted)
+    "12": "MESH", "13": "MESH",
     "14": GND, "15": None,                               # 15: VBAT, internally on 3V3 (default)
     "16": "BNO_SCK", "17": None,                         # IO12; 17: NC
     "18": "BNO_CS", "19": "BNO_MOSI",                    # IO4, IO5 (FSPID); order matches the BNO085 pads
@@ -42,7 +44,7 @@ ESP_PINS = {
     "25": None,                                          # IO25 (strap, JTAG source; unused while JTAG_SEL_ENABLE = 0)
     "26": "USB_DN", "27": "USB_DP",                      # IO26 USB_D-, IO27 USB_D+
     "28": None, "29": None,                              # NC
-    "30": "U0RXD", "31": "U0TXD",                        # IO23 RXD0, IO24 TXD0: test pads
+    "30": None, "31": None,                              # IO23 RXD0, IO24 TXD0: console not brought out
     "32": None, "33": None, "34": None, "35": None,      # NC
     **{str(n): GND for n in range(36, 54)},              # 36-48 GND, 49 EPAD, 50-53 corner GND
 }
@@ -99,11 +101,10 @@ PARTS = [
     # Status LED (research.md 5.4): K = pad 1
     part("D1", "red", "LED", "LED_0603_1608Metric", {"1": GND, "2": "LED_A"}, "C2286", "KENTO KT-0603R"),
     R("R7", "1k", "LED", "LED_A", "C11702?", "1 kOhm 1% 0402"),
-    # Test pads (not in the BOM)
+    # Test pads (not in the BOM): IO9 to force ROM download, 3V3 and GND for measurements.
+    # Not brought out: EN, UART0 console, TAMPER (unused), BNO085 BOOTN (only pulled up).
     *[part(ref, name, "TestPoint", "TestPoint_Pad_1.0x1.0mm", {"1": net}, bom=False)
-      for ref, name, net in [("TP1", "EN", "EN"), ("TP2", "BOOT", "BOOT"), ("TP3", "TXD0", "U0TXD"),
-                             ("TP4", "RXD0", "U0RXD"), ("TP5", "GND", GND), ("TP6", "TAMPER", "TAMPER"),
-                             ("TP7", "GND", GND), ("TP8", "3V3", V3)]],
+      for ref, name, net in [("TP1", "IO9", "BOOT"), ("TP2", "GND", GND), ("TP3", "3V3", V3)]],
     # ERC drivers for nets fed from the connector (schematic only)
     part("#FLG01", "PWR_FLAG", "PWR_FLAG", "", {"1": VBUS}, bom=False, board=False),
     part("#FLG02", "PWR_FLAG", "PWR_FLAG", "", {"1": GND}, bom=False, board=False),

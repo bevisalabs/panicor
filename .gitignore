@@ -41,6 +41,7 @@ flash_encryption_key*
 /hardware/fab/
 /hardware/*.dsn
 /hardware/*.ses
+/hardware/*.rules
 /hardware/*.kicad_prl
 
 # Python bytecode

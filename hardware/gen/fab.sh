@@ -39,7 +39,10 @@ if [ "$drc_rc" != 0 ]; then
 fi
 
 echo "== outputs"
-layers="F.Cu,B.Cu,F.Paste,B.Paste,F.Silkscreen,B.Silkscreen,F.Mask,B.Mask,Edge.Cuts"
+copper="F.Cu,B.Cu"; ncu=2
+# 4-layer board when the layer table lists In1.Cu as a copper layer
+grep -q -E '"In1\.Cu" (signal|power|mixed|jumper)' "$hw/panicor.kicad_pcb" && { copper="F.Cu,In1.Cu,In2.Cu,B.Cu"; ncu=4; }
+layers="$copper,F.Paste,B.Paste,F.Silkscreen,B.Silkscreen,F.Mask,B.Mask,Edge.Cuts"
 quiet kicad-cli pcb export gerbers --layers "$layers" --use-drill-file-origin --subtract-soldermask \
     -o "$out/gerber/" "$hw/panicor.kicad_pcb"
 quiet kicad-cli pcb export drill --format excellon --excellon-units mm --excellon-separate-th \
@@ -60,7 +63,7 @@ src, dst = sys.argv[1], sys.argv[2]
 with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
     for n in sorted(os.listdir(src)):
         z.write(os.path.join(src, n), n)' "$out/gerber" "$out/panicor-gerber-jlcpcb.zip"
-    echo "upload: $out/panicor-gerber-jlcpcb.zip (2 layers, 1.6 mm, stencil with paste layers)"
+    echo "upload: $out/panicor-gerber-jlcpcb.zip ($ncu layers, 1.6 mm, stencil with paste layers)"
 else
     echo "preview only: no Gerber zip from an unrouted/failing board"
 fi
