@@ -6,7 +6,8 @@
 # Scenarios: blank INFO, enroll, locked re-provisioning, arm + motion trigger, arm + sensor
 # stall trigger, arm + SIGTERM disarm, foreign host identity, arm + device kill trigger,
 # daemon SIGKILL while armed + restart triggers, tamper mesh cut while armed + refused
-# re-arming, enrolment and arming without a project CA.
+# re-arming, enrolment and arming without a project CA, persistent device (power cycles,
+# boot jump, reconfirm, NVS erase + re-provisioning, re-enrolment, eFuse tamper marker).
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -24,6 +25,7 @@ export PANICOR_PTY_LINK="$work/tty"
 export PANICOR_SIM_MOTION="$work/motion"
 export PANICOR_SIM_STALL="$work/stall"
 export PANICOR_SIM_TAMPER="$work/tamper"
+export PANICOR_SIM_TAMPER_MARKER="$work/tamper-marker"
 
 dev_pid=""
 start_device() {
@@ -254,6 +256,88 @@ else
         || { bad "new identity (rc=$rc)"; tail -5 "$work/d-no-ca-new.log"; }
 fi
 stop_device
+
+# 10. Persistent device (PLAN.md C15): flash file (NVS survives restarts) and an eFuse-like
+#     identity key file (survives an NVS erase). Power cycles, boot jump, reconfirm, tamper
+#     flag across a restart, NVS erase + re-provisioning, admin re-enrolment, eFuse marker.
+export PANICOR_SIM_FLASH="$work/flash.bin" PANICOR_SIM_EFUSE_KEY="$work/efuse-key.bin"
+rm -f "$PANICOR_SIM_FLASH" "$PANICOR_SIM_EFUSE_KEY"
+python3 -I "$here/sim_flash.py" create "$PANICOR_SIM_FLASH" "$here/build/partition_table/partition-table.bin"
+restart_device() { stop_device; start_device; }
+enroll_p() { # $1 = log, $2.. = extra arguments
+    local log=$1; shift
+    "$bin/panicor-provision" enroll --dir "$work/pki-p" --record-dir "$work/records" \
+        --port "$PANICOR_PTY_LINK" "$@" >"$log" 2>&1
+}
+arm_disarm() { # $1 = log; returns 0 if armed and disarmed cleanly
+    arm "$work/p.toml" "$1" || return 1
+    kill -TERM "$daemon_pid"
+    wait_exit "$daemon_pid" 5
+    [ "$rc" = 0 ]
+}
+refused() { # $1 = log, $2 = expected text; returns 0 if arming failed with that text
+    if arm "$work/p.toml" "$1"; then kill "$daemon_pid"; return 1; fi
+    wait_exit "$daemon_pid" 10
+    grep -q "$2" "$1"
+}
+start_device
+"$bin/panicor-provision" init --dir "$work/pki-p" >/dev/null
+enroll_p "$work/enroll-p0.txt" && bad "eFuse-like device enrolled without --burn-ecdsa-key" \
+    || { grep -q "burn-ecdsa-key" "$work/enroll-p0.txt" && ok "eFuse-like key needs --burn-ecdsa-key"; }
+enroll_p "$work/enroll-p.txt" --burn-ecdsa-key && ok "enroll with --burn-ecdsa-key" || { bad "enroll (persistent)"; cat "$work/enroll-p.txt"; }
+sed -n '/^# panicord configuration snippet/,/^# udev rule/p' "$work/enroll-p.txt" | sed '1d;$d' >"$work/snippet.toml"
+identity=$(sed -n 's/^device_identity = "\(.*\)"/\1/p' "$work/snippet.toml")
+write_config "$work/p.toml" "$work/pki-p"
+arm_disarm "$work/d-p1.log" && ok "persistent device arms" || { bad "persistent arm"; tail -3 "$work/d-p1.log"; }
+restart_device
+arm_disarm "$work/d-p2.log" && ok "power cycle accepted (boot +1)" || { bad "power cycle"; tail -3 "$work/d-p2.log"; }
+restart_device
+restart_device
+refused "$work/d-p3.log" "powered up outside this host" && ok "two power-ups outside the host refused" \
+    || { bad "boot jump"; tail -3 "$work/d-p3.log"; }
+sleep 0.3
+"$bin/panicor-provision" reconfirm --dir "$work/pki-p" --record-dir "$work/records" --identity "$identity" \
+    --port "$PANICOR_PTY_LINK" >"$work/reconfirm.txt" 2>&1 && ok "reconfirm" || { bad "reconfirm"; cat "$work/reconfirm.txt"; }
+arm_disarm "$work/d-p4.log" && ok "arms after reconfirm" || { bad "arm after reconfirm"; tail -3 "$work/d-p4.log"; }
+if arm "$work/p.toml" "$work/d-p5.log"; then
+    touch "$PANICOR_SIM_TAMPER"
+    wait_exit "$daemon_pid" 5
+    rm -f "$PANICOR_SIM_TAMPER"
+    restart_device
+    refused "$work/d-p6.log" "tampering" && ok "tamper flag survives a restart" || { bad "tamper after restart"; tail -3 "$work/d-p6.log"; }
+else
+    bad "arming failed (persistent tamper)"
+fi
+# NVS erased (download mode) and re-provisioned by someone else: same identity, new epoch.
+stop_device
+python3 -I "$here/sim_flash.py" erase-nvs "$PANICOR_SIM_FLASH"
+start_device
+"$bin/panicor-provision" enroll --dir "$work/pki-p" --record-dir "$work/rec-other" --port "$PANICOR_PTY_LINK" \
+    >"$work/enroll-other.txt" 2>&1 || { bad "re-provisioning by someone else"; cat "$work/enroll-other.txt"; }
+refused "$work/d-p7.log" "reset since enrolment" && ok "erased and re-provisioned device refused (new epoch)" \
+    || { bad "reset not detected"; tail -3 "$work/d-p7.log"; }
+# The admin erases and re-enrols it.
+stop_device
+python3 -I "$here/sim_flash.py" erase-nvs "$PANICOR_SIM_FLASH"
+start_device
+enroll_p "$work/enroll-p2.txt" && grep -q "re-enrolled" "$work/enroll-p2.txt" && grep -q "enrol count 2" "$work/enroll-p2.txt" \
+    && ok "re-enrolment of the same identity (enrol count 2)" || { bad "re-enrolment"; cat "$work/enroll-p2.txt"; }
+arm_disarm "$work/d-p8.log" && ok "arms after re-enrolment" || { bad "arm after re-enrolment"; tail -3 "$work/d-p8.log"; }
+# eFuse tamper marker: enrolment needs --accept-tampered.
+touch "$PANICOR_SIM_TAMPER_MARKER"
+stop_device
+python3 -I "$here/sim_flash.py" erase-nvs "$PANICOR_SIM_FLASH"
+start_device
+enroll_p "$work/enroll-p3.txt" && bad "marked device enrolled without --accept-tampered" \
+    || { grep -q "accept-tampered" "$work/enroll-p3.txt" && ok "eFuse tamper marker needs --accept-tampered"; }
+stop_device
+python3 -I "$here/sim_flash.py" erase-nvs "$PANICOR_SIM_FLASH"
+start_device
+enroll_p "$work/enroll-p4.txt" --accept-tampered && arm_disarm "$work/d-p9.log" \
+    && ok "marked device arms after --accept-tampered" || { bad "accept-tampered"; cat "$work/enroll-p4.txt"; }
+rm -f "$PANICOR_SIM_TAMPER_MARKER"
+stop_device
+unset PANICOR_SIM_FLASH PANICOR_SIM_EFUSE_KEY
 
 # 9. Tamper mesh cut while armed -> SENSOR_FAULT (tamper) -> trigger; the flag is permanent,
 #    so the next arm is refused. Last, because it disables the device for good.

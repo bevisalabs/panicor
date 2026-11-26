@@ -505,6 +505,19 @@ flowchart LR
            re-enrolment.
   - Breaks: every enrolled device must be re-enrolled with a new CA; panicord config
     format changes (`device_identity`, `device_epoch`); protocol v4.
+- [ ] C15. **More simulation** (requested 2026-11-26).
+  1. [x] Linux test device with persistent state: `PANICOR_SIM_FLASH` maps a fixed flash file
+         (created by `sim_flash.py`, which can also erase the NVS partition like ROM download
+         mode); `PANICOR_SIM_EFUSE_KEY` keeps the identity key in a separate file with eFuse
+         semantics (GENKEY needs the burn confirmation, never replaced, survives an NVS
+         erase). Interop: power cycle accepted, boot jump refused, reconfirm, NVS erase +
+         re-provisioning refused ("reset"), admin re-enrolment, tamper flag across restarts,
+         eFuse tamper marker needs `--accept-tampered`. Done 2026-11-26: interop 32/32 (13 new).
+  2. [ ] BNO085 driver against an emulated sensor: the protocol part of `bno08x.c` moves to a
+         portable core (`bno08x_core.c`, transport callbacks); the ESP32 port keeps GPIO,
+         SPI and the interrupt. Host unit tests with a fake SHTP hub (virtual time, delayed
+         reset, report stream, sleep, WAKE/PS0 strap check): stale power-up messages,
+         software reset, reset cause, sleep/wake, hardware reset variant, dead sensor.
 - [ ] C8. **Tests**:
   - `cargo test --workspace`;
   - `make -C firmware/components/panicor_core/test`;

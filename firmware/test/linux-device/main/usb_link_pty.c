@@ -32,8 +32,11 @@ static pc_frame_t s_frame;
 esp_err_t usb_link_init(TaskHandle_t consumer)
 {
     (void)consumer;
-    /* The emulated flash lives in an mkstemp file; unlink it now that it is mapped. */
-    unlink(esp_partition_get_file_mmap_ctrl_act()->flash_file_name);
+    /* The emulated flash lives in an mkstemp file; unlink it now that it is mapped (not a
+     * persistent PANICOR_SIM_FLASH file, see linux_shims.c). */
+    if (!getenv("PANICOR_SIM_FLASH")) {
+        unlink(esp_partition_get_file_mmap_ctrl_act()->flash_file_name);
+    }
 
     const char *link = getenv("PANICOR_PTY_LINK");
     ESP_RETURN_ON_FALSE(link, ESP_ERR_INVALID_ARG, TAG, "PANICOR_PTY_LINK not set");
