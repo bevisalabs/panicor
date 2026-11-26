@@ -249,6 +249,23 @@ flowchart LR
   - Filled in with C4/C6 on 2026-11-26: H2 GPIO numbers, the release configuration
     (Secure Boot RSA-3072) and the board docs (`hardware/README.md`, `BOM.md`,
     `research.md` §0).
+- [ ] C9. **Bare ESP32-H2FH4S instead of the MINI-1 module** (2 layers, tried 2026-11-26,
+      branch `h2-bare-chip`):
+  - Done there:
+    - QFN32 footprint (KiCad = Espressif pads), 32 MHz crystal with 24 nH and load caps,
+      decoupling per the ESP32-H2 reference schematic, ANT open (allowed by the design
+      guidelines when the radio is never started), IO9 pull-up;
+    - GPIOs re-mapped to the QFN pin order;
+    - 37 × 15.2 mm.
+  - Result: Freerouting leaves **12 connections open** (mostly GND, plus 3V3, USB, a few
+    signals). DRC is otherwise clean. Not ready for fabrication.
+  - Generator fixes found on the way (on that branch):
+    - KiCad exports every net to the DSN with 0.2/0.2 mm instead of the net classes;
+      `gen_pcb.py` now rewrites that to 0.15/0.127;
+    - minimum track 0.1 mm (JLCPCB);
+    - GND stitching vias.
+  - Open decision: keep the MINI-1 board, switch the bare chip to 4 layers, or finish the
+    2-layer bare chip by hand in KiCad.
 - [ ] C8. **Tests**:
   - `cargo test --workspace`;
   - `make -C firmware/components/panicor_core/test`;
