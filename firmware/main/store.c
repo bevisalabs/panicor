@@ -104,3 +104,16 @@ esp_err_t store_get_pubkey(uint8_t pub[STORE_PUBKEY_LEN])
 {
     return get_fixed("pubkey", pub, STORE_PUBKEY_LEN);
 }
+
+esp_err_t store_set_tampered(void)
+{
+    ESP_RETURN_ON_ERROR(nvs_set_u8(s_nvs, "tampered", 1), TAG, "set");
+    return nvs_commit(s_nvs);
+}
+
+bool store_tampered(void)
+{
+    /* Any stored value counts, so a damaged entry does not read as "not tampered". */
+    uint8_t v = 0;
+    return nvs_get_u8(s_nvs, "tampered", &v) == ESP_OK;
+}

@@ -334,9 +334,39 @@ flowchart LR
         type is ignored, and a wire keep-out also blocks vias.
   - [x] Routed: DRC 0/0, SCK 2.8 mm, MOSI 2.6, INT 2.5, MISO 5.0 mm (1 via each); RST
         24.9 mm and WAKE 20.9 mm (Freerouting detours through the pull-ups, under the mesh).
-  - [ ] Firmware mesh check (C10 e): random pattern on IO13, read on IO14, at boot and
-        periodically; latch the tamper flag in encrypted NVS; optional ADC resistance check
-        (about 2.4 Ω at 0.5 oz inner copper).
+  - [x] **Firmware mesh check** (C10 e), requested 2026-11-26. Goal: detect a cut or a
+        short of the In2 mesh line, at boot and continuously, latch it permanently and make
+        the host see it (refuse to arm, trigger while armed).
+    1. [x] `panicor_core/pc_mesh.c` (portable, unit-tested): one check = 32 random bits; for
+           each bit drive OUT (IO13), set the IN (IO14) pull to the opposite level, settle
+           ~5 µs, read IN. Any mismatch = fail. An open line reads the pull, a short to GND
+           or 3V3 reads a constant, a pattern from elsewhere does not match the random bits.
+           IO is a callback struct, so tests run on the host (`make -C .../test`) with fakes
+           for intact, open, short to GND, short to 3V3, stuck pattern.
+    2. [x] `main/tamper.c` (ESP32): GPIO setup (OUT push-pull at the weakest drive strength,
+           IN input with switchable pull), `tamper_check()`, an esp_timer every 200 ms. A
+           failed check is repeated once right away (ESD glitch); two fails latch.
+           Compiled only where `board.h` defines the mesh pins (`BOARD_HAS_MESH`; not the C6
+           map) and `CONFIG_PANICOR_TAMPER_MESH` is set (default y, forced on in release).
+    3. [x] Persistent flag: `store_set_tampered()` / `store_tampered()` in NVS (encrypted in
+           release). Never cleared by firmware; only erasing NVS (re-provisioning) clears it.
+           Checked at boot before the link starts.
+    4. [x] Reporting:
+           - session start while tampered: STATUS result 3 `TAMPERED` (new), the sensor is not
+             started, so the host cannot arm;
+           - during a session: SENSOR_FAULT with new `reasons` bit 7 `tamper` (latched like the
+             other faults; the host fires while armed).
+    5. [x] Protocol (additive, version stays 2): `docs/protocol.md`, `docs/test-vectors/gen.py`
+           (STATUS tampered, TELEMETRY with bit 7), C and Rust codecs, `reason::describe`,
+           STATUS text; panicor-sim gets a tamper switch; host test that arming fails on
+           TAMPERED; linux-device `sensor_sim.c` gets the same hook; `run-interop.sh`.
+    6. [x] Docs: hardening/threat notes, `sensor-wiring.md` (devkit: wire IO13 to IO14 or
+           switch the option off), HISTORY.md entry (security feature).
+    - Done 2026-11-26: unit tests 788 checks, `cargo test` and clippy clean, interop 14/14
+      (new: mesh cut while armed -> trigger, tampered device refuses to arm), firmware builds
+      H2, H2 release (option forced on), H2 swkey, C6 (no mesh: no-op). Not yet on hardware.
+    - Not done: ADC resistance check (the line is about 2.4 Ω; the ESP32 ADC cannot resolve a
+      bypass without an extra current source), monitoring while unpowered (no battery).
   - [ ] Hand-shorten RST/WAKE; tented vias in the fab order; review checklist.
 - [ ] C8. **Tests**:
   - `cargo test --workspace`;

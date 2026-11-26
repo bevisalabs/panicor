@@ -20,6 +20,11 @@ esp_err_t sensor_start(const pc_config_t *cfg);
 
 void sensor_stop(void);
 
+/* The tamper mesh failed (tamper.c), now or at an earlier boot. Latches SENSOR_FAULT with
+ * PC_REASON_TAMPER in a running session; every later sensor_start() returns
+ * ESP_ERR_INVALID_STATE without starting the sensor. Safe to call from any task. */
+void sensor_tamper(void);
+
 /* Fill the detection fields of `t` and reset the per-frame aggregates. Also checks the
  * sensor timeout, so a stalled sensor task cannot hide a fault. */
 void sensor_snapshot(pc_telemetry_t *t);

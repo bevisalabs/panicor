@@ -9,6 +9,7 @@
 #include "pc_app.h"
 #include "pc_detect.h"
 #include "pc_link.h"
+#include "pc_mesh.h"
 
 #ifndef VECTORS_PATH
 #error "VECTORS_PATH must point to docs/test-vectors/vectors.txt"
@@ -185,10 +186,13 @@ static void test_messages(void)
     pc_status_t s = {.result = 0, .firmware = {1, 2, 3}};
     pc_config_encode(&want, s.config_echo);
     CHECK(pc_msg_status(&s, enc) == (size_t)n && memcmp(enc, v, (size_t)n) == 0);
+    n = load_vector("msg_status_tampered", v, sizeof(v));
+    s.result = PC_STATUS_TAMPERED;
+    CHECK(pc_msg_status(&s, enc) == (size_t)n && memcmp(enc, v, (size_t)n) == 0);
 
     /* TELEMETRY: decode, compare fields, re-encode. */
-    static const char *const tv[] = {"msg_telemetry", "msg_telemetry_motion"};
-    for (int i = 0; i < 2; i++) {
+    static const char *const tv[] = {"msg_telemetry", "msg_telemetry_motion", "msg_telemetry_tamper"};
+    for (int i = 0; i < 3; i++) {
         n = load_vector(tv[i], v, sizeof(v));
         CHECK(n == 2 + PC_TELEMETRY_LEN && v[0] == PC_MSG_TELEMETRY && v[1] == PC_TELEMETRY_LEN);
         pc_telemetry_t t;
@@ -199,9 +203,11 @@ static void test_messages(void)
             CHECK(t.samples == 2 && t.orientation_max_mdeg == 7800);
             CHECK(t.gyro_mrad_s[0] == -5 && t.accel_mm_s2[1] == -200 && t.mag_cut[1] == -1250);
             CHECK(t.rotation_q14[2] == 16383 && t.rotation_q14[3] == -1);
-        } else {
+        } else if (i == 1) {
             CHECK(t.state == PC_STATE_MOTION && t.reasons == (PC_REASON_GYRO | PC_REASON_TILT));
             CHECK(t.tilt_max_mdeg == 4100 && t.rotation_q14[3] == 16380);
+        } else {
+            CHECK(t.state == PC_STATE_SENSOR_FAULT && t.reasons == PC_REASON_TAMPER);
         }
     }
 }
@@ -527,6 +533,76 @@ static void test_sh2(void)
     CHECK(sh2_parse_input_reports(c, 0, &v, NULL, NULL) == 0);
 }
 
+/* ---------- tamper mesh ---------- */
+
+enum { LINE_INTACT, LINE_OPEN, LINE_GND, LINE_VCC, LINE_REPLAY, LINE_GLITCH_ONCE };
+
+typedef struct {
+    int mode;
+    int out, pull;
+    int reads;
+    uint32_t replay;   /* LINE_REPLAY: an attacker feeds IN with this pattern */
+    int glitches;      /* LINE_GLITCH_ONCE: number of reads still to corrupt */
+} fake_line_t;
+
+static void fl_drive(void *ctx, int level) { ((fake_line_t *)ctx)->out = level; }
+static void fl_pull(void *ctx, int level) { ((fake_line_t *)ctx)->pull = level; }
+static void fl_settle(void *ctx) { (void)ctx; }
+
+static int fl_read(void *ctx)
+{
+    fake_line_t *l = ctx;
+    int i = l->reads++;
+    switch (l->mode) {
+    case LINE_OPEN: return l->pull;
+    case LINE_GND: return 0;
+    case LINE_VCC: return 1;
+    case LINE_REPLAY: return i < 32 ? (int)((l->replay >> i) & 1u) : i == 32;
+    case LINE_GLITCH_ONCE:
+        if (l->glitches > 0) {
+            l->glitches--;
+            return !l->out;
+        }
+        return l->out;
+    default: return l->out;
+    }
+}
+
+static int mesh_run(int mode, uint32_t p1, uint32_t p2, uint32_t replay, int glitches, fake_line_t *out)
+{
+    fake_line_t l = {.mode = mode, .out = 1, .pull = 1, .replay = replay, .glitches = glitches};
+    pc_mesh_io_t io = {&l, fl_drive, fl_pull, fl_read, fl_settle};
+    int ok = pc_mesh_verify(&io, p1, p2);
+    if (out) {
+        *out = l;
+    }
+    return ok;
+}
+
+static void test_mesh(void)
+{
+    static const uint32_t pats[] = {0x00000000u, 0xffffffffu, 0xa5c3e17bu, 0x12345678u};
+    for (size_t i = 0; i < sizeof(pats) / sizeof(pats[0]); i++) {
+        uint32_t p = pats[i];
+        fake_line_t l;
+        CHECK(mesh_run(LINE_INTACT, p, ~p, 0, 0, &l));
+        CHECK(l.reads == 34);              /* no retry needed */
+        CHECK(l.out == 0 && l.pull == 0);  /* left quiet */
+        /* An open line or one tied to a rail fails even for all-0 / all-1 patterns. */
+        CHECK(!mesh_run(LINE_OPEN, p, ~p, 0, 0, NULL));
+        CHECK(!mesh_run(LINE_GND, p, ~p, 0, 0, NULL));
+        CHECK(!mesh_run(LINE_VCC, p, ~p, 0, 0, NULL));
+        CHECK(mesh_run(LINE_OPEN, p, ~p, 0, 0, &l) == 0 && l.reads == 68); /* constant time */
+    }
+    /* A recorded pattern does not match fresh random bits ... */
+    CHECK(!mesh_run(LINE_REPLAY, 0x9e3779b9u, 0x7f4a7c15u, 0x12345678u, 0, NULL));
+    /* ... but would match the very same bits (why the pattern must be random every time). */
+    CHECK(mesh_run(LINE_REPLAY, 0x12345678u, 0x12345678u, 0x12345678u, 0, NULL));
+    /* One glitched read is retried; a fault in both passes is a tamper event. */
+    CHECK(mesh_run(LINE_GLITCH_ONCE, 0x0f0f0f0fu, 0xf0f0f0f0u, 0, 1, NULL));
+    CHECK(!mesh_run(LINE_GLITCH_ONCE, 0x0f0f0f0fu, 0xf0f0f0f0u, 0, 35, NULL));
+}
+
 int main(void)
 {
     test_link_vectors();
@@ -542,6 +618,7 @@ int main(void)
     test_detect_fault();
     test_detect_nan();
     test_sh2();
+    test_mesh();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

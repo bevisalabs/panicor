@@ -21,6 +21,7 @@
 | Reflashing malicious firmware that uses the eFuse key | Secure Boot v2 (only signed images run), flash encryption, JTAG off, secure download mode |
 | Reading the provisioning data from flash | Flash encryption and NVS encryption |
 | Re-provisioning a stolen dongle over USB | `COMMIT` is final: provisioning mode refuses after commit; there is no USB command to undo it |
+| Opening the potted dongle to feed the SoC fake sensor data | BNO085 under the module (bus = one via per signal between the packages) and a tamper mesh on an inner layer around it (PCB `h2-module-bottom-bno`). The firmware drives a random pattern through the mesh at boot and every 200 ms; a cut or short latches SENSOR_FAULT (tamper) while armed and is stored permanently in NVS, so the device refuses all later sessions (STATUS "tampered") |
 | Accidental key burn during enrolment | GENKEY needs the "burn confirmed" flag (`enroll --burn-ecdsa-key`); the device refuses without it, and an existing key is never replaced |
 
 Remaining risks:
@@ -36,6 +37,12 @@ Remaining risks:
   peripheral produce a wrong TLS signature is VERIFY (H2 errata sheet, `PLAN.md` C0). A wrong
   signature only fails a handshake (arming fails, systemd retries); it cannot make a forged
   device pass.
+- **Tamper mesh limits.** There is no battery: while unplugged nothing is checked, and the
+  next boot only sees damage that is still there. A carefully bridged or repaired line passes
+  (no resistance measurement: the ~2.4 Ω line is below what the ADC resolves), and every via
+  in the region is a hole in the mesh. Opaque hard potting makes both much harder. The flag
+  lives in NVS: erasing NVS clears it, but also removes the provisioning, so the host pin
+  check fails.
 - **Software keystore** (development only): the key is in flash. With flash and NVS encryption
   it is protected against flash readout, but not against code running on the chip.
 - **The host is the trust anchor.** `panicord` runs as root; `/etc/panicor/host.key` must be

@@ -77,4 +77,11 @@ fn message_vectors() {
     let Message::Telemetry(t) = one_message("msg_telemetry_motion") else { panic!() };
     assert_eq!(t.state, DeviceState::Motion);
     assert_eq!(t.reasons, panicor_proto::app::reason::GYRO | panicor_proto::app::reason::TILT);
+
+    let Message::Status(s) = one_message("msg_status_tampered") else { panic!() };
+    assert_eq!(s.result, panicor_proto::app::status_result::TAMPERED);
+    let Message::Telemetry(t) = one_message("msg_telemetry_tamper") else { panic!() };
+    assert_eq!(t.state, DeviceState::SensorFault);
+    assert_eq!(t.reasons, panicor_proto::app::reason::TAMPER);
+    assert_eq!(panicor_proto::app::reason::describe(t.reasons), "tamper");
 }

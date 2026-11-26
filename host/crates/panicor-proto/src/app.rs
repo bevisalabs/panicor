@@ -92,12 +92,15 @@ pub mod status_result {
     pub const OK: u8 = 0;
     pub const INVALID_CONFIG: u8 = 1;
     pub const SENSOR_NOT_READY: u8 = 2;
+    /// The tamper mesh was cut or shorted at some point; the device never arms again.
+    pub const TAMPERED: u8 = 3;
 
     pub fn describe(r: u8) -> &'static str {
         match r {
             OK => "ok",
             INVALID_CONFIG => "device rejected the configuration",
             SENSOR_NOT_READY => "sensor not ready",
+            TAMPERED => "device reports tampering (mesh cut or shorted); do not trust it",
             _ => "unknown result",
         }
     }
@@ -160,11 +163,12 @@ pub mod reason {
     pub const SENSOR_TIMEOUT: u8 = 1 << 4;
     pub const SENSOR_RESET: u8 = 1 << 5;
     pub const SENSOR_ERROR: u8 = 1 << 6;
+    pub const TAMPER: u8 = 1 << 7;
 
     pub fn describe(bits: u8) -> String {
-        const NAMES: [&str; 7] =
-            ["gyro", "accel", "tilt", "orientation", "sensor-timeout", "sensor-reset", "sensor-error"];
-        let v: Vec<&str> = (0..7).filter(|i| bits & (1 << i) != 0).map(|i| NAMES[i]).collect();
+        const NAMES: [&str; 8] =
+            ["gyro", "accel", "tilt", "orientation", "sensor-timeout", "sensor-reset", "sensor-error", "tamper"];
+        let v: Vec<&str> = (0..8).filter(|i| bits & (1 << i) != 0).map(|i| NAMES[i]).collect();
         if v.is_empty() { "none".into() } else { v.join(",") }
     }
 }

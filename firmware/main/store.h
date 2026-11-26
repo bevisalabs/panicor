@@ -35,3 +35,8 @@ esp_err_t store_get_sw_key(uint8_t d[32]);
 #define STORE_PUBKEY_LEN 65
 esp_err_t store_set_pubkey(const uint8_t pub[STORE_PUBKEY_LEN]);
 esp_err_t store_get_pubkey(uint8_t pub[STORE_PUBKEY_LEN]);
+
+/* Tamper flag (tamper.c). Set once, never cleared by the firmware: only erasing NVS, which
+ * also removes the provisioning, resets it. */
+esp_err_t store_set_tampered(void);
+bool store_tampered(void);

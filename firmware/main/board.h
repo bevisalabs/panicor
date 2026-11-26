@@ -49,6 +49,7 @@
 /* Tamper mesh (hardware/gen/gen_pcb.py add_mesh): one meander line on In2.Cu under the module
  * and the BNO085, surrounded by a GND fill. Drive a random pattern on OUT and read it back on
  * IN: a cut line (open) or contact with GND (short) changes the read-back. */
+#define BOARD_HAS_MESH          1
 #define BOARD_MESH_OUT          GPIO_NUM_13   /* MINI-1 pin 12 */
 #define BOARD_MESH_IN           GPIO_NUM_14   /* MINI-1 pin 13 */
 

@@ -271,7 +271,10 @@ static int serve(tls_t *t)
         st.result = PC_STATUS_INVALID_CONFIG;
     } else {
         atomic_store(&s_latched, false);
-        st.result = sensor_start(&cfg) == ESP_OK ? PC_STATUS_OK : PC_STATUS_SENSOR_NOT_READY;
+        esp_err_t err = sensor_start(&cfg);
+        st.result = err == ESP_OK                  ? PC_STATUS_OK
+                    : err == ESP_ERR_INVALID_STATE ? PC_STATUS_TAMPERED
+                                                   : PC_STATUS_SENSOR_NOT_READY;
     }
     uint8_t msg[2 + PC_STATUS_LEN];
     r = write_all(t, msg, pc_msg_status(&st, msg));

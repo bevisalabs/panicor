@@ -1,5 +1,6 @@
 #include "sensor.h"
 
+#include <stdatomic.h>
 #include <string.h>
 
 #include "board.h"
@@ -32,6 +33,7 @@ static bool s_running;
 static pc_detect_t s_det;
 static sh2_values_t s_vals;
 static int64_t s_last_sample_us;
+static atomic_bool s_tampered;
 
 /* Called with s_lock held. Returns true if the state just latched. */
 static bool latch_check(pc_state_t before)
@@ -216,6 +218,9 @@ static esp_err_t command(int cmd)
 
 esp_err_t sensor_start(const pc_config_t *cfg)
 {
+    if (atomic_load(&s_tampered)) {
+        return ESP_ERR_INVALID_STATE;
+    }
     s_cfg = *cfg;
     return command(CMD_START);
 }
@@ -223,6 +228,12 @@ esp_err_t sensor_start(const pc_config_t *cfg)
 void sensor_stop(void)
 {
     command(CMD_STOP);
+}
+
+void sensor_tamper(void)
+{
+    atomic_store(&s_tampered, true);
+    fault(PC_REASON_TAMPER);
 }
 
 void sensor_snapshot(pc_telemetry_t *t)

@@ -89,7 +89,7 @@ At least one of the four thresholds must be non-zero.
 
 | Offset | Type | Field |
 |---|---|---|
-| 0 | u8 | `result`: 0 ok, 1 invalid config, 2 sensor not ready |
+| 0 | u8 | `result`: 0 ok, 1 invalid config, 2 sensor not ready, 3 tampered |
 | 1 | u8×3 | firmware version major, minor, patch |
 | 4 | 28 | echo of the CONFIG body as the device applied it |
 
@@ -112,7 +112,7 @@ At least one of the four thresholds must be non-zero.
 | 64 | i16×4 | latest rotation vector, Q14 (i, j, k, real) |
 
 `reasons` bits: 0 gyro, 1 accel, 2 tilt, 3 orientation, 4 sensor timeout, 5 sensor reset,
-6 sensor error.
+6 sensor error, 7 tamper.
 
 ### Session flow
 
@@ -150,6 +150,10 @@ Device rules:
   normalised mean of the rotation vectors.
 - No sensor report for `sensor_timeout_ms`, or an unexpected sensor reset, latches
   SENSOR_FAULT.
+- Tamper mesh (boards with a mesh, `docs/hardening.md`): a failed mesh check latches
+  SENSOR_FAULT with reason `tamper` and is stored permanently on the device. From then on
+  every session gets STATUS result 3 (tampered) and the sensor is not started, so the host
+  cannot arm.
 
 Host rules while armed, each of which is a trigger:
 

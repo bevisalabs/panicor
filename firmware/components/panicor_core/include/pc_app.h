@@ -16,7 +16,7 @@ enum { PC_MSG_TELEMETRY = 0x01, PC_MSG_STATUS = 0x02, PC_MSG_CONFIG = 0x10 };
 #define PC_TELEMETRY_LEN 72
 #define PC_MSG_MAX (2 + PC_TELEMETRY_LEN)
 
-enum { PC_STATUS_OK = 0, PC_STATUS_INVALID_CONFIG = 1, PC_STATUS_SENSOR_NOT_READY = 2 };
+enum { PC_STATUS_OK = 0, PC_STATUS_INVALID_CONFIG = 1, PC_STATUS_SENSOR_NOT_READY = 2, PC_STATUS_TAMPERED = 3 };
 
 typedef enum {
     PC_STATE_BASELINE = 0,
@@ -33,6 +33,7 @@ enum {
     PC_REASON_SENSOR_TIMEOUT = 1 << 4,
     PC_REASON_SENSOR_RESET = 1 << 5,
     PC_REASON_SENSOR_ERROR = 1 << 6,
+    PC_REASON_TAMPER = 1 << 7, /* tamper mesh cut or shorted (PLAN.md C11) */
 };
 
 typedef struct {

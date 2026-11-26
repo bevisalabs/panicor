@@ -2,7 +2,8 @@
  * real detection code (pc_detect.c).
  *
  * Environment: PANICOR_SIM_MOTION - while a file exists at this path, the gyro reads
- * 2 rad/s. PANICOR_SIM_STALL - while it exists, no samples are produced (sensor timeout). */
+ * 2 rad/s. PANICOR_SIM_STALL - while it exists, no samples are produced (sensor timeout).
+ * Tamper: see tamper_sim.c. */
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +25,7 @@ static atomic_bool s_running;
 static pc_config_t s_cfg;
 static pc_detect_t s_det;
 static int64_t s_last_sample_us;
+static atomic_bool s_tampered;
 
 static bool exists(const char *env)
 {
@@ -85,6 +87,9 @@ esp_err_t sensor_init(void (*on_latch)(void))
 
 esp_err_t sensor_start(const pc_config_t *cfg)
 {
+    if (atomic_load(&s_tampered)) {
+        return ESP_ERR_INVALID_STATE;
+    }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_cfg = *cfg;
     pc_detect_init(&s_det, cfg);
@@ -97,6 +102,22 @@ esp_err_t sensor_start(const pc_config_t *cfg)
 void sensor_stop(void)
 {
     atomic_store(&s_running, false);
+}
+
+void sensor_tamper(void)
+{
+    atomic_store(&s_tampered, true);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool notify = false;
+    if (atomic_load(&s_running)) {
+        pc_state_t before = s_det.state;
+        pc_detect_fault(&s_det, PC_REASON_TAMPER);
+        notify = !latched(before) && latched(s_det.state);
+    }
+    xSemaphoreGive(s_lock);
+    if (notify) {
+        s_on_latch();
+    }
 }
 
 void sensor_snapshot(pc_telemetry_t *t)

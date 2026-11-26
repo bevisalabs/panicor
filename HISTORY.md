@@ -2,6 +2,22 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2026-11-26 — Tamper mesh check (PCB variant `h2-module-bottom-bno`)
+
+**Before:** nothing detected someone opening the potted dongle while it was not armed and
+wiring an emulator to the BNO085 bus (the BNO085 has no authentication).
+
+**Now:**
+- The board has a tamper mesh: one long line on In2.Cu under the module and the BNO085, from
+  IO13 to IO14.
+- The firmware (`tamper.c`, `pc_mesh.c`) drives a random 32-bit pattern plus fixed 1/0
+  through it at boot and every 200 ms. The IN pull is set opposite to every bit, so opens,
+  shorts to a rail and replayed patterns fail; a failed check is retried once against
+  glitches.
+- A failure stores a flag in NVS that the firmware never clears. It latches SENSOR_FAULT
+  with the new reason bit 7 `tamper` (the armed host fires) and makes every later session
+  answer STATUS 3 `tampered` (the host refuses to arm).
+
 ## 2026-11-26 — Device key moves from the ATECC608B to the ESP32-H2 eFuse ECDSA key
 
 **Before:** ESP32-S3 with the P-256 device key in an ATECC608B Trust&Go on I2C. Trust&Go has

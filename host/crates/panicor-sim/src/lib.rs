@@ -35,6 +35,8 @@ pub enum Command {
     Motion,
     /// Next TELEMETRY reports SENSOR_FAULT.
     SensorFault,
+    /// Next TELEMETRY reports SENSOR_FAULT with the tamper reason (mesh cut while running).
+    Tamper,
     /// Keep the session open but stop sending TELEMETRY.
     Stall,
     /// Skip one sequence number.
@@ -60,6 +62,8 @@ pub struct Quirks {
     pub reject_config: bool,
     /// Never leave BASELINE.
     pub stuck_in_baseline: bool,
+    /// The tamper flag is latched: STATUS result is "tampered".
+    pub tampered: bool,
 }
 
 /// Device-side persistent state (what the firmware keeps in NVS / secure element).
@@ -425,9 +429,15 @@ impl Device {
         if self.quirks.bad_echo {
             echo[4] ^= 1;
         }
-        let result = if valid { status_result::OK } else { status_result::INVALID_CONFIG };
+        let result = if self.quirks.tampered {
+            status_result::TAMPERED
+        } else if valid {
+            status_result::OK
+        } else {
+            status_result::INVALID_CONFIG
+        };
         s.send(&Message::Status(Status { result, firmware: FIRMWARE, config_echo: echo }))?;
-        if !valid {
+        if result != status_result::OK {
             // Like the firmware: keep the session until the host hangs up, so the STATUS is
             // not lost when the transport goes away.
             let _ = s.recv(Instant::now() + Duration::from_secs(5));
@@ -458,6 +468,11 @@ impl Device {
                     Ok(Command::SensorFault) => {
                         state = DeviceState::SensorFault;
                         reasons |= reason::SENSOR_TIMEOUT;
+                        send_now = true;
+                    }
+                    Ok(Command::Tamper) => {
+                        state = DeviceState::SensorFault;
+                        reasons |= reason::TAMPER;
                         send_now = true;
                     }
                     Ok(Command::Stall) => stalled = true,

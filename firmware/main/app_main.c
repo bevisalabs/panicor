@@ -13,6 +13,7 @@
 #include "provision.h"
 #include "rng.h"
 #include "sensor.h"
+#include "tamper.h"
 #include "session.h"
 #include "store.h"
 #include "usb_link.h"
@@ -145,6 +146,8 @@ void app_main(void)
         ESP_LOGE(TAG, "keystore unavailable: %s", esp_err_to_name(ks));
     }
     ESP_ERROR_CHECK(sensor_init(session_notify_latch));
+    /* Before the link starts: a tampered device must never answer a session with OK. */
+    tamper_init();
 
     TaskHandle_t link;
     BaseType_t ok = xTaskCreate(link_task, "link", 8192, NULL, 5, &link);

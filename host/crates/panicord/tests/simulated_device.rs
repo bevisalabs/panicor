@@ -186,6 +186,11 @@ fn sensor_fault_triggers() {
 }
 
 #[test]
+fn tamper_while_armed_triggers() {
+    expect_trigger("tamper", Command::Tamper, Reason::SensorFault);
+}
+
+#[test]
 fn silence_triggers_timeout() {
     expect_trigger("stall", Command::Stall, Reason::Timeout);
 }
@@ -272,6 +277,12 @@ fn unprovisioned_device_refuses() {
 fn config_echo_mismatch_refuses() {
     let e = expect_arm_failure("bad-echo", TestPki::device_store, Quirks { bad_echo: true, ..Default::default() }, None);
     assert!(e.contains("different configuration"), "{e}");
+}
+
+#[test]
+fn tampered_device_refuses() {
+    let e = expect_arm_failure("tampered", TestPki::device_store, Quirks { tampered: true, ..Default::default() }, None);
+    assert!(e.contains("tampering"), "{e}");
 }
 
 #[test]

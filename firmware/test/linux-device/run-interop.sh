@@ -4,7 +4,8 @@
 # this project built (idf.py build here).
 #
 # Scenarios: blank INFO, enroll, locked re-provisioning, arm + motion trigger, arm + sensor
-# stall trigger, arm + SIGTERM disarm, foreign host identity, arm + device kill trigger.
+# stall trigger, arm + SIGTERM disarm, foreign host identity, arm + device kill trigger,
+# tamper mesh cut while armed + refused re-arming.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -21,6 +22,7 @@ mkdir -p "$work"
 export PANICOR_PTY_LINK="$work/tty"
 export PANICOR_SIM_MOTION="$work/motion"
 export PANICOR_SIM_STALL="$work/stall"
+export PANICOR_SIM_TAMPER="$work/tamper"
 
 dev_pid=""
 start_device() {
@@ -197,6 +199,33 @@ if arm "$work/panicor.toml" "$work/d-kill.log"; then
     [ "$rc" = 3 ] && ok "device gone -> trigger" || { bad "device gone (rc=$rc)"; tail -5 "$work/d-kill.log"; }
 else
     bad "arming failed (kill)"; cat "$work/d-kill.log"
+fi
+
+# 9. Tamper mesh cut while armed -> SENSOR_FAULT (tamper) -> trigger; the flag is permanent,
+#    so the next arm is refused. Last, because it disables the device for good.
+#    The emulated flash is fresh after a restart, so the device is enrolled again first.
+start_device
+"$bin/panicor-provision" init --dir "$work/pki-t" >/dev/null
+"$bin/panicor-provision" enroll --dir "$work/pki-t" --port "$PANICOR_PTY_LINK" >"$work/enroll-t.txt" 2>&1 \
+    || { bad "enroll (tamper)"; cat "$work/enroll-t.txt"; }
+sed -n '/^# panicord configuration snippet/,/^# udev rule/p' "$work/enroll-t.txt" | sed '1d;$d' >"$work/snippet.toml"
+write_config "$work/tamper.toml" "$work/pki-t"
+if arm "$work/tamper.toml" "$work/d-tamper.log"; then
+    touch "$PANICOR_SIM_TAMPER"
+    wait_exit "$daemon_pid" 5
+    [ "$rc" = 3 ] && grep -q "sensor fault: tamper" "$work/d-tamper.log" && ok "mesh cut -> trigger" \
+        || { bad "tamper trigger (rc=$rc)"; tail -5 "$work/d-tamper.log"; }
+else
+    bad "arming failed (tamper)"; cat "$work/d-tamper.log"
+fi
+rm -f "$PANICOR_SIM_TAMPER"
+if arm "$work/tamper.toml" "$work/d-tampered.log"; then
+    bad "tampered device armed"
+    kill "$daemon_pid"
+else
+    wait_exit "$daemon_pid" 10
+    grep -q "tampering" "$work/d-tampered.log" && ok "tampered device refuses to arm" \
+        || { bad "tampered re-arm (rc=$rc)"; tail -5 "$work/d-tampered.log"; }
 fi
 
 echo "$pass passed, $fail failed (logs in $work)"

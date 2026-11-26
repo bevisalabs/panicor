@@ -149,6 +149,13 @@ The breakout must expose these pins:
 | P1 / PS1 | 3V3 | or close the breakout's PS1 solder jumper |
 | BT / BOOTN | not connected | breakouts pull it up |
 | (status LED) | GPIO1 | optional LED + 1 kΩ to GND; the board's own LED is not used |
+| (tamper mesh) | GPIO13 – GPIO14 | **a wire between the two pins** stands in for the PCB mesh |
+
+**Tamper mesh on the devkit:** the firmware checks the mesh from the first boot on
+(`CONFIG_PANICOR_TAMPER_MESH`). Without the GPIO13–GPIO14 wire it detects an open mesh,
+stores the tamper flag in NVS for good and refuses every session (STATUS "tampered"). Only
+erasing NVS clears it, e.g. `idf.py erase-flash`, which also removes the provisioning. Pulling
+the wire while a session runs tests the detection for real.
 
 These are the same GPIOs as on the PCB (`firmware/main/board.h`). If the Ulegqin board does
 not break out one of them, change `board.h` and `hardware/gen/design.py` together.

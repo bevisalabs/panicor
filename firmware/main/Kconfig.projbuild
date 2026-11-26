@@ -24,4 +24,20 @@ menu "panicor"
                 ESP32-C6 fallback builds use this until a DS (RSA) backend is needed.
     endchoice
 
+    config PANICOR_TAMPER_MESH
+        bool "Check the PCB tamper mesh"
+        default y
+        help
+            Drive a random pattern through the tamper mesh line (board.h BOARD_MESH_OUT ->
+            BOARD_MESH_IN) at boot and every PANICOR_TAMPER_MESH_PERIOD_MS. A failure is
+            stored permanently in NVS; the device then reports SENSOR_FAULT (tamper) and
+            refuses new sessions with STATUS "tampered". On a devkit, wire the two GPIOs
+            together. Boards without a mesh in board.h ignore this option.
+
+    config PANICOR_TAMPER_MESH_PERIOD_MS
+        int "Tamper mesh check period (ms)"
+        depends on PANICOR_TAMPER_MESH
+        range 20 5000
+        default 200
+
 endmenu
