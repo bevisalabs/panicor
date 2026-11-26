@@ -19,7 +19,11 @@ enum {
     PROV_WRONG_STATE = 2,
     PROV_INTERNAL = 3,
     PROV_LOCKED = 4,
+    PROV_CONFIRM_REQUIRED = 5,
 };
+
+/* GENKEY request flags (one byte). */
+#define PROV_GENKEY_BURN_CONFIRMED 0x01u
 
 enum { PROV_STATE_EMPTY = 0, PROV_STATE_KEY = 1, PROV_STATE_COMMITTED = 2 };
 

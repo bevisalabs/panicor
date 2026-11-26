@@ -64,6 +64,8 @@ idf.py --preview set-target linux && idf.py build
    ```
    panicor-provision enroll --dir /etc/panicor --port /dev/ttyACM0
    ```
+   A device with the eFuse ECDSA key backend that has no key yet also needs
+   `--burn-ecdsa-key`: creating its key burns an eFuse block, which is irreversible.
 3. Copy `host/config/panicor.example.toml` to `/etc/panicor/panicor.toml`, insert the printed
    snippet (device path, fingerprint), keep `dry_run = true`.
 4. Check the system and watch the telemetry to tune thresholds:

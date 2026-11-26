@@ -2,7 +2,7 @@
 
 use panicor_proto::app::{DeviceState, Message, MessageDecoder};
 use panicor_proto::link::{Decoder, Kind};
-use panicor_proto::parse_hex;
+use panicor_proto::{parse_hex, prov};
 
 const VECTORS: &str = include_str!("../../../../docs/test-vectors/vectors.txt");
 
@@ -40,12 +40,22 @@ fn one_message(name: &str) -> Message {
 
 #[test]
 fn link_vectors() {
-    assert_eq!(one_frame("link_hello_session"), (Kind::Hello, vec![1, 1]));
-    assert_eq!(one_frame("link_hello_provision"), (Kind::Hello, vec![1, 2]));
-    assert_eq!(one_frame("link_hello_ack_ok"), (Kind::HelloAck, vec![1, 1, 0]));
+    let v = panicor_proto::PROTOCOL_VERSION;
+    assert_eq!(v, 2);
+    assert_eq!(one_frame("link_hello_session"), (Kind::Hello, vec![v, 1]));
+    assert_eq!(one_frame("link_hello_provision"), (Kind::Hello, vec![v, 2]));
+    assert_eq!(one_frame("link_hello_ack_ok"), (Kind::HelloAck, vec![v, 1, 0]));
     assert_eq!(one_frame("link_tls_3"), (Kind::Tls, vec![0x16, 0x03, 0x03]));
     assert_eq!(one_frame("link_prov_req_info"), (Kind::ProvReq, vec![1]));
     assert_eq!(vector("link_hello_session"), panicor_proto::link::hello(panicor_proto::link::Mode::Session));
+
+    for (name, burn) in [("link_prov_req_genkey", false), ("link_prov_req_genkey_burn", true)] {
+        let (kind, payload) = one_frame(name);
+        assert_eq!(kind, Kind::ProvReq);
+        assert_eq!(payload[0], prov::CMD_GENKEY);
+        assert_eq!(prov::genkey::parse(&payload[1..]), Ok(burn), "{name}");
+        assert_eq!(payload[1..], prov::genkey::request(burn), "{name}");
+    }
 }
 
 #[test]

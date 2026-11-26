@@ -81,7 +81,8 @@ static void test_link_vectors(void)
     } cases[] = {
         {"link_hello_session", PC_KIND_HELLO},  {"link_hello_provision", PC_KIND_HELLO},
         {"link_hello_ack_ok", PC_KIND_HELLO_ACK}, {"link_tls_3", PC_KIND_TLS},
-        {"link_prov_req_info", PC_KIND_PROV_REQ},
+        {"link_prov_req_info", PC_KIND_PROV_REQ}, {"link_prov_req_genkey", PC_KIND_PROV_REQ},
+        {"link_prov_req_genkey_burn", PC_KIND_PROV_REQ},
     };
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
         uint8_t v[64], enc[64];
@@ -111,7 +112,7 @@ static void test_link_resync(void)
     CHECK(feed_frame(&rx, &f, junk, sizeof(junk)) == 0);
     CHECK(rx.errors >= 3);
     CHECK(feed_frame(&rx, &f, v, (size_t)n) == 1);
-    CHECK(f.kind == PC_KIND_HELLO && f.len == 2 && f.payload[0] == 1 && f.payload[1] == 1);
+    CHECK(f.kind == PC_KIND_HELLO && f.len == 2 && f.payload[0] == PC_PROTOCOL_VERSION && f.payload[1] == 1);
 
     /* "PPK" must still sync. */
     pc_link_rx_init(&rx);

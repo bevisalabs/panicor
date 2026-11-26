@@ -1,4 +1,4 @@
-# panicor wire protocol, version 1
+# panicor wire protocol, version 2
 
 All integers are little-endian. Both implementations (`host/crates/panicor-proto`,
 `firmware/components/panicor_core`) are tested against the vectors in
@@ -20,7 +20,7 @@ provisioning is a trusted physical step.
 
 | Kind | Name | Direction | Payload |
 |---|---|---|---|
-| `0x01` | HELLO | host → device | `version u8` (=1), `mode u8` (1 session, 2 provision) |
+| `0x01` | HELLO | host → device | `version u8` (=2), `mode u8` (1 session, 2 provision) |
 | `0x02` | HELLO_ACK | device → host | `version u8`, `mode u8`, `status u8` |
 | `0x03` | TLS | both | opaque TLS bytes; any chunking |
 | `0x04` | PROV_REQ | host → device | `cmd u8`, data |
@@ -43,7 +43,8 @@ Rules:
 ## 2. Session (TLS)
 
 - TLS 1.3 only; the device is the server, the host the client. ECDSA P-256 with SHA-256 on
-  both sides. Cipher suites are TLS_AES_128_GCM_SHA256 and TLS_CHACHA20_POLY1305_SHA256.
+  both sides (`ecdsa_secp256r1_sha256`). Cipher suites are TLS_AES_128_GCM_SHA256 and
+  TLS_CHACHA20_POLY1305_SHA256. Key exchange group: `x25519` only.
 - Server certificate: issued by the project CA, SAN `device.panicor.invalid`. The host checks
   the chain to the CA **and** that SHA-256 over the leaf certificate DER equals the pinned
   device fingerprint.
@@ -113,7 +114,7 @@ At least one of the four thresholds must be non-zero.
 sequenceDiagram
   participant H as Host (panicord)
   participant D as Device
-  H->>D: HELLO(version 1, session)
+  H->>D: HELLO(version 2, session)
   D->>H: HELLO_ACK(ok)
   H-->D: TLS 1.3 handshake, mutual auth, pins checked
   H->>D: CONFIG
@@ -157,21 +158,30 @@ Commands (PROV_REQ `cmd`):
 
 | Cmd | Name | Request data | Response data |
 |---|---|---|---|
-| `0x01` | INFO | — | `fw u8×3`, `state u8` (0 empty, 1 key, 2 committed), `backend u8` (1 software, 2 ATECC608B), `serial u8×6` |
-| `0x02` | GENKEY | — | public key, 65 bytes uncompressed SEC1 |
+| `0x01` | INFO | — | `fw u8×3`, `state u8` (0 empty, 1 key, 2 committed), `backend u8` (1 software, 2 ATECC608B, 3 eFuse ECDSA), `serial u8×6` |
+| `0x02` | GENKEY | `flags u8`: bit 0 burn confirmed, other bits 0 | public key, 65 bytes uncompressed SEC1 |
 | `0x03` | SET_CERT | device certificate DER (≤ 1000 bytes) | — |
 | `0x04` | SET_CA | CA certificate DER (≤ 1000 bytes) | — |
 | `0x05` | SET_HOST_PIN | SHA-256 of host certificate DER (32 bytes) | — |
 | `0x06` | COMMIT | — | — |
 
-PROV_RSP status: `0` ok, `1` bad request, `2` wrong state, `3` internal error, `4` locked.
+PROV_RSP status: `0` ok, `1` bad request, `2` wrong state, `3` internal error, `4` locked,
+`5` confirmation required.
 
 - Once the device is committed, HELLO(provision) is answered with status `4` locked, so no
   command (not even INFO) is reachable; a committed device reveals nothing over USB before
   the TLS handshake. There is no way back over USB; re-provisioning needs a reflash (impossible in production with Secure Boot and
   flash encryption).
-- GENKEY with the software backend creates a new key. With the ATECC608B Trust&Go backend the
-  key in slot 0 was generated inside the chip at the factory and cannot be replaced, so
-  GENKEY returns that public key.
+- GENKEY always carries the one flag byte; a missing byte or an unknown bit is a bad request.
+- GENKEY with the software backend creates a new key and discards a stored certificate.
+- With the ATECC608B Trust&Go backend, the key in slot 0 was generated inside the chip at the
+  factory and cannot be replaced, so GENKEY returns that public key.
+- With the eFuse ECDSA backend (ESP32-H2), creating the key burns it into an eFuse key block,
+  which cannot be undone:
+  - On a device without a key, GENKEY needs the "burn confirmed" bit; without it the device
+    answers `5` and writes nothing. `panicor-provision enroll --burn-ecdsa-key` sets the bit;
+    the host also refuses on its own before sending, based on INFO.
+  - On a device that has a key, GENKEY returns that key and never burns another, with or
+    without the bit. A reflashed development module is re-enrolled with the same key.
 - COMMIT requires a key, certificate, CA and host pin, and checks that the certificate's public
   key matches the device key.

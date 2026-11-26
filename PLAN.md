@@ -150,23 +150,31 @@ flowchart LR
     2. ESP32-C5 (ECDSA peripheral, 240 MHz, public-key export; not on hand, would need
        ordering).
     3. ESP32-S3 + DS (RSA-3072 device key, see the git history of this file).
-- [ ] C1. **Protocol** (`docs/protocol.md`, `docs/test-vectors/gen.py`, both codecs,
-      simulator):
-  - TLS: group `x25519` only; signature scheme `ecdsa_secp256r1_sha256`, unchanged.
-  - `GENKEY` carries the explicit burn confirmation. If a key already exists, it returns
-    that key and burns nothing.
-  - Transport section: USB-Serial-JTAG (`303a:1001`), identified by its serial number.
-  - Bump `PC_PROTOCOL_VERSION`.
-- [ ] C2. **Host** (`panicor-link`, `panicor-provision`, `systemd/`):
-  - `kx_groups` becomes `[X25519]` (it currently also offers `SECP256R1`). Keys and schemes
-    are unchanged; ring stays the only crypto library.
-  - `enroll --burn-ecdsa-key` is the explicit confirmation for the irreversible burn. Without
-    it, `enroll` refuses on a device that has no key yet.
-  - `serial.rs`: open the port without touching DTR/RTS (per C0c).
-  - udev rule: match USB-Serial-JTAG by serial number. `enroll` prints the matching rule.
-  - Keep the host key behind a signer interface, so that a TPM-backed signer can replace
-    the key file later.
-- [ ] C3. **Simulator** (`panicor-sim`): X25519 only and the new burn flag.
+- [x] C1. **Protocol** (`docs/protocol.md`, `docs/test-vectors/gen.py`, both codecs,
+      simulator). Done 2026-11-26:
+  - protocol version 2;
+  - TLS group `x25519` only; signature scheme `ecdsa_secp256r1_sha256`, unchanged;
+  - `GENKEY` carries a flag byte (bit 0 = burn confirmed). On an irreversible backend without
+    a key, an unconfirmed request is answered with the new status `5` (confirmation
+    required). A device that has a key returns it and burns nothing;
+  - INFO backend `3` = eFuse ECDSA;
+  - new vectors `link_prov_req_genkey` and `link_prov_req_genkey_burn`.
+  - The transport section (USB-Serial-JTAG) moves to C4, together with the transport change.
+- [x] C2. **Host** (`panicor-link`, `panicor-provision`). Done 2026-11-26:
+  - `kx_groups` is `[X25519]`; ring stays the only crypto library;
+  - `enroll --burn-ecdsa-key`. Without it, `enroll` refuses a blank irreversible-backend
+    device before writing anything (`BURN_REFUSED`), and the device enforces the same rule;
+  - `Identity.key` is an `Arc<dyn SigningKey>` (`tls::file_signer` for key files).
+    Certificate and key go in through `SingleCertAndKey`, with an explicit `keys_match`
+    check. A TPM signer can replace the key file later without touching the TLS code.
+  - Moved to C0c/C4, because they need the real H2 USB-Serial-JTAG behaviour:
+    - `serial.rs` DTR/RTS handling. Linux raises DTR and RTS together on open; check on
+      the devkit whether that is harmless;
+    - the udev rule matching the serial number.
+- [x] C3. **Simulator** (`panicor-sim`): X25519 only, the GENKEY flag, and
+      `Store::blank_efuse()`, which emulates the eFuse backend (confirmation needed once,
+      key reused afterwards). New tests `efuse_device_needs_burn_confirmation` and
+      `efuse_device_enrolls_with_confirmation`.
 - [ ] C4. **Firmware**: port to the `esp32h2` target.
   - `board.h`: H2 pin map for the devkit wiring (BNO085 SPI, INT, RST, WAKE, LED).
   - `sdkconfig.defaults` / `.release` for the H2:
@@ -176,16 +184,18 @@ flowchart LR
     - USB JTAG disabled, USB serial kept;
     - secure download mode.
   - `usb_link.c` moves from TinyUSB to the `usb_serial_jtag` driver; remove `esp_tinyusb`
-    and the VID/PID Kconfig.
+    and the VID/PID Kconfig. Update the transport section of `docs/protocol.md`
+    (USB-Serial-JTAG `303a:1001`, DTR behaviour), the udev rule (serial number) and
+    `serial.rs` if C0c requires it.
   - New `keystore_ecdsa.c` behind `keystore.h`: generate and burn behind the confirmation
     flag, reuse an existing key, keep the public key in NVS (recovery per C0b), and provide
     `ks_tls_key` from the eFuse key.
   - `keystore_sw.c` stays for the linux target and development.
   - Delete `keystore_atecc.c`, `esp-cryptoauthlib` and the ATECC Kconfig and pins.
-  - `session.c`: `GROUPS` becomes X25519 only.
   - `rng.c`: H2 entropy source with the radio off (VERIFY in the H2 TRM).
-- [ ] C5. **Interop**: the linux-device target adapted to the transport change;
-      `run-interop.sh`.
+- [x] C5. **Interop**: `run-interop.sh` on the linux-device target, 11/11 pass
+      (2026-11-26, protocol v2, X25519 only, GENKEY flag). Run again after C4's transport
+      change.
 - [ ] C6. **Hardware**, after C0 says go:
   - SoC footprint: ESP32-H2-MINI-1 or bare ESP32-H2FH4S. The bare chip needs a 32 MHz
     crystal and RF pin handling (VERIFY); its QFN needs hot air, like the BNO085.

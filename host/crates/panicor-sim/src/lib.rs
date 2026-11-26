@@ -70,6 +70,9 @@ pub struct Store {
     pub ca: Option<Vec<u8>>,
     pub host_pin: Option<[u8; 32]>,
     pub committed: bool,
+    /// Behave like the eFuse ECDSA backend: the first GENKEY "burns" the key and needs the
+    /// burn confirmation; later GENKEYs return the same key. Otherwise: software backend.
+    pub efuse_backend: bool,
 }
 
 impl Store {
@@ -81,6 +84,20 @@ impl Store {
             ca: Some(ca),
             host_pin: Some(host_pin),
             committed: true,
+            efuse_backend: false,
+        }
+    }
+
+    /// A blank device with the eFuse ECDSA backend.
+    pub fn blank_efuse() -> Self {
+        Self { efuse_backend: true, ..Self::default() }
+    }
+
+    fn backend(&self) -> KeyBackend {
+        if self.efuse_backend {
+            KeyBackend::EfuseEcdsa
+        } else {
+            KeyBackend::Software
         }
     }
 
@@ -98,7 +115,10 @@ impl Store {
         Some(Identity {
             ca: CertificateDer::from(self.ca.clone()?),
             cert: CertificateDer::from(self.cert.clone()?),
-            key: PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.key.as_ref()?.pkcs8_der.clone())),
+            key: panicor_link::tls::file_signer(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+                self.key.as_ref()?.pkcs8_der.clone(),
+            )))
+            .ok()?,
             peer_pin: self.host_pin?,
         })
     }
@@ -296,18 +316,31 @@ impl Device {
         }
         match cmd {
             prov::CMD_INFO => {
-                let info = Info { firmware: FIRMWARE, state: s.state(), backend: KeyBackend::Software, serial: SERIAL };
+                let info = Info { firmware: FIRMWARE, state: s.state(), backend: s.backend(), serial: SERIAL };
                 (prov::status::OK, info.encode().to_vec())
             }
-            prov::CMD_GENKEY => match panicor_pki::generate_software_key() {
-                Ok(k) => {
-                    let pubkey = k.public_raw.clone();
-                    s.key = Some(k);
-                    s.cert = None;
-                    (prov::status::OK, pubkey)
+            prov::CMD_GENKEY => {
+                let Ok(burn) = prov::genkey::parse(data) else {
+                    return (prov::status::BAD_REQUEST, vec![]);
+                };
+                if s.efuse_backend {
+                    if let Some(k) = &s.key {
+                        return (prov::status::OK, k.public_raw.clone());
+                    }
+                    if !burn {
+                        return (prov::status::CONFIRM_REQUIRED, vec![]);
+                    }
                 }
-                Err(_) => (prov::status::INTERNAL, vec![]),
-            },
+                match panicor_pki::generate_software_key() {
+                    Ok(k) => {
+                        let pubkey = k.public_raw.clone();
+                        s.key = Some(k);
+                        s.cert = None;
+                        (prov::status::OK, pubkey)
+                    }
+                    Err(_) => (prov::status::INTERNAL, vec![]),
+                }
+            }
             prov::CMD_SET_CERT | prov::CMD_SET_CA => {
                 if data.is_empty() || data.len() > prov::MAX_CERT_LEN {
                     return (prov::status::BAD_REQUEST, vec![]);

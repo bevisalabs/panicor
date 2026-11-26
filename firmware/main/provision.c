@@ -88,8 +88,11 @@ static uint8_t dispatch(uint8_t cmd, const uint8_t *d, size_t n, uint8_t *out, s
     }
     switch (cmd) {
     case PROV_CMD_GENKEY:
-        if (n != 0) {
+        if (n != 1 || (d[0] & ~PROV_GENKEY_BURN_CONFIRMED) != 0) {
             return PROV_BAD_REQUEST;
+        }
+        if (!ks_has_key() && ks_generate_irreversible() && !(d[0] & PROV_GENKEY_BURN_CONFIRMED)) {
+            return PROV_CONFIRM_REQUIRED;
         }
         if (ks_backend() == KS_BACKEND_SOFTWARE && store_erase_blob(STORE_CERT) != ESP_OK) {
             return PROV_INTERNAL; /* a certificate for the old key must not survive */

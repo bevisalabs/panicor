@@ -39,6 +39,11 @@ uint8_t ks_backend(void)
     return KS_BACKEND_SOFTWARE;
 }
 
+bool ks_generate_irreversible(void)
+{
+    return false;
+}
+
 bool ks_has_key(void)
 {
     uint8_t d[32];

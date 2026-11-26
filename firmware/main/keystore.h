@@ -11,11 +11,15 @@
 #define KS_PUBKEY_LEN 65 /* uncompressed SEC1: 0x04 || X || Y */
 #define KS_SERIAL_LEN 6
 
-enum { KS_BACKEND_SOFTWARE = 1, KS_BACKEND_ATECC608 = 2 };
+/* Values of the INFO `backend` byte (docs/protocol.md section 3). */
+enum { KS_BACKEND_SOFTWARE = 1, KS_BACKEND_ATECC608 = 2, KS_BACKEND_EFUSE_ECDSA = 3 };
 
 esp_err_t ks_init(void);
 uint8_t ks_backend(void);
 bool ks_has_key(void);
+/* True when ks_generate() on a device without a key writes something that cannot be undone
+ * (eFuse burn). GENKEY then needs the host's explicit confirmation. */
+bool ks_generate_irreversible(void);
 void ks_serial(uint8_t out[KS_SERIAL_LEN]);
 
 /* Software: generate and store a new key. ATECC608B: return the factory key (immutable). */

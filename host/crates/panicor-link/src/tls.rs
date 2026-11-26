@@ -11,6 +11,7 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::server::WebPkiClientVerifier;
+use rustls::sign::{CertifiedKey, SigningKey, SingleCertAndKey};
 use rustls::{
     CertificateError, ClientConfig, DigitallySignedStruct, DistinguishedName, Error, RootCertStore,
     ServerConfig, SignatureScheme,
@@ -30,16 +31,23 @@ pub fn crypto_provider() -> Arc<CryptoProvider> {
             provider::cipher_suite::TLS13_AES_128_GCM_SHA256,
             provider::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
         ],
-        kx_groups: vec![provider::kx_group::X25519, provider::kx_group::SECP256R1],
+        kx_groups: vec![provider::kx_group::X25519],
         ..base
     })
+}
+
+/// A private key file (PKCS#8 DER) as a signer. Other signers (e.g. a TPM-held host key) plug
+/// into [`Identity::key`] directly.
+pub fn file_signer(key: PrivateKeyDer<'static>) -> Result<Arc<dyn SigningKey>, Error> {
+    crypto_provider().key_provider.load_private_key(key)
 }
 
 /// Key material of one side of the session.
 pub struct Identity {
     pub ca: CertificateDer<'static>,
     pub cert: CertificateDer<'static>,
-    pub key: PrivateKeyDer<'static>,
+    /// Signs this side's handshake; the private key itself may live outside the process.
+    pub key: Arc<dyn SigningKey>,
     /// SHA-256 of the peer's leaf certificate DER.
     pub peer_pin: [u8; 32],
 }
@@ -51,13 +59,22 @@ impl fmt::Debug for Identity {
 }
 
 impl Identity {
+    /// CA, certificate and a private key file.
     pub fn load(ca: &Path, cert: &Path, key: &Path, peer_pin: [u8; 32]) -> Result<Self, String> {
+        let der = PrivateKeyDer::from_pem_file(key).map_err(|e| format!("{}: {e}", key.display()))?;
         Ok(Self {
             ca: CertificateDer::from_pem_file(ca).map_err(|e| format!("{}: {e}", ca.display()))?,
             cert: CertificateDer::from_pem_file(cert).map_err(|e| format!("{}: {e}", cert.display()))?,
-            key: PrivateKeyDer::from_pem_file(key).map_err(|e| format!("{}: {e}", key.display()))?,
+            key: file_signer(der).map_err(|e| format!("{}: {e}", key.display()))?,
             peer_pin,
         })
+    }
+
+    /// Own certificate plus signer, refused if the signer's public key is not the certificate's.
+    fn certified(&self) -> Result<Arc<SingleCertAndKey>, Error> {
+        let ck = CertifiedKey::new(vec![self.cert.clone()], self.key.clone());
+        ck.keys_match()?;
+        Ok(Arc::new(SingleCertAndKey::from(ck)))
     }
 }
 
@@ -182,7 +199,7 @@ pub fn client_config(id: &Identity) -> Result<Arc<ClientConfig>, Error> {
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .dangerous()
         .with_custom_certificate_verifier(verifier)
-        .with_client_auth_cert(vec![id.cert.clone()], id.key.clone_key())?;
+        .with_client_cert_resolver(id.certified()?);
     // Every session must do a full handshake with both certificates checked.
     cfg.resumption = rustls::client::Resumption::disabled();
     Ok(Arc::new(cfg))
@@ -198,11 +215,22 @@ pub fn server_config(id: &Identity) -> Result<Arc<ServerConfig>, Error> {
     let mut cfg = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_client_cert_verifier(verifier)
-        .with_single_cert(vec![id.cert.clone()], id.key.clone_key())?;
+        .with_cert_resolver(id.certified()?);
     cfg.send_tls13_tickets = 0;
     Ok(Arc::new(cfg))
 }
 
 pub fn device_server_name() -> ServerName<'static> {
     ServerName::try_from(DEVICE_SERVER_NAME).expect("valid DNS name")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn x25519_is_the_only_group() {
+        let groups: Vec<_> = crypto_provider().kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(groups, vec![rustls::NamedGroup::X25519]);
+    }
 }

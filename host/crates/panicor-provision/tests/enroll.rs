@@ -24,14 +24,14 @@ fn enroll_then_arm() {
 
     let sim = panicor_sim::spawn(Store::default(), Quirks::default()).unwrap();
     let io = Framed::new(panicor_link::serial::open_tty(&sim.path).unwrap());
-    let enrolled = panicor_provision::enroll(&dir, io).unwrap();
+    let enrolled = panicor_provision::enroll(&dir, io, false).unwrap();
     assert!(sim.store.lock().unwrap().committed);
 
     // A committed device refuses further provisioning. (The simulator clears the pty's
     // exclusive flag within 50 ms of a client leaving.)
     std::thread::sleep(Duration::from_millis(150));
     let io = Framed::new(panicor_link::serial::open_tty(&sim.path).unwrap());
-    assert!(panicor_provision::enroll(&dir, io).unwrap_err().contains("locked"));
+    assert!(panicor_provision::enroll(&dir, io, false).unwrap_err().contains("locked"));
 
     std::thread::sleep(Duration::from_millis(150));
     let snippet = panicor_provision::config_snippet(&dir, &enrolled, &sim.path);
@@ -53,4 +53,47 @@ fn enroll_then_arm() {
     assert!(armed, "daemon armed against the freshly enrolled device");
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(h.join().unwrap().unwrap(), Outcome::Stopped);
+}
+
+fn open(path: &Path) -> Framed<std::fs::File> {
+    // The simulator clears the pty's exclusive flag within 50 ms of a client leaving.
+    std::thread::sleep(Duration::from_millis(150));
+    Framed::new(panicor_link::serial::open_tty(path).unwrap())
+}
+
+#[test]
+fn efuse_device_needs_burn_confirmation() {
+    let dir = tmp("enroll-efuse");
+    panicor_provision::init(&dir, "test").unwrap();
+    let sim = panicor_sim::spawn(Store::blank_efuse(), Quirks::default()).unwrap();
+
+    // Host side refuses before anything is written to the device.
+    let err = panicor_provision::enroll(&dir, open(&sim.path), false).unwrap_err();
+    assert_eq!(err, panicor_provision::BURN_REFUSED);
+    assert!(sim.store.lock().unwrap().key.is_none(), "no key burnt without confirmation");
+
+    // The device enforces it too, independent of the host's check.
+    let mut c = panicor_provision::Client::connect(open(&sim.path)).unwrap();
+    let err = c.genkey(false).unwrap_err();
+    assert!(err.contains(panicor_proto::prov::status::describe(panicor_proto::prov::status::CONFIRM_REQUIRED)), "{err}");
+    assert!(sim.store.lock().unwrap().key.is_none());
+
+    // Confirmed: the key is created once; a later GENKEY returns the same key, even unconfirmed.
+    let first = c.genkey(true).unwrap();
+    assert_eq!(c.genkey(false).unwrap(), first, "an existing eFuse key is reused, never replaced");
+    drop(c);
+
+    panicor_provision::enroll(&dir, open(&sim.path), false).expect("device with a key needs no confirmation");
+    let s = sim.store.lock().unwrap();
+    assert!(s.committed);
+    assert_eq!(s.key.as_ref().unwrap().public_raw, first);
+}
+
+#[test]
+fn efuse_device_enrolls_with_confirmation() {
+    let dir = tmp("enroll-efuse-burn");
+    panicor_provision::init(&dir, "test").unwrap();
+    let sim = panicor_sim::spawn(Store::blank_efuse(), Quirks::default()).unwrap();
+    panicor_provision::enroll(&dir, open(&sim.path), true).unwrap();
+    assert!(sim.store.lock().unwrap().committed);
 }

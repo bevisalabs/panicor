@@ -56,12 +56,16 @@ TELEMETRY_MOTION = (
 )
 assert len(TELEMETRY_MOTION) == 72
 
+VERSION = 2
+
 VECTORS = [
-    ("link_hello_session", link(0x01, bytes([1, 1]))),
-    ("link_hello_provision", link(0x01, bytes([1, 2]))),
-    ("link_hello_ack_ok", link(0x02, bytes([1, 1, 0]))),
+    ("link_hello_session", link(0x01, bytes([VERSION, 1]))),
+    ("link_hello_provision", link(0x01, bytes([VERSION, 2]))),
+    ("link_hello_ack_ok", link(0x02, bytes([VERSION, 1, 0]))),
     ("link_tls_3", link(0x03, bytes([0x16, 0x03, 0x03]))),
     ("link_prov_req_info", link(0x04, bytes([0x01]))),
+    ("link_prov_req_genkey", link(0x04, bytes([0x02, 0x00]))),
+    ("link_prov_req_genkey_burn", link(0x04, bytes([0x02, 0x01]))),
     ("msg_config", msg(0x10, CONFIG)),
     ("msg_status", msg(0x02, STATUS)),
     ("msg_telemetry", msg(0x01, TELEMETRY)),

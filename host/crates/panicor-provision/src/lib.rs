@@ -99,8 +99,10 @@ impl<F: Read + Write + AsRawFd> Client<F> {
         Info::decode(&self.call(prov::CMD_INFO, &[])?).map_err(|e| e.to_string())
     }
 
-    pub fn genkey(&mut self) -> Result<Vec<u8>, String> {
-        let k = self.call(prov::CMD_GENKEY, &[])?;
+    /// `burn_confirmed`: the user agreed that a device without a key may burn one
+    /// irreversibly (eFuse backend). Devices that already have a key return it unchanged.
+    pub fn genkey(&mut self, burn_confirmed: bool) -> Result<Vec<u8>, String> {
+        let k = self.call(prov::CMD_GENKEY, &prov::genkey::request(burn_confirmed))?;
         if k.len() != prov::PUBKEY_LEN || k[0] != 0x04 {
             return Err("device returned a malformed public key".into());
         }
@@ -135,8 +137,15 @@ fn read(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// What `enroll` prints when a device would burn its key without the confirmation flag.
+pub const BURN_REFUSED: &str = "the device has no key yet and creating it burns an eFuse key block, which is \
+irreversible; run enroll again with --burn-ecdsa-key to allow it";
+
 /// Full enrolment: key, certificate, CA, host pin, commit.
-pub fn enroll<F: Read + Write + AsRawFd>(dir: &Path, io: Framed<F>) -> Result<Enrolled, String> {
+///
+/// `burn_confirmed` allows a device whose key generation is irreversible (eFuse ECDSA) to
+/// create its key; without it such a device is refused before anything is written.
+pub fn enroll<F: Read + Write + AsRawFd>(dir: &Path, io: Framed<F>, burn_confirmed: bool) -> Result<Enrolled, String> {
     let issuer = Ca::from_key_pem(&read(&dir.join(CA_KEY))?).map_err(|e| e.to_string())?;
     let ca_der = CertificateDer::from_pem_file(dir.join(CA_CERT)).map_err(|e| format!("{CA_CERT}: {e}"))?;
     let host_der = CertificateDer::from_pem_file(dir.join(HOST_CERT)).map_err(|e| format!("{HOST_CERT}: {e}"))?;
@@ -149,8 +158,17 @@ pub fn enroll<F: Read + Write + AsRawFd>(dir: &Path, io: Framed<F>) -> Result<En
     if info.state == DeviceProvState::Committed {
         return Err("device is already provisioned (committed)".into());
     }
+    if info.state == DeviceProvState::Empty && info.backend.generation_is_irreversible() && !burn_confirmed {
+        return Err(BURN_REFUSED.into());
+    }
     let serial = info.serial_hex();
-    let pubkey = c.genkey()?;
+    let pubkey = c.genkey(burn_confirmed).map_err(|e| {
+        if e.ends_with(prov::status::describe(prov::status::CONFIRM_REQUIRED)) {
+            BURN_REFUSED.to_string()
+        } else {
+            e
+        }
+    })?;
     let dev = issuer.issue_device(&serial, &pubkey).map_err(|e| e.to_string())?;
     if dev.cert_der.len() > prov::MAX_CERT_LEN {
         return Err("device certificate too large for the device".into());

@@ -49,6 +49,11 @@ uint8_t ks_backend(void)
     return KS_BACKEND_ATECC608;
 }
 
+bool ks_generate_irreversible(void)
+{
+    return false; /* the factory key is only read, nothing is written */
+}
+
 bool ks_has_key(void)
 {
     return s_ready;

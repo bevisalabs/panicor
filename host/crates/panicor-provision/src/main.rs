@@ -8,8 +8,10 @@ const USAGE: &str = "\
 usage:
   panicor-provision init   --dir DIR [--host-name NAME]
       create the project CA and the host identity in DIR
-  panicor-provision enroll --dir DIR --port TTY
+  panicor-provision enroll --dir DIR --port TTY [--burn-ecdsa-key]
       provision a new device: key, certificate, CA, host pin, commit (irreversible over USB)
+      --burn-ecdsa-key  allow a device without a key to burn its P-256 key into eFuse
+                        (irreversible; needed once per ESP32-H2, later enrolments reuse it)
   panicor-provision info   --port TTY
       show firmware version, provisioning state, key backend and serial
       (a committed device refuses provisioning mode and only reports that)
@@ -21,17 +23,19 @@ struct Args {
     dir: Option<PathBuf>,
     port: Option<PathBuf>,
     host_name: String,
+    burn_ecdsa_key: bool,
 }
 
 fn parse() -> Result<Args, String> {
     let mut it = std::env::args().skip(1);
     let cmd = it.next().ok_or("missing command")?;
-    let mut a = Args { cmd, dir: None, port: None, host_name: "default".into() };
+    let mut a = Args { cmd, dir: None, port: None, host_name: "default".into(), burn_ecdsa_key: false };
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--dir" => a.dir = Some(it.next().ok_or("--dir needs a path")?.into()),
             "--port" => a.port = Some(it.next().ok_or("--port needs a path")?.into()),
             "--host-name" => a.host_name = it.next().ok_or("--host-name needs a value")?,
+            "--burn-ecdsa-key" => a.burn_ecdsa_key = true,
             other => return Err(format!("unknown argument: {other}")),
         }
     }
@@ -52,7 +56,7 @@ fn run(a: Args) -> Result<(), String> {
             let dir = need(&a.dir, "--dir")?;
             let port = need(&a.port, "--port")?;
             let io = Framed::new(panicor_link::serial::open_tty(&port).map_err(|e| format!("{}: {e}", port.display()))?);
-            let e = enroll(&dir, io)?;
+            let e = enroll(&dir, io, a.burn_ecdsa_key)?;
             println!("enrolled device {} (certificate {})", e.serial, e.cert_path.display());
             println!("device fingerprint: {}", e.fingerprint);
             println!("\n# panicord configuration snippet\n{}", config_snippet(&dir, &e, &port));

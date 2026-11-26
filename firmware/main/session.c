@@ -32,7 +32,6 @@ static const int CIPHERSUITES[] = {
 };
 static const uint16_t GROUPS[] = {
     MBEDTLS_SSL_IANA_TLS_GROUP_X25519,
-    MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1,
     MBEDTLS_SSL_IANA_TLS_GROUP_NONE,
 };
 static const uint16_t SIG_ALGS[] = {
