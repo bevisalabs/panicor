@@ -216,6 +216,15 @@ impl PreparedWipe {
         self.suspend.ioctl(ctl_fd, DM_DEV_SUSPEND_CMD)?;
         self.message.ioctl(ctl_fd, DM_TARGET_MSG_CMD)
     }
+
+    /// The two ioctls separately (examples/wipe_bench.rs measures each).
+    pub fn suspend(&mut self, ctl_fd: i32) -> io::Result<()> {
+        self.suspend.ioctl(ctl_fd, DM_DEV_SUSPEND_CMD)
+    }
+
+    pub fn wipe_key(&mut self, ctl_fd: i32) -> io::Result<()> {
+        self.message.ioctl(ctl_fd, DM_TARGET_MSG_CMD)
+    }
 }
 
 #[cfg(test)]

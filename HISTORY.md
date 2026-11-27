@@ -2,6 +2,37 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2026-11-27 — Coordinated reboot/power-off; every orderly shutdown ends with the key wipe (PLAN C20-C22)
+
+**Before:** a planned reboot while armed had to be preceded by `systemctl stop panicord`
+(otherwise it triggered), and an orderly shutdown left the root volume key in RAM (measured,
+C19). Ctrl-Alt-Del and the power button led to a trigger; 7 Ctrl-Alt-Del presses in 2 s forced
+an immediate reboot past everything.
+
+**Now:** `panicorctl reboot|poweroff` (root, checked by the kernel) for planned shutdowns;
+panicord stays armed until it is stopped last; a shutdown hook wipes the keys at the end of
+every systemd shutdown and turns halt/kexec into a power-off; logind refuses plain reboots
+while armed; the power button and Ctrl-Alt-Del go through panicorctl;
+`CtrlAltDelBurstAction=none`. Install packages for Debian and Arch replace `install.sh`.
+
+## 2026-11-27 — Trigger: bounded sync, wipe and power-off; volumes opened while armed (PLAN C18)
+
+**Before:** the trigger wiped the dm-crypt keys of the devices present at arming and called
+`reboot(LINUX_REBOOT_CMD_POWER_OFF)`; a deadline thread was to power off after 100 ms if that
+path hung. But only one thread was allowed to power off: if `reboot()` itself hung in the
+kernel, the deadline thread did nothing. A dm-crypt volume opened after arming kept its key.
+
+**Now:** three threads prepared at arming: the key wipe at once; sysrq `o` as soon as the wipe
+is done, at the latest `power_off_ms` (800), with the power-off system call as a second route
+`retry_ms` (700) later; `sync()` after the wipe. A sync before the wipe (first design) was
+measured to delay the wipe by seconds under write load and is only optional (`sync_ms`). Both routes end in the kernel's power-off (power cut, no reboot); sysrq
+works under kernel lockdown. Arming fails if neither route is available. dm-crypt volumes
+opened while armed are covered (rescan every `rescan_ms` and once more at the wipe).
+A clean `systemctl stop` while armed could trigger: systemd's SIGTERM to the whole cgroup also
+killed the `systemctl is-system-running` query panicord runs to tell a stop from a shutdown,
+and the unknown answer fails safe (trigger). Seen in 3 of 10 stops in the VMs. The unit now uses
+`KillMode=mixed`, and a killed or empty query is repeated within its 2 s limit.
+
 ## 2026-11-26 — Crash-safe device record, session chain, epoch key challenge (PLAN C17, protocol v5)
 
 **Before:** the host wrote its device record without syncing the directory, so a reset or

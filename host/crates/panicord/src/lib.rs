@@ -6,10 +6,14 @@
 pub mod checks;
 pub mod clock;
 pub mod config;
+pub mod ctl;
 pub mod daemon;
 pub mod dmcrypt;
 pub mod guard;
 pub mod inhibit;
 pub mod log;
+pub mod poweroff;
+pub mod powerkey;
 pub mod shutdown;
 pub mod trigger;
+pub mod wipe;

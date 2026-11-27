@@ -1,0 +1,9 @@
+#!/bin/sh
+# panicor prerm: on removal disarm cleanly (a plain stop is a disarm, not a trigger) and
+# disable the unit. Upgrades leave a running panicord alone until it is restarted.
+set -e
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    systemctl stop panicord.service 2>/dev/null || true
+    systemctl disable panicord.service 2>/dev/null || true
+fi
+exit 0

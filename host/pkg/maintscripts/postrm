@@ -1,0 +1,19 @@
+#!/bin/sh
+# panicor postrm: give Ctrl-Alt-Del and the burst action back to systemd; purge removes the
+# device records and the state, never key material.
+set -e
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reexec || true
+fi
+if [ "$1" = purge ]; then
+    rm -rf /var/lib/panicor /run/panicor
+    if [ -d /etc/panicor ]; then
+        rm -f /etc/panicor/panicor.toml
+        rmdir /etc/panicor 2>/dev/null || echo "panicor: kept /etc/panicor (key material: delete it yourself if no longer needed)"
+    fi
+fi
+if [ "$1" = remove ]; then
+    echo "panicor: kept /etc/panicor (keys, configuration) and /var/lib/panicor (device records); apt purge removes the records"
+    [ -e /etc/udev/rules.d/99-panicor.rules ] && echo "panicor: /etc/udev/rules.d/99-panicor.rules is yours to remove"
+fi
+exit 0

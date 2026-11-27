@@ -1,19 +1,28 @@
-//! The trigger: wipe disk-encryption keys, then power off, under a hard deadline.
+//! The trigger (PLAN.md C18): sync, key wipe and power-off, each step with a maximum time.
 //!
-//! All resources are prepared by [`Trigger::prepare`] at arming time. [`Trigger::fire`] is
-//! idempotent and safe to call from any thread; the first call wins. It wakes a pre-spawned
-//! deadline thread that powers off unconditionally after `deadline`, then runs the wipe stage
-//! and powers off itself. A hanging wipe can therefore never prevent the power off.
+//! Three threads are spawned at arming and woken together by [`Trigger::fire`]; nothing is
+//! allocated on the way. Each step starts as soon as the previous one reports done, at the
+//! latest at its deadline (T = fire). Default (`sync_ms = 0`):
+//! - wipe thread: key wipe of every covered dm-crypt device at once;
+//! - power-off thread: after "wipe done", at the latest T + `power_off_ms`: sysrq `o`; if the
+//!   machine still runs `retry_ms` later, the power-off system call;
+//! - sync thread: `sync()` after the wipe (unencrypted filesystems only; the power-off does not
+//!   wait for it).
+//!
+//! Measured in the VMs (PLAN.md C18): a sync before or alongside the wipe floods dm-crypt with
+//! writes that the suspend needed for the wipe must wait for, up to seconds. `sync_ms > 0`
+//! still syncs first and wipes when the sync is done, at the latest T + `sync_ms`.
+//!
+//! A hanging sync never delays the wipe beyond `sync_ms`, a hanging wipe never delays the
+//! power-off beyond `power_off_ms`. Demo mode waits for each step without a limit.
+//! [`Trigger::fire`] is idempotent and safe from any thread; for real it never returns.
 
-use std::fs::File;
-use std::io;
-use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::thread::{self, JoinHandle, Thread};
+use std::time::{Duration, Instant};
 
-use crate::dmcrypt::{self, PreparedWipe};
+pub use crate::wipe::WipeStage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -31,6 +40,7 @@ pub enum Reason {
     Shutdown = 11,
     DaemonDied = 12,
     Challenge = 13,
+    ShutdownTimeout = 14,
 }
 
 impl Reason {
@@ -49,6 +59,7 @@ impl Reason {
             Self::Shutdown => "stop signal during a system shutdown or reboot (or not ruled out)",
             Self::DaemonDied => "previous panicord ended while armed (crash, kill or OOM)",
             Self::Challenge => "epoch key challenge not answered correctly in time",
+            Self::ShutdownTimeout => "coordinated shutdown took longer than system.shutdown_cap_s",
         }
     }
 
@@ -67,43 +78,23 @@ impl Reason {
             11 => Self::Shutdown,
             12 => Self::DaemonDied,
             13 => Self::Challenge,
+            14 => Self::ShutdownTimeout,
             _ => return None,
         })
     }
 }
 
-/// What "power off" means: the real syscall, a log line, or a test probe.
+
+/// What "power off" means: the real routes, a log line, or a test probe.
 pub trait PowerOff: Send + Sync {
-    /// Must not allocate or block on anything but the action itself.
+    /// Primary route; returns (the kernel powers off asynchronously). Must not allocate.
     fn power_off(&self, reason: Reason);
-}
-
-/// `reboot(LINUX_REBOOT_CMD_POWER_OFF)`, falling back to sysrq `o`. Never returns on success.
-pub struct RealPowerOff {
-    sysrq: Option<File>,
-}
-
-impl RealPowerOff {
-    /// Opens `/proc/sysrq-trigger` now so the fallback needs no path lookup later.
-    pub fn prepare() -> Self {
-        let sysrq = std::fs::OpenOptions::new().write(true).open("/proc/sysrq-trigger").ok();
-        Self { sysrq }
-    }
-}
-
-impl PowerOff for RealPowerOff {
-    fn power_off(&self, _reason: Reason) {
-        // SAFETY: plain syscalls with constant arguments / a pre-opened fd.
-        unsafe {
-            libc::reboot(libc::LINUX_REBOOT_CMD_POWER_OFF);
-            if let Some(f) = &self.sysrq {
-                libc::write(f.as_raw_fd(), b"o".as_ptr().cast(), 1);
-            }
-            loop {
-                libc::pause();
-            }
-        }
-    }
+    /// Second route, if the machine still runs `retry_ms` after the first.
+    fn retry(&self, _reason: Reason) {}
+    /// Write out dirty data.
+    fn sync(&self) {}
+    /// Step marker (kernel log on real hardware).
+    fn mark(&self, _what: &'static str) {}
 }
 
 /// Dry run: report what would happen.
@@ -113,174 +104,259 @@ impl PowerOff for DryRunPowerOff {
     fn power_off(&self, reason: Reason) {
         crate::log::warn(&format!("DRY RUN: would power off now ({})", reason.as_str()));
     }
-}
-
-/// Key-wipe stage.
-pub enum WipeStage {
-    None,
-    /// Only log the device names (dry run).
-    DryRun(Vec<String>),
-    Real { ctl: File, wipes: Vec<PreparedWipe> },
-}
-
-impl WipeStage {
-    /// Resolve the configured device selection into prepared ioctls.
-    pub fn prepare(selection: &crate::config::DmCrypt, dry_run: bool) -> io::Result<Self> {
-        use crate::config::DmCrypt;
-        let ctl = match selection {
-            DmCrypt::None => return Ok(Self::None),
-            _ => dmcrypt::open_control(),
-        };
-        let ctl = match (ctl, dry_run) {
-            (Ok(c), _) => Some(c),
-            (Err(e), true) => {
-                crate::log::warn(&format!("dm-crypt: cannot open /dev/mapper/control ({e}); dry run continues"));
-                None
-            }
-            (Err(e), false) => return Err(e),
-        };
-        let names = match (selection, &ctl) {
-            (DmCrypt::List(v), _) => v.clone(),
-            (DmCrypt::All, Some(c)) => dmcrypt::crypt_devices(c)?,
-            (DmCrypt::All, None) => vec![],
-            (DmCrypt::None, _) => unreachable!(),
-        };
-        if let (Some(c), DmCrypt::List(v)) = (&ctl, selection) {
-            let present = dmcrypt::crypt_devices(c)?;
-            if let Some(missing) = v.iter().find(|n| !present.contains(n)) {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("configured dm-crypt device '{missing}' not found"),
-                ));
-            }
-        }
-        if names.is_empty() {
-            crate::log::warn("dm-crypt: no encrypted devices found, key wipe stage is empty");
-        }
-        if dry_run {
-            return Ok(Self::DryRun(names));
-        }
-        let wipes = names.iter().map(|n| PreparedWipe::new(n)).collect::<io::Result<Vec<_>>>()?;
-        Ok(Self::Real { ctl: ctl.expect("checked above"), wipes })
+    fn mark(&self, what: &'static str) {
+        crate::log::info(&format!("trigger step: {what}"));
     }
+}
 
-    fn execute(&mut self) {
-        match self {
-            Self::None => {}
-            Self::DryRun(names) => {
-                for n in names.iter() {
-                    crate::log::warn(&format!("DRY RUN: would wipe dm-crypt key of '{n}'"));
-                }
-            }
-            Self::Real { ctl, wipes } => {
-                let fd = ctl.as_raw_fd();
-                for w in wipes.iter_mut() {
-                    // Failures are ignored on purpose: power off follows regardless.
-                    let _ = w.execute(fd);
-                }
-            }
+/// Step deadlines after the trigger; `None` = wait until the previous step is done (demo).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timing {
+    /// Sync before the wipe (`sync_ms > 0`, demo); otherwise after it.
+    pub sync_first: bool,
+    pub sync_max: Option<Duration>,
+    pub power_off_max: Option<Duration>,
+    pub retry_after: Duration,
+}
+
+impl Timing {
+    pub fn bounded(sync_ms: u32, power_off_ms: u32, retry_ms: u32) -> Self {
+        Self {
+            sync_first: sync_ms > 0,
+            sync_max: Some(Duration::from_millis(sync_ms.into())),
+            power_off_max: Some(Duration::from_millis(power_off_ms.into())),
+            retry_after: Duration::from_millis(retry_ms.into()),
         }
     }
 
-    pub fn describe(&self) -> String {
-        match self {
-            Self::None => "disabled".into(),
-            Self::DryRun(n) => format!("dry run: {}", if n.is_empty() { "-".into() } else { n.join(", ") }),
-            Self::Real { wipes, .. } => wipes.iter().map(|w| w.name.as_str()).collect::<Vec<_>>().join(", "),
-        }
+    pub fn demo(retry_ms: u32) -> Self {
+        Self { sync_first: true, sync_max: None, power_off_max: None, retry_after: Duration::from_millis(retry_ms.into()) }
     }
 }
 
 struct Shared {
     fired: AtomicBool,
     reason: AtomicU8,
-    powered: AtomicBool,
-    power: Box<dyn PowerOff>,
     stop: AtomicBool,
+    t0: OnceLock<Instant>,
+    sync_done: AtomicBool,
+    wipe_done: AtomicBool,
+    /// The primary power-off was issued (dry run / tests: `fire` returns then).
+    issued: Mutex<bool>,
+    issued_cv: Condvar,
+    power: Box<dyn PowerOff>,
+    wipe: WipeStage,
+    timing: Timing,
+    /// sync, wipe, power-off thread.
+    threads: OnceLock<[Thread; 3]>,
 }
 
 impl Shared {
-    fn power_off_once(&self) {
-        if !self.powered.swap(true, Ordering::SeqCst) {
-            let r = Reason::from_u8(self.reason.load(Ordering::SeqCst)).unwrap_or(Reason::Timeout);
-            self.power.power_off(r);
+    fn reason(&self) -> Reason {
+        Reason::from_u8(self.reason.load(Ordering::SeqCst)).unwrap_or(Reason::Timeout)
+    }
+
+    /// Park until fired (true) or stopped (false).
+    fn wait_fired(&self) -> bool {
+        loop {
+            if self.stop.load(Ordering::SeqCst) {
+                return false;
+            }
+            if self.fired.load(Ordering::SeqCst) {
+                return true;
+            }
+            thread::park();
         }
+    }
+
+    /// Wait for `flag` or `max` after the trigger, whichever is first. True if `flag`.
+    fn wait_step(&self, flag: &AtomicBool, max: Option<Duration>) -> bool {
+        let deadline = max.map(|m| *self.t0.get().expect("set before waking") + m);
+        loop {
+            if flag.load(Ordering::SeqCst) {
+                return true;
+            }
+            match deadline {
+                Some(d) => {
+                    let now = Instant::now();
+                    if now >= d {
+                        return false;
+                    }
+                    thread::park_timeout(d - now);
+                }
+                None => thread::park(),
+            }
+        }
+    }
+
+    fn wake(&self, i: usize) {
+        if let Some(t) = self.threads.get() {
+            t[i].unpark();
+        }
+    }
+
+    fn sync_step(&self) {
+        if !self.timing.sync_first {
+            self.wait_step(&self.wipe_done, None);
+        }
+        self.power.mark("sync");
+        self.power.sync();
+        self.sync_done.store(true, Ordering::SeqCst);
+        self.power.mark("sync done");
+        self.wake(1);
+    }
+
+    fn wipe_step(&self) {
+        if self.timing.sync_first && !self.wait_step(&self.sync_done, self.timing.sync_max) {
+            self.power.mark("sync not done in time, wiping");
+        }
+        self.wipe.execute();
+        self.wipe_done.store(true, Ordering::SeqCst);
+        self.power.mark("wipe done");
+        self.wake(2);
+        self.wake(0);
+    }
+
+    fn power_step(&self) {
+        if !self.wait_step(&self.wipe_done, self.timing.power_off_max) {
+            self.power.mark("wipe not done in time, powering off");
+        }
+        let r = self.reason();
+        self.power.mark("power off");
+        self.power.power_off(r);
+        *self.issued.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.issued_cv.notify_all();
+        thread::sleep(self.timing.retry_after);
+        if self.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        self.power.mark("still running, power-off syscall");
+        self.power.retry(r);
     }
 }
 
 pub struct Trigger {
     shared: Arc<Shared>,
-    wipe: Mutex<WipeStage>,
-    deadline_thread: Option<JoinHandle<()>>,
+    threads: Vec<JoinHandle<()>>,
     real: bool,
 }
 
 impl Trigger {
-    pub fn prepare(power: Box<dyn PowerOff>, wipe: WipeStage, deadline: Duration, real: bool) -> io::Result<Self> {
+    /// `rescan`: interval for covering dm-crypt devices opened while armed (None = off).
+    pub fn prepare(
+        power: Box<dyn PowerOff>,
+        wipe: WipeStage,
+        timing: Timing,
+        real: bool,
+        rescan: Option<Duration>,
+    ) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
             fired: AtomicBool::new(false),
             reason: AtomicU8::new(0),
-            powered: AtomicBool::new(false),
-            power,
             stop: AtomicBool::new(false),
+            t0: OnceLock::new(),
+            sync_done: AtomicBool::new(false),
+            wipe_done: AtomicBool::new(false),
+            issued: Mutex::new(false),
+            issued_cv: Condvar::new(),
+            power,
+            wipe,
+            timing,
+            threads: OnceLock::new(),
         });
-        let s = shared.clone();
-        let deadline_thread = thread::Builder::new().name("panicor-deadline".into()).spawn(move || loop {
-            thread::park();
-            if s.stop.load(Ordering::SeqCst) {
-                return;
-            }
-            if s.fired.load(Ordering::SeqCst) {
-                thread::sleep(deadline);
-                s.power_off_once();
-                return;
-            }
-        })?;
-        Ok(Self { shared, wipe: Mutex::new(wipe), deadline_thread: Some(deadline_thread), real })
+        let spawn = |name: &str, step: fn(&Shared)| {
+            let s = shared.clone();
+            thread::Builder::new().name(name.into()).spawn(move || {
+                if s.wait_fired() {
+                    step(&s);
+                }
+            })
+        };
+        let threads = vec![
+            spawn("panicor-sync", Shared::sync_step)?,
+            spawn("panicor-wipe", Shared::wipe_step)?,
+            spawn("panicor-poweroff", Shared::power_step)?,
+        ];
+        let _ = shared.threads.set([threads[0].thread().clone(), threads[1].thread().clone(), threads[2].thread().clone()]);
+        let mut t = Self { shared, threads, real };
+        if let (Some(every), true) = (rescan, t.shared.wipe.follows_new_devices()) {
+            let s = t.shared.clone();
+            t.threads.push(thread::Builder::new().name("panicor-rescan".into()).spawn(move || {
+                let mut warned = false;
+                loop {
+                    thread::park_timeout(every);
+                    if s.stop.load(Ordering::SeqCst) || s.fired.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    match s.wipe.rescan() {
+                        Ok(new) => {
+                            for n in new {
+                                crate::log::warn(&format!(
+                                    "dm-crypt device '{n}' appeared while armed: its key is wiped on trigger too"
+                                ));
+                            }
+                        }
+                        Err(e) if !warned => {
+                            warned = true;
+                            crate::log::warn(&format!("dm-crypt rescan failed: {e}"));
+                        }
+                        Err(_) => {}
+                    }
+                }
+            })?);
+        }
+        Ok(t)
     }
 
-    /// Fire the trigger. Returns false if it had already fired.
+    /// Fire the trigger. Returns false if it had already fired. For real it never returns;
+    /// in a dry run it returns once the power-off was issued.
     pub fn fire(&self, reason: Reason) -> bool {
         if self.shared.fired.swap(true, Ordering::SeqCst) {
             return false;
         }
         self.shared.reason.store(reason as u8, Ordering::SeqCst);
-        if let Some(t) = &self.deadline_thread {
-            t.thread().unpark();
+        let _ = self.shared.t0.set(Instant::now());
+        for i in 0..3 {
+            self.shared.wake(i);
         }
-        if self.real {
-            // No formatting or allocation on the real path.
-            let msg = b"panicor: TRIGGER\n";
-            // SAFETY: write(2) of a static buffer to stderr.
-            unsafe { libc::write(2, msg.as_ptr().cast(), msg.len()) };
-        } else {
+        self.shared.power.mark("TRIGGER");
+        self.shared.power.mark(reason.as_str());
+        if !self.real {
             crate::log::warn(&format!("TRIGGER: {}", reason.as_str()));
         }
-        // If another thread holds the lock (impossible in practice), skip the wipe stage
-        // rather than wait: the deadline thread covers the power off.
-        if let Ok(mut w) = self.wipe.try_lock() {
-            w.execute();
+        let mut issued = self.shared.issued.lock().unwrap_or_else(|e| e.into_inner());
+        while !*issued {
+            issued = self.shared.issued_cv.wait(issued).unwrap_or_else(|e| e.into_inner());
         }
-        self.shared.power_off_once();
+        drop(issued);
+        if self.real {
+            loop {
+                // SAFETY: plain syscall; the power-off threads end this process.
+                unsafe { libc::pause() };
+            }
+        }
         true
     }
 
     pub fn fired(&self) -> Option<Reason> {
-        self.shared.fired.load(Ordering::SeqCst).then(|| Reason::from_u8(self.shared.reason.load(Ordering::SeqCst)))?
+        self.shared.fired.load(Ordering::SeqCst).then(|| self.shared.reason())
     }
 
     pub fn describe_wipe(&self) -> String {
-        self.wipe.lock().map(|w| w.describe()).unwrap_or_default()
+        self.shared.wipe.describe()
     }
 }
 
 impl Drop for Trigger {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::SeqCst);
-        if let Some(t) = self.deadline_thread.take() {
+        for t in &self.threads {
             t.thread().unpark();
-            // Only join if it is not sleeping towards a power off.
-            if !self.shared.fired.load(Ordering::SeqCst) {
+        }
+        // Not fired: every thread ends now. Fired: the power-off thread may still be waiting
+        // for its retry, do not wait for it.
+        if !self.shared.fired.load(Ordering::SeqCst) {
+            for t in self.threads.drain(..) {
                 let _ = t.join();
             }
         }
@@ -290,36 +366,161 @@ impl Drop for Trigger {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::DmCrypt;
+    use crate::wipe::tests::fake;
     use std::sync::atomic::AtomicUsize;
 
-    struct Probe(Arc<AtomicUsize>);
+    /// Records the order of steps; sync can be made to hang.
+    struct Probe {
+        log: Arc<Mutex<Vec<(&'static str, Duration)>>>,
+        start: Instant,
+        sync_hangs: bool,
+        offs: Arc<AtomicUsize>,
+    }
+
     impl PowerOff for Probe {
         fn power_off(&self, _: Reason) {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            self.offs.fetch_add(1, Ordering::SeqCst);
+            self.log.lock().unwrap().push(("off", self.start.elapsed()));
+        }
+        fn retry(&self, _: Reason) {
+            self.log.lock().unwrap().push(("retry", self.start.elapsed()));
+        }
+        fn sync(&self) {
+            if self.sync_hangs {
+                thread::sleep(Duration::from_secs(3600));
+            }
+            self.log.lock().unwrap().push(("synced", self.start.elapsed()));
+        }
+    }
+
+    type Log = Arc<Mutex<Vec<(&'static str, Duration)>>>;
+
+    fn probe(sync_hangs: bool) -> (Box<Probe>, Log, Arc<AtomicUsize>) {
+        let log = Arc::new(Mutex::new(vec![]));
+        let offs = Arc::new(AtomicUsize::new(0));
+        (Box::new(Probe { log: log.clone(), start: Instant::now(), sync_hangs, offs: offs.clone() }), log, offs)
+    }
+
+    fn steps(log: &Log) -> Vec<&'static str> {
+        log.lock().unwrap().iter().map(|(s, _)| *s).collect()
+    }
+
+    #[test]
+    fn default_wipes_first_and_syncs_after() {
+        let (p, log, _) = probe(true); // a sync that never finishes must not matter
+        let f = fake(&["cryptroot"]);
+        let w = WipeStage::with_backend(&DmCrypt::All, Box::new(f.clone())).unwrap();
+        let t = Trigger::prepare(p, w, Timing::bounded(0, 800, 5000), false, None).unwrap();
+        let start = Instant::now();
+        t.fire(Reason::Motion);
+        assert!(start.elapsed() < Duration::from_millis(100), "{:?}", start.elapsed());
+        assert_eq!(*f.wiped.lock().unwrap(), vec!["cryptroot"]);
+        assert_eq!(steps(&log), vec!["off"]);
+    }
+
+    #[test]
+    fn steps_continue_early_when_done() {
+        let (p, log, offs) = probe(false);
+        let f = fake(&["cryptroot"]);
+        let w = WipeStage::with_backend(&DmCrypt::All, Box::new(f.clone())).unwrap();
+        let t = Trigger::prepare(p, w, Timing::bounded(500, 800, 50), false, None).unwrap();
+        let start = Instant::now();
+        assert!(t.fire(Reason::Motion));
+        assert!(start.elapsed() < Duration::from_millis(200), "did not wait for the maxima");
+        assert!(!t.fire(Reason::Timeout));
+        assert_eq!(t.fired(), Some(Reason::Motion));
+        assert_eq!(*f.wiped.lock().unwrap(), vec!["cryptroot"]);
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(steps(&log), vec!["synced", "off", "retry"]);
+        assert_eq!(offs.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_hanging_sync_delays_the_wipe_only_until_sync_ms() {
+        let (p, log, _) = probe(true);
+        let f = fake(&["cryptroot"]);
+        let w = WipeStage::with_backend(&DmCrypt::All, Box::new(f.clone())).unwrap();
+        let t = Trigger::prepare(p, w, Timing::bounded(100, 300, 5000), false, None).unwrap();
+        let start = Instant::now();
+        thread::scope(|sc| {
+            sc.spawn(|| t.fire(Reason::Motion));
+            thread::sleep(Duration::from_millis(60));
+            assert!(f.wiped.lock().unwrap().is_empty(), "wiped before sync_ms");
+            thread::sleep(Duration::from_millis(80));
+            assert_eq!(*f.wiped.lock().unwrap(), vec!["cryptroot"], "not wiped at sync_ms");
+        });
+        // the wipe was done, so the power-off followed right away, not at power_off_ms
+        let off = log.lock().unwrap().iter().find(|(s, _)| *s == "off").map(|(_, d)| *d).unwrap();
+        assert!(off >= Duration::from_millis(100) && off < Duration::from_millis(250), "{off:?}");
+        assert!(start.elapsed() < Duration::from_millis(300));
+    }
+
+    /// A wipe that hangs (e.g. a suspend that waits on a dead disk).
+    struct HangingDm;
+    impl crate::wipe::DmBackend for HangingDm {
+        fn crypt_devices(&self) -> std::io::Result<Vec<String>> {
+            Ok(vec!["cryptroot".into()])
+        }
+        fn prepare(&self, _: &str) -> std::io::Result<Option<crate::dmcrypt::PreparedWipe>> {
+            Ok(None)
+        }
+        fn wipe(&self, _: &str, _: &mut Option<crate::dmcrypt::PreparedWipe>) {
+            thread::sleep(Duration::from_secs(3600));
         }
     }
 
     #[test]
-    fn fires_once_and_powers_off_once() {
-        let n = Arc::new(AtomicUsize::new(0));
-        let t = Trigger::prepare(Box::new(Probe(n.clone())), WipeStage::None, Duration::from_millis(20), false).unwrap();
-        assert!(t.fire(Reason::Motion));
-        assert!(!t.fire(Reason::Timeout));
-        thread::sleep(Duration::from_millis(60));
-        assert_eq!(n.load(Ordering::SeqCst), 1);
-        assert_eq!(t.fired(), Some(Reason::Motion));
+    fn a_hanging_wipe_delays_the_power_off_only_until_power_off_ms() {
+        let (p, log, offs) = probe(false);
+        let w = WipeStage::with_backend(&DmCrypt::All, Box::new(HangingDm)).unwrap();
+        let t = Trigger::prepare(p, w, Timing::bounded(50, 200, 100), false, None).unwrap();
+        let start = Instant::now();
+        t.fire(Reason::Motion);
+        let took = start.elapsed();
+        assert!(took >= Duration::from_millis(200) && took < Duration::from_millis(350), "{took:?}");
+        assert_eq!(offs.load(Ordering::SeqCst), 1);
+        thread::sleep(Duration::from_millis(150));
+        assert_eq!(steps(&log), vec!["synced", "off", "retry"]);
     }
 
     #[test]
-    fn deadline_thread_powers_off_when_main_path_is_stuck() {
-        let n = Arc::new(AtomicUsize::new(0));
-        let t = Trigger::prepare(Box::new(Probe(n.clone())), WipeStage::None, Duration::from_millis(10), false).unwrap();
-        // Simulate a stuck wipe stage: hold the wipe lock, and mark power as not yet done.
-        let guard = t.wipe.lock().unwrap();
-        t.shared.fired.store(true, Ordering::SeqCst);
-        t.deadline_thread.as_ref().unwrap().thread().unpark();
-        thread::sleep(Duration::from_millis(50));
-        assert_eq!(n.load(Ordering::SeqCst), 1);
-        drop(guard);
+    fn demo_waits_for_the_sync() {
+        let (p, log, _) = probe(false);
+        struct SlowSync(Box<Probe>);
+        impl PowerOff for SlowSync {
+            fn power_off(&self, r: Reason) {
+                self.0.power_off(r)
+            }
+            fn sync(&self) {
+                thread::sleep(Duration::from_millis(300));
+                self.0.sync()
+            }
+        }
+        let t = Trigger::prepare(Box::new(SlowSync(p)), WipeStage::none(), Timing::demo(10_000), false, None).unwrap();
+        let start = Instant::now();
+        t.fire(Reason::Motion);
+        assert!(start.elapsed() >= Duration::from_millis(300));
+        assert_eq!(steps(&log), vec!["synced", "off"]);
+    }
+
+    #[test]
+    fn rescan_covers_a_device_opened_while_armed() {
+        let (p, _, _) = probe(false);
+        let f = fake(&["cryptroot"]);
+        let w = WipeStage::with_backend(&DmCrypt::All, Box::new(f.clone())).unwrap();
+        let t = Trigger::prepare(p, w, Timing::bounded(0, 100, 1000), false, Some(Duration::from_millis(20))).unwrap();
+        f.devices.lock().unwrap().push("cryptdata".into());
+        thread::sleep(Duration::from_millis(80));
+        assert!(t.describe_wipe().contains("cryptdata"), "{}", t.describe_wipe());
+        t.fire(Reason::Motion);
+        assert_eq!(*f.wiped.lock().unwrap(), vec!["cryptroot", "cryptdata"]);
+    }
+
+    #[test]
+    fn not_fired_drops_cleanly() {
+        let (p, log, _) = probe(false);
+        drop(Trigger::prepare(p, WipeStage::none(), Timing::bounded(500, 800, 700), false, Some(Duration::from_millis(10))).unwrap());
+        assert!(steps(&log).is_empty());
     }
 }

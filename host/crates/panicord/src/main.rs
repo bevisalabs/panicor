@@ -8,7 +8,8 @@ use panicord::config::Config;
 use panicord::daemon::{self, Deps, Outcome};
 use panicord::log;
 use panicord::shutdown;
-use panicord::trigger::{DryRunPowerOff, PowerOff, RealPowerOff};
+use panicord::poweroff::RealPowerOff;
+use panicord::trigger::{DryRunPowerOff, PowerOff};
 
 const EXIT_CONFIG: u8 = 1;
 const EXIT_ARM_FAILED: u8 = 2;
@@ -127,8 +128,17 @@ fn main() -> ExitCode {
 
     let stop = STOP.get_or_init(|| Arc::new(AtomicBool::new(false))).clone();
     install_signals();
-    let power: Box<dyn PowerOff> =
-        if cfg.dry_run { Box::new(DryRunPowerOff) } else { Box::new(RealPowerOff::prepare()) };
+    let power: Box<dyn PowerOff> = if cfg.dry_run {
+        Box::new(DryRunPowerOff)
+    } else {
+        match RealPowerOff::prepare() {
+            Ok(p) => Box::new(p),
+            Err(e) => {
+                log::error(&format!("arming failed, the machine is NOT protected: {e}"));
+                return ExitCode::from(EXIT_ARM_FAILED);
+            }
+        }
+    };
 
     let deps = Deps {
         power,
@@ -136,6 +146,9 @@ fn main() -> ExitCode {
         shutdown: Box::new(shutdown::systemd),
         events: None,
         telemetry_out: args.telemetry.then(|| Box::new(std::io::stdout()) as Box<dyn std::io::Write + Send>),
+        queued: Box::new(panicord::ctl::systemd_queued),
+        ctl_uid: 0,
+        power_key: true,
     };
     if cfg.dry_run {
         log::warn("DRY RUN: the trigger will only be logged (set dry_run = false to arm for real)");

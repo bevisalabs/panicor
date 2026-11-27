@@ -12,6 +12,7 @@ use panicor_link::record::{chain_step, Record};
 use panicor_sim::testpki::TestPki;
 use panicor_sim::{Command, Quirks, SimHandle, Store};
 use panicord::config::Config;
+use panicord::ctl::{self, Kind};
 use panicord::daemon::{self, ArmError, Deps, Event, Outcome};
 use panicord::trigger::{PowerOff, Reason};
 
@@ -55,7 +56,8 @@ sensor_rate_hz = 100
 baseline_samples = 10
 [trigger]
 dm_crypt = "none"
-deadline_ms = 50
+sync_ms = 0
+power_off_ms = 50
 [system]
 mlock = false
 state_dir = "{state}"
@@ -78,6 +80,8 @@ struct Run {
     stop: Arc<AtomicBool>,
     /// What the shutdown probe answers: NOT_SHUTTING_DOWN, SHUTTING_DOWN or UNKNOWN.
     shutdown: Arc<AtomicU8>,
+    /// What systemd has queued: 0 nothing, 1 reboot.target, 2 poweroff.target.
+    queued: Arc<AtomicU8>,
     power_offs: Arc<AtomicUsize>,
 }
 
@@ -114,6 +118,8 @@ fn launch(name: &str, pki: &TestPki, store: Store, quirks: Quirks, identity: Opt
     let stop = Arc::new(AtomicBool::new(false));
     let power_offs = Arc::new(AtomicUsize::new(0));
     let shutdown = Arc::new(AtomicU8::new(NOT_SHUTTING_DOWN));
+    let queued = Arc::new(AtomicU8::new(0));
+    let q = queued.clone();
     let answer = shutdown.clone();
     let deps = Deps {
         power: Box::new(Probe(power_offs.clone())),
@@ -125,9 +131,16 @@ fn launch(name: &str, pki: &TestPki, store: Store, quirks: Quirks, identity: Opt
         }),
         events: Some(etx),
         telemetry_out: None,
+        queued: Box::new(move || match q.load(Ordering::SeqCst) {
+            1 => Some(Kind::Reboot),
+            2 => Some(Kind::Poweroff),
+            _ => None,
+        }),
+        ctl_uid: unsafe { libc::geteuid() },
+        power_key: false,
     };
     let daemon = thread::spawn(move || daemon::run(&cfg, deps));
-    Run { sim, daemon, events: erx, stop, shutdown, power_offs }
+    Run { sim, daemon, events: erx, stop, shutdown, queued, power_offs }
 }
 
 fn armed(name: &str) -> Run {
@@ -196,6 +209,55 @@ fn stop_while(name: &str, state: u8) {
     let (res, n) = outcome(r);
     assert_eq!(res.unwrap(), Outcome::Triggered(Reason::Shutdown), "{name}");
     assert_eq!(n, 1, "{name}: exactly one power off");
+}
+
+/// Announce like panicorctl, then let "systemd" queue `queued` (1 reboot, 2 poweroff).
+fn announce(name: &str, r: &Run, kind: &str, queued: u8) {
+    assert_eq!(ctl::request(&state_dir(name), &format!("announce {kind}")).as_deref(), Some("ok"));
+    r.queued.store(queued, Ordering::SeqCst);
+    thread::sleep(Duration::from_millis(300)); // confirmation poll
+}
+
+#[test]
+fn coordinated_reboot_disarms_on_stop() {
+    let r = armed("coord-reboot");
+    settle(&r);
+    announce("coord-reboot", &r, "reboot", 1);
+    r.shutdown.store(SHUTTING_DOWN, Ordering::SeqCst);
+    r.stop.store(true, Ordering::SeqCst);
+    let (res, n) = outcome(r);
+    assert_eq!(res.unwrap(), Outcome::Stopped);
+    assert_eq!(n, 0, "no power off");
+}
+
+#[test]
+fn announced_reboot_but_a_power_off_runs_triggers() {
+    let r = armed("coord-mismatch");
+    settle(&r);
+    announce("coord-mismatch", &r, "reboot", 2);
+    r.shutdown.store(SHUTTING_DOWN, Ordering::SeqCst);
+    r.stop.store(true, Ordering::SeqCst);
+    assert_eq!(outcome(r).0.unwrap(), Outcome::Triggered(Reason::Shutdown));
+}
+
+#[test]
+fn motion_during_a_coordinated_shutdown_triggers() {
+    let r = armed("coord-motion");
+    settle(&r);
+    announce("coord-motion", &r, "poweroff", 2);
+    r.sim.send(Command::Motion);
+    assert_eq!(outcome(r).0.unwrap(), Outcome::Triggered(Reason::Motion));
+}
+
+#[test]
+fn a_coordinated_shutdown_beyond_the_cap_triggers() {
+    let pki = TestPki::generate(&tmp("coord-cap"));
+    let r = launch("coord-cap", &pki, pki.device_store(), Quirks::default(), None, "shutdown_cap_s = 10");
+    wait_armed(&r);
+    announce("coord-cap", &r, "reboot", 1);
+    let start = std::time::Instant::now();
+    assert_eq!(outcome(r).0.unwrap(), Outcome::Triggered(Reason::ShutdownTimeout));
+    assert!(start.elapsed() >= Duration::from_secs(9), "{:?}", start.elapsed());
 }
 
 #[test]
@@ -563,9 +625,12 @@ fn start_with_kept(name: &str, state: &Path) -> Run {
         shutdown: Box::new(|| Ok(false)),
         events: Some(etx),
         telemetry_out: None,
+        queued: Box::new(|| None),
+        ctl_uid: unsafe { libc::geteuid() },
+        power_key: false,
     };
     let daemon = thread::spawn(move || daemon::run(&cfg, deps));
-    Run { sim, daemon, events: erx, stop, shutdown, power_offs }
+    Run { sim, daemon, events: erx, stop, shutdown, queued: Arc::new(AtomicU8::new(0)), power_offs }
 }
 
 #[test]

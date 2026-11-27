@@ -29,7 +29,7 @@ in its configuration. Test in dry run first.
 | [docs/protocol.md](docs/protocol.md) | wire protocol (link frames, TLS session, provisioning) + test vectors |
 | [docs/sensor-wiring.md](docs/sensor-wiring.md) | BNO085 binding (PCB and devkit) |
 | [docs/hardening.md](docs/hardening.md) | Secure Boot, flash encryption, release procedure (irreversible steps) |
-| `host/` | Rust workspace: `panicord` (daemon), `panicor-provision` (CA, enrolment), simulator, tests |
+| `host/` | Rust workspace: `panicord` (daemon), `panicorctl` (coordinated reboot/power-off, shutdown hook), `panicor-provision` (CA, enrolment), simulator, tests; `pkg/` Debian and Arch packages, `vmtest/` VM tests |
 | `firmware/` | ESP-IDF 5.5 firmware (C) |
 | `hardware/` | KiCad project, generators, BOM ([hardware/README.md](hardware/README.md)) |
 
@@ -63,6 +63,21 @@ idf.py --preview set-target linux && idf.py build
 ./run-interop.sh
 ```
 
+## Install
+
+Packages for Debian 13+ and Arch Linux (built from the release binaries):
+```
+cd host && ./dist.sh          # dist/panicor_VERSION-1_amd64.deb, dist/panicor-VERSION-1-x86_64.pkg.tar.zst
+sudo dpkg -i panicor_*.deb                       # Debian
+sudo pacman -U panicor-*.pkg.tar.zst             # Arch
+```
+They install `/usr/bin/{panicord,panicorctl,panicor-provision}`, the unit, the shutdown hook
+(`/usr/lib/systemd/system-shutdown/panicor`), the Ctrl-Alt-Del redirection and the
+configuration template `/etc/panicor/panicor.toml.example`. Nothing is enabled. Removal
+(`dpkg -r` / `pacman -R`) disarms cleanly and restores systemd's Ctrl-Alt-Del; it keeps the
+keys in `/etc/panicor` and the device records in `/var/lib/panicor` (`dpkg -P` removes the
+records, never key files).
+
 ## First use
 
 1. Create the PKI (keep `ca.key` offline afterwards):
@@ -75,7 +90,7 @@ idf.py --preview set-target linux && idf.py build
    ```
    A device with the eFuse ECDSA key backend that has no key yet also needs
    `--burn-ecdsa-key`: creating its key burns an eFuse block, which is irreversible.
-3. Copy `host/config/panicor.example.toml` to `/etc/panicor/panicor.toml`, insert the printed
+3. Copy `/etc/panicor/panicor.toml.example` to `/etc/panicor/panicor.toml`, insert the printed
    snippet (device path, fingerprint), keep `dry_run = true`.
 4. Check the system and watch the telemetry to tune thresholds:
    ```
@@ -83,6 +98,18 @@ idf.py --preview set-target linux && idf.py build
    panicord --config /etc/panicor/panicor.toml --dry-run --telemetry
    ```
 5. Install the udev rule (the one `enroll` printed: the ESP32-H2 shares VID/PID `303a:1001`
-   with every Espressif dev board, so the rule matches the device's serial number) and the
-   systemd unit from `host/systemd/`. Then use `device = "/dev/panicor"` and set
-   `dry_run = false`.
+   with every Espressif dev board, so the rule matches the device's serial number), use
+   `device = "/dev/panicor"`, set `dry_run = false`, then `systemctl enable --now panicord`.
+
+## Reboot and power-off while armed
+
+```
+sudo panicorctl reboot
+sudo panicorctl poweroff
+```
+systemd stops every service in order (Docker and the like included), unmounts the filesystems,
+and the shutdown hook wipes the disk keys at the very end; panicord stays armed until it is
+stopped last, so moving the machine meanwhile still triggers. While armed, a plain
+`systemctl reboot` or the desktop's Restart is refused (logind inhibitor); the power button
+and Ctrl-Alt-Del run the coordinated power-off. A shutdown that bypasses all of that triggers
+(key wipe and immediate power-off). Details: [docs/hardening.md](docs/hardening.md).

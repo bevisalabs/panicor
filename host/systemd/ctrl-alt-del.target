@@ -1,0 +1,9 @@
+# panicor (PLAN.md C21): Ctrl-Alt-Del goes through panicorctl instead of a plain reboot:
+# armed = coordinated power-off, not armed = reboot. Removing the panicor package restores
+# systemd's ctrl-alt-del.target (reboot).
+[Unit]
+Description=Ctrl-Alt-Del through panicorctl
+Documentation=man:systemd.special(7)
+DefaultDependencies=no
+Wants=panicor-ctrl-alt-del.service
+StopWhenUnneeded=yes

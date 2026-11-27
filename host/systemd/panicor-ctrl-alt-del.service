@@ -1,0 +1,7 @@
+[Unit]
+Description=panicor: Ctrl-Alt-Del (coordinated power-off while armed, reboot otherwise)
+DefaultDependencies=no
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/panicorctl ctrl-alt-del

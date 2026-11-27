@@ -70,7 +70,8 @@ sensor_timeout_ms = 200
 
 [trigger]
 dm_crypt = "none"
-deadline_ms = 100
+sync_ms = 0
+power_off_ms = 200
 
 [system]
 inhibit_suspend = false

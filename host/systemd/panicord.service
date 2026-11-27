@@ -1,20 +1,30 @@
 [Unit]
 Description=panicor motion dongle: power off on movement or link loss
 Documentation=file:///usr/share/doc/panicor/README.md
-# Arm once the dongle is present.
-After=dev-panicor.device
-Wants=dev-panicor.device
+# Started early and therefore stopped last (systemd stops in reverse start order): during a
+# coordinated reboot/power-off (panicorctl) every normal service, Docker included, is stopped
+# while panicord still watches (PLAN.md C20). No wait for the dongle: that would hold up the
+# boot; panicord retries until it is there.
+DefaultDependencies=no
+After=local-fs.target
+Before=basic.target shutdown.target
+Conflicts=shutdown.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=exec
-ExecStart=/usr/local/bin/panicord --config /etc/panicor/panicor.toml
+ExecStart=/usr/bin/panicord --config /etc/panicor/panicor.toml
 # Exit code 2 = arming failed (machine not protected): retry instead of staying unarmed.
 Restart=on-failure
-RestartSec=2s
+RestartSec=5s
 RestartPreventExitStatus=1 3
 # A stop (SIGTERM) disarms cleanly, except while systemd is shutting down or rebooting: then
-# it triggers. Stop the unit before a planned reboot or power off.
+# it triggers, unless root announced that shutdown with panicorctl reboot|poweroff.
 KillSignal=SIGTERM
+# SIGTERM only to panicord itself: it asks systemd whether this is a shutdown, and with the
+# default control-group mode that query was killed by the same SIGTERM (an unknown answer
+# triggers). SIGKILL after TimeoutStopSec still reaches every process of the unit.
+KillMode=mixed
 TimeoutStopSec=5s
 # Never the OOM killer's choice: a killed daemon cannot trigger (the restarted one triggers
 # because of the armed marker in /run/panicor, but only after RestartSec).
@@ -46,6 +56,10 @@ DeviceAllow=/dev/mapper/control rw
 DeviceAllow=char-ttyACM rw
 # Only used if system.watchdog is set.
 DeviceAllow=/dev/watchdog0 rw
+# Trigger step markers in the kernel log (seen on a serial or network console, host/hwtest).
+DeviceAllow=/dev/kmsg w
+# The power button while armed (PLAN.md C21).
+DeviceAllow=char-input r
 ReadOnlyPaths=/etc/panicor
 
 [Install]

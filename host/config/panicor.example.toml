@@ -43,10 +43,22 @@ mag_delta_cut = 1000       # change of the magnetic field vector since arming, 0
                            # (10 uT): catches sliding the machine without rotating it
 
 [trigger]
-# "all" = every dm-crypt device present at arming, "none", or a list: ["cryptroot"]
+# "all" = every dm-crypt device (also ones opened while armed), "none", or a list: ["cryptroot"]
 dm_crypt = "all"
-# Hard upper bound between trigger and power off.
-deadline_ms = 100
+# On a trigger: key wipe at once; power-off (sysrq o) as soon as the wipe is done, at the
+# latest power_off_ms after the trigger; the power-off system call if the machine still runs
+# retry_ms later. sync() runs after the wipe (only unencrypted filesystems can still be
+# written then); the power-off does not wait for it.
+# sync_ms > 0: sync first and wipe when it is done, at the latest sync_ms after the trigger.
+# Measured: under write load such a sync delays the wipe by seconds, so 0 is recommended.
+# "protect" bounds every step; "demo" syncs until really done, then wipes and powers off (no
+# data loss, but NOT protected in time: for demonstrations only).
+mode = "protect"
+sync_ms = 0
+power_off_ms = 800
+retry_ms = 700
+# How often to look for dm-crypt devices opened while armed.
+rescan_ms = 1000
 
 [system]
 # Block suspend while armed (systemd-logind inhibitor). Suspend otherwise leaves the machine
@@ -61,6 +73,9 @@ state_dir = "/run/panicor"
 # machine. If set and it cannot be opened, arming fails. Not usable if systemd already holds
 # it (RuntimeWatchdogSec=). With a "nowayout" driver every disarm ends in a reset after the
 # timeout. A watchdog reset is a reset, not the key wipe: prefer it as a last resort.
+# Recommended: it is also the third stage of the trigger. Feeding stops when the trigger fires;
+# if neither power-off route cut the power, the watchdog resets the machine after the timeout
+# (must be longer than trigger.power_off_ms + trigger.retry_ms).
 # watchdog = "/dev/watchdog0"
 watchdog_timeout_s = 5
 # Device records (pinned epoch key, last accepted boot/session/tamper counters, enrolment

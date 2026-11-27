@@ -1,0 +1,11 @@
+#!/bin/sh
+# panicor: final step of every systemd shutdown (PLAN.md C20). systemd-shutdown runs this after
+# all services are stopped and the filesystems are unmounted or read-only: drop the page cache,
+# wipe the keys of every dm-crypt device, set UEFI MOR before a reboot. halt and kexec become a
+# power-off. The action (reboot | poweroff | halt | kexec) is $1 up to systemd 257 and
+# $X_SYSTEMD_SHUTDOWN from systemd 262 on (no argument any more).
+action=${1:-${X_SYSTEMD_SHUTDOWN:-}}
+for p in /usr/bin/panicorctl /usr/local/bin/panicorctl; do
+    [ -x "$p" ] && exec "$p" shutdown-hook "$action"
+done
+exit 0

@@ -1,5 +1,6 @@
 //! Startup checks of the machine setup that makes "power off" actually clear secrets.
-//! They only report; none of them blocks arming.
+//! They only report; none of them blocks arming (a missing power-off route does, in
+//! `RealPowerOff::prepare`).
 
 use std::fs;
 
@@ -101,6 +102,85 @@ pub fn run(inhibit_suspend: bool, watchdog: Option<&std::path::Path>) -> Vec<Fin
     });
 
     out.push(watchdog_finding(watchdog));
+    out.extend(power_off_findings(&crate::poweroff::Routes::probe()));
+    out.extend(shutdown_path_findings());
+    out
+}
+
+/// Coordinated shutdown and the paths around it (PLAN.md C20/C21).
+fn shutdown_path_findings() -> Vec<Finding> {
+    let mut out = vec![];
+    let hook = ["/usr/lib/systemd/system-shutdown/panicor", "/etc/systemd/system-shutdown/panicor"]
+        .iter()
+        .any(|p| fs::metadata(p).is_ok());
+    out.push(if hook {
+        Finding { level: Level::Ok, what: "shutdown hook", detail: "keys are wiped at the end of every systemd shutdown".into() }
+    } else {
+        Finding {
+            level: Level::Warn,
+            what: "shutdown hook",
+            detail: "not installed: an orderly reboot/power-off leaves the root key in RAM (install the package)".into(),
+        }
+    });
+    let cad = fs::read_to_string("/etc/systemd/system/ctrl-alt-del.target").is_ok_and(|t| t.contains("panicor"));
+    out.push(if cad {
+        Finding { level: Level::Ok, what: "Ctrl-Alt-Del", detail: "goes through panicorctl".into() }
+    } else {
+        Finding { level: Level::Warn, what: "Ctrl-Alt-Del", detail: "plain reboot: while armed it triggers instead".into() }
+    });
+    // Alt+SysRq+B on a keyboard reboots inside the kernel: nothing can catch it, the keys stay
+    // in RAM. /proc/sysrq-trigger (panicord's power-off) is not affected by this setting.
+    out.push(match fs::read_to_string("/proc/sys/kernel/sysrq").ok().and_then(|v| v.trim().parse::<u32>().ok()) {
+        Some(v) if v == 1 || v & 128 != 0 => Finding {
+            level: Level::Warn,
+            what: "SysRq keyboard",
+            detail: format!(
+                "kernel.sysrq = {v} allows Alt+SysRq+B (immediate reboot, keys stay in RAM, not catchable); set kernel.sysrq = 0 or a value without 128"
+            ),
+        },
+        Some(v) => Finding { level: Level::Ok, what: "SysRq keyboard", detail: format!("kernel.sysrq = {v}: no reboot from the keyboard") },
+        None => Finding { level: Level::Ok, what: "SysRq keyboard", detail: "not available".into() },
+    });
+    out
+}
+
+/// The power-off routes the trigger uses (PLAN.md C18). Arming fails without any.
+fn power_off_findings(r: &crate::poweroff::Routes) -> Vec<Finding> {
+    let mut out = vec![];
+    out.push(match (&r.sysrq, &r.sysrq_error) {
+        (Some(_), _) => Finding { level: Level::Ok, what: "power-off: sysrq", detail: "/proc/sysrq-trigger writable (sysrq o)".into() },
+        (None, e) => Finding {
+            level: Level::Warn,
+            what: "power-off: sysrq",
+            detail: format!(
+                "/proc/sysrq-trigger not writable ({}): kernel without CONFIG_MAGIC_SYSRQ, not root, or read-only in this namespace",
+                e.as_deref().unwrap_or("?")
+            ),
+        },
+    });
+    out.push(if r.cap_sys_boot {
+        Finding { level: Level::Ok, what: "power-off: syscall", detail: "CAP_SYS_BOOT effective".into() }
+    } else {
+        Finding { level: Level::Warn, what: "power-off: syscall", detail: "no CAP_SYS_BOOT (run as root)".into() }
+    });
+    if r.sysrq.is_none() && !r.cap_sys_boot {
+        out.push(Finding {
+            level: Level::Warn,
+            what: "power-off",
+            detail: "NO power-off route: arming for real will fail".into(),
+        });
+    }
+    out.push(match &r.backend {
+        Ok(b) => Finding { level: Level::Ok, what: "power-off: firmware", detail: b.clone() },
+        Err(e) => Finding { level: Level::Warn, what: "power-off: firmware", detail: e.clone() },
+    });
+    if let Some(l) = &r.lockdown {
+        out.push(Finding {
+            level: Level::Ok,
+            what: "kernel lockdown",
+            detail: format!("{l} (does not restrict sysrq o or the power-off syscall)"),
+        });
+    }
     out
 }
 

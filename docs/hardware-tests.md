@@ -65,7 +65,7 @@ on the breakout pull-up, GPIO13–GPIO14 jumper for the mesh).
 
 | # | Test | Pass criterion | Result |
 |---|---|---|---|
-| 1 | Real trigger (not dry run) on a test machine with dm-crypt | key wipe, power-off within `deadline_ms` | |
+| 1 | Real trigger (not dry run) on a test machine with dm-crypt | key wipe, power-off within `power_off_ms` (+ the firmware's power-off time) | |
 | 2 | `inhibit_suspend = true`, close the lid while armed | no suspend | |
 | 3 | `kill -9 panicord` while armed (TODO-SEC 5) | restart after 2 s triggers "previous panicord ended while armed" | |
 | 4 | `system.watchdog = "/dev/watchdog0"`, then `kill -STOP` while armed | machine resets after `watchdog_timeout_s`; with systemd `RuntimeWatchdogSec` set, arming fails | |
@@ -82,6 +82,29 @@ on the breakout pull-up, GPIO13–GPIO14 jumper for the mesh).
 | 2 | 50 Hz telemetry with `challenge_interval_ms = 1000` for 10 min | no sequence gap, no timeout: signing (priority 3) does not delay the link task | |
 | 3 | Time of the session NVS write at CONFIG (one 68-byte blob) | note it; STATUS still well within `handshake_timeout_ms` | |
 | 4 | Power-cut the dongle 100× right after CONFIG (relay) | every following session either arms or is refused as "did not start", never a corrupt NVS / crash loop | |
+
+### 1.7 Power-off routes on real hardware (PLAN C18)
+
+Which route reliably cuts the power, and how long the kernel's driver shutdown takes, differs
+between machines (drivers that hang in their shutdown handler, firmware that only halts).
+Second machine: `python3 host/hwtest/listen.py udp` (or `serial /dev/ttyUSB0`). Test machine
+(a test install, unsaved data is lost):
+`sudo host/hwtest/poweroff-probe.sh --yes sysrq|syscall [--load] --netconsole <IP of the
+second machine>`. 10 runs per variant; per run note the RESULT line and whether the power is
+really off (fans/LEDs, power meter at standby watts).
+
+| Machine (model, CPU, disk, kernel, lockdown) | Route | Load | go → "Power down" (median / max) | Power really off (n/n) | Notes |
+|---|---|---|---|---|---|
+| | sysrq | idle | | | |
+| | sysrq | load | | | |
+| | syscall | idle | | | |
+| | syscall | load | | | |
+
+Then the whole chain with panicord (dongle, `dry_run = false`, `mode = "protect"`): move the
+dongle 10×, idle and with `--load`'s writers running by hand; listen.py shows `panicor:
+TRIGGER` → `reboot: Power down`. Pass: power off within `power_off_ms` + the measured
+"Power down" time every time; `mode = "demo"`: a file written right before the trigger is
+intact after the next boot.
 
 ## 2. ESP32-C6 fallback (devkit only)
 

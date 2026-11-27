@@ -1,0 +1,192 @@
+//! panicorctl: coordinated reboot and power-off while panicord is armed (PLAN.md C20/C21).
+//!
+//!   panicorctl reboot | poweroff    announce to panicord (root only), then systemctl
+//!   panicorctl ctrl-alt-del         armed: coordinated power-off; otherwise reboot
+//!   panicorctl status               armed / disarmed / not running
+//!   panicorctl shutdown-hook ACTION run by systemd-shutdown (/usr/lib/systemd/system-shutdown/)
+//!
+//! The shutdown hook runs on every systemd shutdown, after all services are stopped, all
+//! processes are gone and the filesystems are unmounted or read-only: it drops the page cache,
+//! wipes the keys of every dm-crypt device, sets UEFI MOR before a reboot, then reboots / powers
+//! off itself (systemd's own final sync would block on the suspended root volume). `halt` and `kexec` keep power or
+//! RAM alive and become a power-off.
+
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::os::fd::AsRawFd;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Command, ExitCode};
+
+use panicord::config::DmCrypt;
+use panicord::ctl;
+use panicord::wipe::WipeStage;
+
+const STATE_DIR: &str = "/run/panicor";
+const MOR_VAR: &str = "/sys/firmware/efi/efivars/MemoryOverwriteRequestControl-e20939be-32d4-41be-a150-897f85d49829";
+/// Time the other shutdown hooks (systemd runs them in parallel) get before this hook reboots /
+/// powers off itself.
+const OTHER_HOOKS_MS: u64 = 1000;
+
+fn usage() -> ExitCode {
+    eprintln!("usage: panicorctl reboot|poweroff|ctrl-alt-del|status|shutdown-hook ACTION");
+    ExitCode::from(2)
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["reboot"] => coordinated(ctl::Kind::Reboot),
+        ["poweroff"] => coordinated(ctl::Kind::Poweroff),
+        ["ctrl-alt-del"] => {
+            let armed = ctl::request(Path::new(STATE_DIR), "status").as_deref() == Some("armed");
+            coordinated(if armed { ctl::Kind::Poweroff } else { ctl::Kind::Reboot })
+        }
+        ["status"] => {
+            println!("{}", ctl::request(Path::new(STATE_DIR), "status").unwrap_or_else(|| "not running".into()));
+            ExitCode::SUCCESS
+        }
+        ["shutdown-hook", action] => shutdown_hook(action),
+        // systemd 262+ passes the action only in the environment
+        ["shutdown-hook"] => shutdown_hook(&std::env::var("X_SYSTEMD_SHUTDOWN").unwrap_or_default()),
+        _ => usage(),
+    }
+}
+
+fn is_root() -> bool {
+    // SAFETY: plain syscall.
+    unsafe { libc::geteuid() == 0 }
+}
+
+/// Announce, then hand over to systemd: armed, past panicord's own inhibitor through PID 1.
+fn coordinated(kind: ctl::Kind) -> ExitCode {
+    if !is_root() {
+        eprintln!("panicorctl: root only");
+        return ExitCode::from(1);
+    }
+    let k = kind.as_str();
+    if kind == ctl::Kind::Reboot {
+        // now, while efivarfs is still writable; the shutdown hook tries again
+        match set_mor() {
+            Ok(()) => eprintln!("panicorctl: UEFI MOR set: the firmware clears RAM at the next boot"),
+            Err(e) => eprintln!("panicorctl: UEFI MOR not set ({e}): RAM is not cleared by the firmware"),
+        }
+    }
+    let ignore_inhibitor = match ctl::request(Path::new(STATE_DIR), &format!("announce {k}")).as_deref() {
+        Some("ok") => {
+            eprintln!("panicorctl: {k} announced to panicord (armed until it is stopped, keys wiped at the end)");
+            true
+        }
+        Some("disarmed") | None => false,
+        Some(other) => {
+            eprintln!("panicorctl: panicord refused: {other}");
+            return ExitCode::from(1);
+        }
+    };
+    let e = if ignore_inhibitor {
+        ctl::start_shutdown(kind).exec()
+    } else {
+        Command::new("systemctl").arg(k).exec()
+    };
+    eprintln!("panicorctl: systemctl: {e}");
+    ExitCode::from(1)
+}
+
+fn kmsg(f: &mut Option<File>, msg: &str) {
+    if let Some(f) = f {
+        let _ = f.write_all(format!("<3>panicor hook: {msg}\n").as_bytes());
+    }
+}
+
+fn set_mor() -> std::io::Result<()> {
+    const FS_IOC_GETFLAGS: libc::c_ulong = 0x8008_6601;
+    const FS_IOC_SETFLAGS: libc::c_ulong = 0x4008_6602;
+    const FS_IMMUTABLE_FL: libc::c_long = 0x10;
+    if let Ok(f) = File::open(MOR_VAR) {
+        let mut flags: libc::c_long = 0;
+        // SAFETY: ioctls with a pointer to a long, as the efivarfs interface expects.
+        unsafe {
+            if libc::ioctl(f.as_raw_fd(), FS_IOC_GETFLAGS, &mut flags) == 0 && flags & FS_IMMUTABLE_FL != 0 {
+                flags &= !FS_IMMUTABLE_FL;
+                libc::ioctl(f.as_raw_fd(), FS_IOC_SETFLAGS, &flags);
+            }
+        }
+    }
+    // attributes NV | BS | RT, then the value: 1 = clear memory at the next boot
+    OpenOptions::new().write(true).create(true).truncate(true).open(MOR_VAR)?.write_all(&[7, 0, 0, 0, 1])
+}
+
+fn power(reboot: bool) {
+    // SAFETY: plain syscalls with constant arguments.
+    unsafe {
+        libc::reboot(if reboot { libc::LINUX_REBOOT_CMD_RESTART } else { libc::LINUX_REBOOT_CMD_POWER_OFF });
+    }
+    if let Ok(mut f) = OpenOptions::new().write(true).open("/proc/sysrq-trigger") {
+        let _ = f.write_all(if reboot { b"b" } else { b"o" });
+    }
+}
+
+/// The shutdown verb: the argument (systemd up to 257), else `X_SYSTEMD_SHUTDOWN`, else PID 1's
+/// own command line: during the hooks PID 1 is `systemd-shutdown VERB ...` (systemd 262 passes
+/// neither argument nor variable to the hooks, seen on Arch).
+fn hook_action(arg: &str) -> String {
+    if !arg.is_empty() {
+        return arg.to_string();
+    }
+    if let Ok(v) = std::env::var("X_SYSTEMD_SHUTDOWN") {
+        if !v.is_empty() {
+            return v;
+        }
+    }
+    std::fs::read("/proc/1/cmdline")
+        .ok()
+        .and_then(|c| {
+            let args: Vec<String> = c.split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+            let shutdown = args.first().is_some_and(|a| a.ends_with("systemd-shutdown") || a.ends_with("shutdown"));
+            args.into_iter()
+                .skip(1)
+                .find(|a| ["reboot", "poweroff", "halt", "kexec"].contains(&a.as_str()))
+                .filter(|_| shutdown)
+        })
+        .unwrap_or_default()
+}
+
+fn shutdown_hook(action: &str) -> ExitCode {
+    let found = hook_action(action);
+    let action = found.as_str();
+    let mut k = OpenOptions::new().write(true).open("/dev/kmsg").ok();
+    kmsg(&mut k, &format!("{action}: final key wipe"));
+    // SAFETY: plain syscall; nothing should be dirty any more (filesystems are read-only).
+    unsafe { libc::sync() };
+    match std::fs::write("/proc/sys/vm/drop_caches", "3") {
+        Ok(()) => kmsg(&mut k, "page cache dropped"),
+        Err(e) => kmsg(&mut k, &format!("drop_caches: {e}")),
+    }
+    match WipeStage::prepare(&DmCrypt::All, false) {
+        Ok(w) => {
+            let what = w.describe();
+            w.execute();
+            kmsg(&mut k, &format!("keys wiped: {what}"));
+        }
+        Err(e) => kmsg(&mut k, &format!("dm-crypt: {e}")),
+    }
+    let reboot = action == "reboot";
+    if reboot {
+        match set_mor() {
+            Ok(()) => kmsg(&mut k, "UEFI MOR set: the firmware clears RAM at the next boot"),
+            Err(e) => kmsg(&mut k, &format!("UEFI MOR not set: {e}")),
+        }
+    }
+    if action != "reboot" && action != "poweroff" {
+        kmsg(&mut k, &format!("{action} keeps power or RAM alive: powering off instead"));
+        power(false);
+        return ExitCode::SUCCESS;
+    }
+    // Not back to systemd: after the hooks it syncs the now suspended root volume, which blocks
+    // (systemd 262 waits 30 s per attempt and kills leftover processes meanwhile, seen in the
+    // VMs). The filesystems are read-only, so there is nothing left to write.
+    std::thread::sleep(std::time::Duration::from_millis(OTHER_HOOKS_MS));
+    kmsg(&mut k, if reboot { "rebooting" } else { "powering off" });
+    power(reboot);
+    ExitCode::SUCCESS
+}

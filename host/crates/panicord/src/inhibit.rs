@@ -1,4 +1,4 @@
-//! Optional suspend blocking via a systemd-logind "block" inhibitor lock.
+//! systemd-logind "block" inhibitor locks: suspend (optional) and shutdown (while armed).
 //!
 //! The lock is held by a `systemd-inhibit ... sleep infinity` child, which dies with the
 //! daemon (PR_SET_PDEATHSIG), so the lock can never outlive the armed state.
@@ -13,16 +13,29 @@ pub struct Inhibitor {
 }
 
 impl Inhibitor {
+    /// Suspend, lid and suspend keys.
     pub fn acquire() -> io::Result<Self> {
+        Self::acquire_for(
+            "sleep:handle-suspend-key:handle-hibernate-key:handle-lid-switch",
+            "panicor is armed: suspend would trigger a power off on resume",
+            "suspend is blocked while armed (logind inhibitor)",
+        )
+    }
+
+    /// Reboot and power-off through logind (PLAN.md C21): refused with a pointer to
+    /// panicorctl; `power_key`: logind leaves the power button to panicord.
+    pub fn acquire_shutdown(power_key: bool) -> io::Result<Self> {
+        let what = if power_key { "shutdown:handle-power-key:handle-reboot-key" } else { "shutdown:handle-reboot-key" };
+        Self::acquire_for(
+            what,
+            "panicor is armed: use panicorctl reboot or panicorctl poweroff",
+            "reboot and power-off are blocked while armed (logind inhibitor, use panicorctl)",
+        )
+    }
+
+    fn acquire_for(what: &str, why: &str, ok: &str) -> io::Result<Self> {
         let mut cmd = Command::new("systemd-inhibit");
-        cmd.args([
-            "--what=sleep:handle-suspend-key:handle-hibernate-key:handle-lid-switch",
-            "--who=panicor",
-            "--why=panicor is armed: suspend would trigger a power off on resume",
-            "--mode=block",
-            "sleep",
-            "infinity",
-        ])
+        cmd.args([&format!("--what={what}"), "--who=panicor", &format!("--why={why}"), "--mode=block", "sleep", "infinity"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit());
@@ -41,7 +54,7 @@ impl Inhibitor {
         if let Some(status) = child.try_wait()? {
             return Err(io::Error::other(format!("systemd-inhibit exited: {status}")));
         }
-        crate::log::info("suspend is blocked while armed (logind inhibitor)");
+        crate::log::info(ok);
         Ok(Self { child })
     }
 }

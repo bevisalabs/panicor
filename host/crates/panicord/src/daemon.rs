@@ -23,7 +23,8 @@ use panicor_proto::app::{reason, state_flag, status_result, DeviceState, Message
 
 use crate::config::Config;
 use crate::guard::{ArmedMarker, HwWatchdog, Watchdog};
-use crate::trigger::{PowerOff, Reason, Trigger, WipeStage};
+use crate::config::TriggerMode;
+use crate::trigger::{PowerOff, Reason, Timing, Trigger, WipeStage};
 use crate::{clock, inhibit, log, shutdown};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +73,12 @@ pub struct Deps {
     pub events: Option<Sender<Event>>,
     /// CSV telemetry log for threshold tuning.
     pub telemetry_out: Option<Box<dyn Write + Send>>,
+    /// Which shutdown systemd has queued (coordinated reboot/power-off, PLAN.md C20).
+    pub queued: crate::ctl::QueuedProbe,
+    /// Who may announce a shutdown on the control socket (0 = root; tests: their own uid).
+    pub ctl_uid: u32,
+    /// Take over the power button while armed (PLAN.md C21).
+    pub power_key: bool,
 }
 
 const CSV_HEADER: &str = "seq,uptime_ms,state,reasons,samples,gyro_max_mrad_s,accel_max_mm_s2,tilt_max_mdeg,\
@@ -130,16 +137,34 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
         .map_err(|e| ArmError::Setup(e.to_string()))?;
     let wipe = WipeStage::prepare(&cfg.trigger.dm_crypt, cfg.dry_run)
         .map_err(|e| ArmError::Setup(format!("dm-crypt: {e}")))?;
+    let t = &cfg.trigger;
+    let timing = match t.mode {
+        TriggerMode::Protect => Timing::bounded(t.sync_ms, t.power_off_ms, t.retry_ms),
+        TriggerMode::Demo => {
+            log::warn("trigger.mode = demo: sync until done before the wipe, NOT protected in time");
+            Timing::demo(t.retry_ms)
+        }
+    };
     let trigger = Arc::new(
         Trigger::prepare(
             std::mem::replace(&mut deps.power, Box::new(crate::trigger::DryRunPowerOff)),
             wipe,
-            Duration::from_millis(cfg.trigger.deadline_ms.into()),
+            timing,
             !cfg.dry_run,
+            Some(Duration::from_millis(t.rescan_ms.into())),
         )
         .map_err(|e| ArmError::Setup(format!("trigger: {e}")))?,
     );
     log::info(&format!("key wipe stage: {}", trigger.describe_wipe()));
+    let coord = crate::ctl::Coordination::new(std::mem::replace(&mut deps.queued, Box::new(|| None)));
+    let armed = Arc::new(AtomicBool::new(false));
+    let _ctl = match crate::ctl::Server::start(&cfg.system.state_dir, coord.clone(), armed.clone(), deps.ctl_uid) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            log::warn(&format!("control socket in {}: {e} (panicorctl unavailable)", cfg.system.state_dir.display()));
+            None
+        }
+    };
 
     // A marker left behind means the previous instance died while armed: the machine may
     // have been moved meanwhile, so do not arm again with a new baseline.
@@ -276,6 +301,34 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
         }
     };
     let monitor = Monitor::start(trigger.clone(), cfg.timeout(), watchdog.clone());
+    // Coordinated reboot/power-off: the button and panicorctl announce, systemd confirms.
+    let power_key = deps.power_key
+        && match crate::powerkey::watch({
+            let (coord, armed) = (coord.clone(), armed.clone());
+            move || {
+                if armed.load(Ordering::SeqCst) {
+                    log::warn("power button while armed: coordinated power-off");
+                    coord.announce(crate::ctl::Kind::Poweroff);
+                    let _ = crate::ctl::start_shutdown(crate::ctl::Kind::Poweroff).stdin(std::process::Stdio::null()).spawn();
+                }
+            }
+        }) {
+            Ok(0) => false,
+            Ok(_) => true,
+            Err(e) => {
+                log::warn(&format!("power button: {e} (left to logind)"));
+                false
+            }
+        };
+    let _shutdown_inhibitor = match inhibit::Inhibitor::acquire_shutdown(power_key) {
+        Ok(i) => Some(i),
+        Err(e) => {
+            log::warn(&format!("could not block reboot/power-off through logind: {e}"));
+            None
+        }
+    };
+    armed.store(true, Ordering::SeqCst);
+    let cap = Duration::from_secs(cfg.system.shutdown_cap_s.into());
     let _inhibitor = if cfg.system.inhibit_suspend {
         match inhibit::Inhibitor::acquire() {
             Ok(i) => Some(i),
@@ -307,21 +360,32 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
         if deps.stop.load(Ordering::SeqCst) {
             monitor.stop();
             // systemd sends this same SIGTERM for every reboot and power off, including ones
-            // started without root, and a reboot keeps the keys in RAM.
-            match (deps.shutdown)() {
-                Ok(false) => {}
-                Ok(true) => {
-                    log::warn("stop signal is part of a system shutdown or reboot: not a disarm");
-                    return fire(Reason::Shutdown);
-                }
+            // started without root, and a reboot keeps the keys in RAM. Only a shutdown root
+            // announced (panicorctl) and systemd then queued disarms; the shutdown hook wipes
+            // the keys at its end.
+            let shutting_down = match (deps.shutdown)() {
+                Ok(s) => s,
                 Err(e) => {
-                    log::warn(&format!("cannot rule out a system shutdown ({e}): not a disarm"));
-                    return fire(Reason::Shutdown);
+                    log::warn(&format!("cannot rule out a system shutdown ({e})"));
+                    true
+                }
+            };
+            if shutting_down {
+                match coord.confirmed() {
+                    Some((k, _)) => log::warn(&format!("coordinated {}: disarmed (announced by root)", k.as_str())),
+                    None => {
+                        log::warn("stop signal is part of an unannounced system shutdown or reboot: not a disarm");
+                        return fire(Reason::Shutdown);
+                    }
                 }
             }
             log::info("stop requested: disarmed");
             session.close();
             return Ok(Outcome::Stopped);
+        }
+        if coord.confirmed().is_some_and(|(_, since)| since.elapsed() > cap) {
+            log::warn("coordinated shutdown takes too long (system.shutdown_cap_s)");
+            return fire(Reason::ShutdownTimeout);
         }
         if let Some(r) = trigger.fired() {
             // The monitor thread fired (timeout); in a dry run we end here.
@@ -386,6 +450,7 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
         log_frame(&t);
     } };
     let outcome = armed_loop();
+    armed.store(false, Ordering::SeqCst);
     monitor.stop();
     if let Some(w) = &watchdog {
         w.close();

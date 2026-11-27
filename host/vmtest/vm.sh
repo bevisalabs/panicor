@@ -63,6 +63,10 @@ start)
                 -device usb-serial,bus=xhci.0,chardev=dongle)
     fi
     rm -f "$w/serial.sock" "$w/qmp.sock"
+    # VM_NO_SHUTDOWN=1: a guest power-off stops the VM instead of ending QEMU, so its RAM can
+    # still be dumped (ramdump-exp.sh)
+    noshut=()
+    [ -n "${VM_NO_SHUTDOWN:-}" ] && noshut=(-no-shutdown)
     qemu-system-x86_64 \
         -name "panicor-$name" -enable-kvm -machine q35,smm=on -cpu host -m 2048 -smp 2 \
         -global driver=cfi.pflash01,property=secure,value=on \
@@ -73,7 +77,7 @@ start)
         -device bochs-display -display none \
         -chardev socket,id=ser0,path="$w/serial.sock",server=on,wait=off,logfile="$w/serial.log",logappend=on \
         -serial chardev:ser0 \
-        "${dongle[@]}" \
+        "${dongle[@]}" "${noshut[@]}" \
         -qmp unix:"$w/qmp.sock",server=on,wait=off \
         -global ICH9-LPC.noreboot=off -action watchdog=reset \
         -virtfs local,path="$w/share",mount_tag=host,security_model=none,id=share \

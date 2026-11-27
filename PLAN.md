@@ -578,6 +578,116 @@ flowchart LR
          challenges every 600 ms (mutation-checked: a wrong firmware signature fails arming),
          HISTORY.md. Found on the way: the linux-device pty send treated EINTR (FreeRTOS POSIX
          port signals) as a hangup (flaky interop), fixed.
+- [x] C18. **New dm-crypt devices while armed; power-off under disk load** (requested
+      2026-11-26, done 2026-11-27 except the real-hardware runs in step 6).
+  1. [x] Rescan while armed (`trigger.rescan_ms`, default 1000) into a fixed slot table
+         (`wipe.rs`); only covered, no trigger (decided 2026-11-27); once more at the wipe.
+  2. [x] Trigger sequence (`trigger.rs`): three threads prepared at arming. Experiments
+         changed the first design (sync, then wipe after at most 500 ms): under write load
+         that sync delayed the wipe by 1-30 s (the suspend the wipe needs waits for every
+         write already sent to the disk), a parallel sync by up to 16 s; wiping at once took
+         11-140 ms (median, max 412 ms). Now: wipe at once; sysrq `o` as soon as the wipe is
+         done, at the latest `power_off_ms` (800); the power-off system call `retry_ms` (700)
+         later; `sync()` after the wipe. `sync_ms > 0` keeps the sync-first variant (bounded).
+         sysrq `b` dropped (a reset is no power loss); the hardware watchdog stays the third
+         stage (owner 2026-11-27), validated to fire only after both routes.
+  3. [x] Power-off routes checked at set-up (`poweroff.rs`, `--check`, arming fails without
+         any route); step markers to /dev/kmsg (`DeviceAllow=/dev/kmsg w`).
+  4. [x] Demo mode (`trigger.mode = "demo"`): VM test keeps a 64 MB file written right
+         before the trigger (protect mode loses it, as expected).
+  5. [x] Tests: trigger unit tests (order, early continuation, hanging sync/wipe, demo,
+         rescan; mutation-checked), wipe slot tests, VM `vmtest.sh --load`, `--stoptest`,
+         `wipe-exp.sh`, `poweroff-exp.sh`. Final run 2026-11-27, Debian 13 and Arch 34/34
+         each: wipe done 39-55 ms after the motion under every load, power-off issued
+         42-62 ms, kernel "Power down" 73-120 ms; no filesystem errors, record re-arms.
+         Clean stop 10x real per distro: no power-off.
+         Found: a clean `systemctl stop` triggered in 3 of 10 stops (systemd's SIGTERM to the
+         cgroup killed the shutdown query); fixed (`KillMode=mixed`, retry), HISTORY.md.
+  6. [ ] Power-off experiments: VMs done (sysrq and syscall equal, 100-300 ms to power loss,
+         12/12 each, lockdown does not matter). Real hardware: `host/hwtest/` prepared,
+         docs/hardware-tests.md 1.7, to be run by the owner.
+  7. [x] Docs (hardening.md, example config, hardware-tests.md), HISTORY.md.
+- [x] C19. **What stays in RAM after reboot, power-off and trigger** (requested 2026-11-27):
+      measurement only, no behaviour change. `host/vmtest/ramdump-exp.sh`: per scenario read
+      the root volume key and load a plaintext marker, then reboot (dump at the next LUKS
+      prompt), orderly power-off and panicord's trigger (dump of the stopped VM, QEMU
+      `-no-shutdown`); search the dumps for the key halves and the marker. Debian and Arch.
+      Limits: no RAM decay and no firmware memory training in QEMU.
+      Done 2026-11-27 (results in docs/hardening.md): root key still in RAM at the power cut
+      of an orderly power-off (Debian 2/2) and after a reboot (Debian 1/2); Arch: not found
+      (1 run each, unexplained); after panicord's trigger never (3/3). Plaintext from the page
+      cache survived every scenario, also the reboot. Neither VM has an exitrd.
+- [x] C20. **Coordinated reboot and power-off: `panicorctl`** (decided 2026-11-27: variant B,
+      root only). Goal: a planned reboot/power-off while armed stops every service (Docker,
+      sessions, databases) in systemd's order, writes all data, and ends with the key wipe;
+      unannounced shutdowns keep triggering (F1).
+  1. [x] `panicorctl reboot|poweroff` (new binary, crate panicord): connects to panicord's
+         Unix socket `/run/panicor/ctl` (mode 0600, root), the daemon checks the peer with
+         SO_PEERCRED (uid 0) and stores the announcement (kind, expiry 10 s); then
+         `systemctl reboot|poweroff -i` (past panicord's own inhibitor). panicord not
+         running or not armed: plain `systemctl reboot|poweroff`.
+  2. [x] panicord on SIGTERM during a shutdown: with a valid announcement of the same kind
+         it stays armed and keeps watching until it is stopped; it is ordered to stop last
+         (`DefaultDependencies=no`, `Before=basic.target`, `Conflicts=shutdown.target`,
+         `After=local-fs.target`), so motion during the shutdown still triggers at once.
+         Without an announcement: trigger as today.
+  3. [x] Shutdown hook `/usr/lib/systemd/system-shutdown/panicor` (static part of panicorctl,
+         `panicorctl shutdown-hook ACTION`): runs after systemd unmounted everything / made
+         root read-only and killed all processes: drop page cache, key wipe of every dm-crypt
+         device, UEFI MOR set before a reboot, then the reboot/power-off syscall itself (so
+         systemd's final sync cannot hang on the suspended disk). `halt` and `kexec` become a
+         power-off. Runs on every systemd shutdown, also unannounced and with panicord down.
+  4. [x] Packages (C22) instead of `install.sh` (removed); `--check` reports the hook,
+         Ctrl-Alt-Del, `kernel.sysrq` and `init_on_free=1`.
+  5. [x] Tests: unit (announcement auth/expiry, peer check with a non-root peer), simulated,
+         VM: `panicorctl reboot` and `poweroff` while armed with a Docker container (or a
+         plain writer service) running: no trigger, the service was stopped, data written
+         right before is intact after the boot, no fsck errors; motion during the shutdown
+         triggers; `systemctl reboot` without announcement still triggers;
+         `ramdump-exp.sh` scenario "panicorctl reboot": key gone, plaintext gone with
+         `init_on_free=1`.
+  Results 2026-11-27 (`vmtest.sh NAME --coord`, final build): Debian 13 and Arch 43/43.
+  Power cut 1.0-1.1 s after the hook's key wipe. RAM (`ramdump-exp.sh`, PKG=1): with the hook
+  the root key is gone after `systemctl reboot` and `poweroff` on both; the plaintext marker is
+  gone too only with `init_on_free=1` (0 of ~2000 copies; without it ~2000 remain).
+  Found and fixed on the way: logind refuses even root's `systemctl reboot -i` while panicord's
+  inhibitor is active (shutdown now through PID 1, `systemctl start reboot.target
+  --job-mode=replace-irreversibly`); systemd 262 passes the hook neither argument nor
+  variable (read from PID 1's command line); systemd's final sync blocks on the suspended root
+  volume and systemd 262 kills leftover processes (the hook powers off / reboots itself after
+  1 s); efivarfs is read-only in the hook (MOR set by panicorctl before the shutdown; OVMF has
+  no MOR variable, so not testable in the VMs).
+- [x] C21. **Catching the other shutdown paths** (decided 2026-11-27: power button and
+      Ctrl-Alt-Del go to panicorctl).
+  1. [x] While armed panicord holds a logind block inhibitor for `shutdown`, why = "armed:
+         use panicorctl reboot|poweroff": a root `systemctl reboot` is refused with that text,
+         desktop/login-screen Restart and Shut down are refused. No polkit rule needed: logind
+         refuses the user's request through the inhibitor (tested with busctl as user).
+  2. [x] Power button: panicord holds the `handle-power-key` inhibitor while armed and reads
+         the "Power Button" input device itself (evdev, read-only, found at arming,
+         `DeviceAllow=char-input r`); a press runs the `panicorctl poweroff` path. Not armed:
+         logind handles it as usual.
+  3. [x] Ctrl-Alt-Del: `/etc/systemd/system/ctrl-alt-del.target` points to a unit running
+         `panicorctl reboot` (armed or not).
+  4. [x] `--check`: `kernel.sysrq` without bit 128 (Alt+SysRq+B is not catchable), the
+         Ctrl-Alt-Del redirection, the polkit rule.
+  5. [x] Tests: VM: `systemctl reboot` refused with the message, desktop path via `busctl call
+         ...login1 Reboot` refused, Ctrl-Alt-Del (QMP send-key) -> coordinated reboot,
+         power button (QMP `system_powerdown`) -> coordinated power-off.
+  Decided 2026-11-27: Ctrl-Alt-Del while armed = coordinated power-off, not armed = reboot;
+  the coordinated shutdown is capped (`system.shutdown_cap_s`, default 120): still running
+  after that, panicord triggers (wipe + power-off). systemd's `CtrlAltDelBurstAction` (7 presses
+  in 2 s = forced reboot) set to `none`.
+- [x] C22. **Install packages for Debian and Arch** (requested 2026-11-27): `.deb` (built
+      with ar/tar, no dpkg needed on the build host) and an Arch package (PKGBUILD,
+      makepkg), both from the release binaries: `/usr/bin/{panicord,panicor-provision,
+      panicorctl}`, the unit, the shutdown hook, the Ctrl-Alt-Del target, the systemd
+      system.conf drop-in, `/etc/panicor/panicor.toml.example`, the udev rule template, docs.
+      Maintainer scripts: daemon-reload; on removal stop + disable panicord. Removal leaves
+      the admin's key material and device records (`/etc/panicor/*.key`, `/var/lib/panicor`)
+      and says so; Debian `purge` removes the records but never key files. VM test: clean
+      install, the use cases of C20/C21, removal (no package file left, Ctrl-Alt-Del and the
+      hook back to default), reinstall.
 - [ ] C8. **Tests**:
   - `cargo test --workspace`;
   - `make -C firmware/components/panicor_core/test`;

@@ -1,0 +1,17 @@
+# panicor Arch package (PLAN.md C22). Built by build-arch.sh from the staged tree in ./root
+# (the same tree as the Debian package); not meant for the AUR as is.
+pkgname=panicor
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Power the machine off when it is moved (USB motion dongle)"
+arch=(x86_64)
+url="https://localhost/panicor"
+license=(custom)
+depends=(glibc systemd)
+optdepends=('cryptsetup: dm-crypt key wipe on trigger')
+install=panicor.install
+options=(!strip !debug)
+
+package() {
+    cp -a "$startdir/root/." "$pkgdir/"
+}

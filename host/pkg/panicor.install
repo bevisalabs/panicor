@@ -1,0 +1,19 @@
+# panicor pacman hooks: re-read systemd's configuration; on removal disarm cleanly first.
+post_install() {
+    systemctl daemon-reexec 2>/dev/null || true
+    echo "panicor installed: see /usr/share/doc/panicor/README.md (init, enroll, config, udev rule,"
+    echo "  --check, systemctl enable --now panicord). While armed: panicorctl reboot|poweroff"
+}
+post_upgrade() {
+    systemctl daemon-reexec 2>/dev/null || true
+}
+pre_remove() {
+    systemctl stop panicord.service 2>/dev/null || true
+    systemctl disable panicord.service 2>/dev/null || true
+}
+post_remove() {
+    systemctl daemon-reexec 2>/dev/null || true
+    echo "panicor: kept /etc/panicor (keys, configuration) and /var/lib/panicor (device records)"
+    [ -e /etc/udev/rules.d/99-panicor.rules ] && echo "panicor: /etc/udev/rules.d/99-panicor.rules is yours to remove"
+    true
+}

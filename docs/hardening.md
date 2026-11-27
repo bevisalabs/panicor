@@ -159,7 +159,85 @@ Each step that burns eFuses or locks something needs your explicit decision. Ord
   no unencrypted swap, suspend handling (`inhibit_suspend`).
 - `dry_run = true` until you have watched a dry-run trigger (`panicord --dry-run`) and are sure
   the thresholds do not trigger spuriously. Set `dry_run = false` only after that.
-- The trigger wipes the dm-crypt keys (`dm_crypt`) and then powers off with
-  `reboot(LINUX_REBOOT_CMD_POWER_OFF)`, sysrq as fallback, bounded by `deadline_ms`.
+- The trigger (PLAN.md C18): the dm-crypt key wipe at once; the power-off with sysrq `o` as
+  soon as the wipe is done, at the latest `power_off_ms` (800) after the trigger; the power-off
+  system call `reboot(LINUX_REBOOT_CMD_POWER_OFF)` if the machine still runs `retry_ms` (700)
+  later; `sync()` after the wipe for unencrypted filesystems, without delaying the power-off.
+  Measured in the VMs under write load: wipe done after 11–140 ms (median, max 412 ms); a sync
+  before or alongside the wipe delayed it by up to 16 s, because the suspend the wipe needs
+  waits for every write already sent to the disk. `sync_ms > 0` syncs first anyway (bounded). Both routes end in the kernel's ACPI/PSCI
+  power-off (power is cut), neither is a reboot. sysrq through `/proc/sysrq-trigger` works for
+  root regardless of `kernel.sysrq` and of kernel lockdown. Arming fails if neither route is
+  available (`--check` shows them).
+- Third stage: the hardware watchdog (`system.watchdog`, recommended). It is no longer fed
+  once the trigger fires; if neither power-off route worked, it resets the machine after
+  `watchdog_timeout_s` (validated to be longer than `power_off_ms + retry_ms`). A reset keeps
+  RAM powered, so it only comes after both power-off routes, but it beats a hanging machine.
+- dm-crypt devices opened while armed are covered too (`dm_crypt = "all"`, checked every
+  `rescan_ms` and once more at the wipe).
+- What the key wipe cannot protect: a disk that unlocks itself through the TPM without a PIN
+  (the thief just boots again), copies in freed memory (`init_on_free=1`), plaintext in an
+  unencrypted swap or hibernation image.
 - While armed, a stop during a system shutdown or reboot triggers instead of disarming
   (`HISTORY.md`, F1). Run `systemctl stop panicord` before a planned reboot.
+
+### What stays in RAM after a reboot, a power-off and the trigger (PLAN.md C19)
+
+Measured 2026-11-27 in the test VMs (`host/vmtest/ramdump-exp.sh`): the root volume key read
+with `cryptsetup luksDump --dump-volume-key`, a file with a random marker text in the page
+cache, then a RAM dump and a search for both XTS key halves (raw and as expanded AES-256
+schedule) and the marker. Reboot: dump at the next boot's LUKS prompt, before unlocking.
+Power-off and trigger: dump of the stopped VM (QEMU `-no-shutdown`), i.e. RAM exactly as at
+the power cut, without decay.
+
+| Scenario | Debian 13 (LVM in LUKS): key | Arch (btrfs on LUKS): key | Plaintext (both) |
+|---|---|---|---|
+| running, unlocked | yes | yes | yes |
+| `systemctl reboot`, next boot | yes in 1 of 2 runs | no (1 run) | yes, complete |
+| `systemctl poweroff`, at the power cut | yes (2 of 2) | no (1 run) | yes |
+| panicord trigger (wipe + sysrq `o`) | no (2 of 2) | no (1 run) | yes |
+
+- The orderly shutdown does not wipe the root key: neither system has a shutdown initramfs
+  ("exitrd", `/run/initramfs/shutdown`), so the root volume cannot be closed. Whether the key
+  survives a reboot is chance (whether the next boot overwrites that memory). Arch's result
+  has no explanation yet and is not to be relied on.
+- The trigger removed the key (raw and expanded) every time.
+- Decrypted file contents in the page cache survive every scenario, the trigger included, and
+  a warm reboot completely. Only memory encryption with a per-boot key (TME/SME), a RAM
+  overwrite by the firmware (UEFI MOR) or, after a power cut, the decay of the RAM remove them.
+- Limits: QEMU's reset does no memory training and its RAM does not decay, so real hardware
+  loses more, not less. Measuring that needs a RAM dumper booted from USB.
+
+### Coordinated reboot and power-off (PLAN.md C20-C22)
+
+- `panicorctl reboot|poweroff` (root only: the kernel reports the peer uid of the control
+  socket `/run/panicor/ctl`) announces the shutdown; panicord accepts it once systemd has
+  queued the matching target, within 10 s. The shutdown is started through PID 1 directly
+  (`systemctl start reboot.target --job-mode=replace-irreversibly`): logind refuses even
+  root's `systemctl reboot -i` while panicord's block inhibitor is active.
+- panicord is ordered before `basic.target` and therefore stopped after every normal service;
+  until then motion still triggers. A coordinated shutdown that is still running after
+  `system.shutdown_cap_s` (120) triggers.
+- The shutdown hook runs on every systemd shutdown, also unannounced ones and without
+  panicord: drop the page cache, key wipe of every dm-crypt device, UEFI MOR (also set by
+  `panicorctl reboot` beforehand, while efivarfs is writable), then the reboot/power-off
+  itself after 1 s for the other hooks, because systemd's final `sync()` blocks on the suspended
+  root volume (systemd 262 waits 30 s per attempt and kills leftover processes).
+  `halt` and `kexec` become a power-off. The action comes from `$1` (systemd 257), or, as
+  systemd 262 passes nothing, from PID 1's command line (`systemd-shutdown VERB`).
+- Caught paths while armed: logind block inhibitor (root's interactive `systemctl reboot` and
+  the desktop are refused with a pointer to panicorctl), the power button (panicord reads the
+  input device, logind leaves it alone), Ctrl-Alt-Del (`ctrl-alt-del.target` runs
+  `panicorctl ctrl-alt-del`: armed = power-off, otherwise reboot; `CtrlAltDelBurstAction=none`).
+  Not catchable: Alt+SysRq+B (`--check` warns if `kernel.sysrq` allows it; Debian's default
+  438 does).
+- RAM after the shutdown with the hook installed (`ramdump-exp.sh`, PKG=1), Debian and Arch:
+  root key gone after `systemctl reboot` and `systemctl poweroff` (raw and expanded); the
+  plaintext marker gone as well only with `init_on_free=1` (0 of ~2000 copies, otherwise ~2000).
+  So: set `init_on_free=1` on the kernel command line (`--check` warns).
+- Tested in the VMs (`vmtest.sh NAME --coord`, 43/43 on both): coordinated reboot and power-off with a
+  workload service (stopped in order, data written right before intact, no fsck errors,
+  re-armed after the boot), motion during the shutdown, the PID 1 bypass, power button,
+  Ctrl-Alt-Del armed and not armed, the cap, the hook without panicord, removal while armed,
+  purge and reinstall.
+

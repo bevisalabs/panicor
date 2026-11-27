@@ -121,17 +121,41 @@ impl<'de> Deserialize<'de> for DmCrypt {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TriggerMode {
+    /// Every step bounded by its maximum time.
+    Protect,
+    /// Sync until done, then wipe, then power off: no data loss, not protected in time.
+    Demo,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Trigger {
     pub dm_crypt: DmCrypt,
-    /// Hard upper bound between trigger and power off.
-    pub deadline_ms: u32,
+    pub mode: TriggerMode,
+    /// 0 (default): wipe at once, sync after it. > 0: sync first, wipe when it is done, at the
+    /// latest after this (measured: a sync before the wipe can delay it by seconds).
+    pub sync_ms: u32,
+    /// Maximum time from the trigger to the power-off (sysrq `o`).
+    pub power_off_ms: u32,
+    /// Second power-off route (system call) if the machine still runs after this.
+    pub retry_ms: u32,
+    /// Look for dm-crypt devices opened while armed (`dm_crypt = "all"`).
+    pub rescan_ms: u32,
 }
 
 impl Default for Trigger {
     fn default() -> Self {
-        Self { dm_crypt: DmCrypt::All, deadline_ms: 100 }
+        Self {
+            dm_crypt: DmCrypt::All,
+            mode: TriggerMode::Protect,
+            sync_ms: 0,
+            power_off_ms: 800,
+            retry_ms: 700,
+            rescan_ms: 1000,
+        }
     }
 }
 
@@ -150,6 +174,9 @@ pub struct System {
     pub watchdog_timeout_s: u32,
     /// Device records (pinned epoch, last accepted counters), shared with panicor-provision.
     pub record_dir: PathBuf,
+    /// Coordinated reboot/power-off (panicorctl): still running this long after the shutdown
+    /// began, panicord triggers (key wipe + power-off).
+    pub shutdown_cap_s: u32,
 }
 
 impl Default for System {
@@ -161,6 +188,7 @@ impl Default for System {
             watchdog: None,
             watchdog_timeout_s: 5,
             record_dir: "/var/lib/panicor".into(),
+            shutdown_cap_s: 120,
         }
     }
 }
@@ -179,8 +207,19 @@ impl Config {
 
     pub fn validate(&self) -> Result<(), String> {
         self.device_config([0; 16]).validate().map_err(|e| e.to_string())?;
+        if !(10..=3600).contains(&self.system.shutdown_cap_s) {
+            return Err("system.shutdown_cap_s must be 10..=3600".into());
+        }
         if !(2..=60).contains(&self.system.watchdog_timeout_s) {
             return Err("system.watchdog_timeout_s must be 2..=60".into());
+        }
+        // The watchdog is no longer fed once the trigger fires; it must not reset the machine
+        // (a reset is not a power loss) before both power-off routes had their chance.
+        if self.system.watchdog.is_some()
+            && u64::from(self.system.watchdog_timeout_s) * 1000
+                <= u64::from(self.trigger.power_off_ms) + u64::from(self.trigger.retry_ms)
+        {
+            return Err("system.watchdog_timeout_s must be longer than trigger.power_off_ms + trigger.retry_ms".into());
         }
         self.device_identity()?;
         let period_ms = 1000 / u32::from(self.detection.frame_rate_hz);
@@ -199,8 +238,18 @@ impl Config {
         if self.link.challenge_interval_ms < self.link.challenge_timeout_ms || self.link.challenge_interval_ms > 600_000 {
             return Err("link.challenge_interval_ms must be between link.challenge_timeout_ms and 600000".into());
         }
-        if !(10..=5_000).contains(&self.trigger.deadline_ms) {
-            return Err("trigger.deadline_ms must be 10..=5000".into());
+        let t = &self.trigger;
+        if t.sync_ms > 5_000 {
+            return Err("trigger.sync_ms must be 0..=5000".into());
+        }
+        if t.power_off_ms <= t.sync_ms || t.power_off_ms > 10_000 {
+            return Err("trigger.power_off_ms must be greater than trigger.sync_ms and at most 10000".into());
+        }
+        if !(100..=10_000).contains(&t.retry_ms) {
+            return Err("trigger.retry_ms must be 100..=10000".into());
+        }
+        if !(100..=60_000).contains(&t.rescan_ms) {
+            return Err("trigger.rescan_ms must be 100..=60000".into());
         }
         if let DmCrypt::List(v) = &self.trigger.dm_crypt {
             if v.is_empty() {
