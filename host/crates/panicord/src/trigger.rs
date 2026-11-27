@@ -93,6 +93,8 @@ pub trait PowerOff: Send + Sync {
     fn retry(&self, _reason: Reason) {}
     /// Write out dirty data.
     fn sync(&self) {}
+    /// Empty the page cache (with init_on_free=1 the freed pages are zeroed, PLAN.md C26).
+    fn drop_caches(&self) {}
     /// Step marker (kernel log on real hardware).
     fn mark(&self, _what: &'static str) {}
 }
@@ -115,6 +117,8 @@ pub struct Timing {
     /// Sync before the wipe (`sync_ms > 0`, demo); otherwise after it.
     pub sync_first: bool,
     pub sync_max: Option<Duration>,
+    /// Empty the page cache after the wipe; the power-off waits for it (bounded).
+    pub drop_cache: bool,
     pub power_off_max: Option<Duration>,
     pub retry_after: Duration,
 }
@@ -122,6 +126,7 @@ pub struct Timing {
 impl Timing {
     pub fn bounded(sync_ms: u32, power_off_ms: u32, retry_ms: u32) -> Self {
         Self {
+            drop_cache: false,
             sync_first: sync_ms > 0,
             sync_max: Some(Duration::from_millis(sync_ms.into())),
             power_off_max: Some(Duration::from_millis(power_off_ms.into())),
@@ -130,7 +135,18 @@ impl Timing {
     }
 
     pub fn demo(retry_ms: u32) -> Self {
-        Self { sync_first: true, sync_max: None, power_off_max: None, retry_after: Duration::from_millis(retry_ms.into()) }
+        Self {
+            drop_cache: false,
+            sync_first: true,
+            sync_max: None,
+            power_off_max: None,
+            retry_after: Duration::from_millis(retry_ms.into()),
+        }
+    }
+
+    pub fn with_drop_cache(mut self, on: bool) -> Self {
+        self.drop_cache = on;
+        self
     }
 }
 
@@ -141,6 +157,8 @@ struct Shared {
     t0: OnceLock<Instant>,
     sync_done: AtomicBool,
     wipe_done: AtomicBool,
+    /// Wipe and (if enabled) page-cache emptying done: the power-off may follow.
+    clean_done: AtomicBool,
     /// The primary power-off was issued (dry run / tests: `fire` returns then).
     issued: Mutex<bool>,
     issued_cv: Condvar,
@@ -213,13 +231,22 @@ impl Shared {
         self.wipe.execute();
         self.wipe_done.store(true, Ordering::SeqCst);
         self.power.mark("wipe done");
-        self.wake(2);
         self.wake(0);
+        if self.timing.drop_cache {
+            self.power.drop_caches();
+            self.power.mark("page cache dropped");
+        }
+        self.clean_done.store(true, Ordering::SeqCst);
+        self.wake(2);
     }
 
     fn power_step(&self) {
-        if !self.wait_step(&self.wipe_done, self.timing.power_off_max) {
-            self.power.mark("wipe not done in time, powering off");
+        if !self.wait_step(&self.clean_done, self.timing.power_off_max) {
+            self.power.mark(if self.wipe_done.load(Ordering::SeqCst) {
+                "page cache not emptied in time, powering off"
+            } else {
+                "wipe not done in time, powering off"
+            });
         }
         let r = self.reason();
         self.power.mark("power off");
@@ -257,6 +284,7 @@ impl Trigger {
             t0: OnceLock::new(),
             sync_done: AtomicBool::new(false),
             wipe_done: AtomicBool::new(false),
+            clean_done: AtomicBool::new(false),
             issued: Mutex::new(false),
             issued_cv: Condvar::new(),
             power,
@@ -392,6 +420,28 @@ mod tests {
             }
             self.log.lock().unwrap().push(("synced", self.start.elapsed()));
         }
+        fn drop_caches(&self) {
+            thread::sleep(Duration::from_millis(150));
+            self.log.lock().unwrap().push(("dropped", self.start.elapsed()));
+        }
+    }
+
+    #[test]
+    fn page_cache_is_emptied_before_the_power_off_within_the_bound() {
+        let (p, log, _) = probe(true);
+        let t = Trigger::prepare(p, WipeStage::none(), Timing::bounded(0, 800, 5000).with_drop_cache(true), false, None)
+            .unwrap();
+        t.fire(Reason::Motion);
+        assert_eq!(steps(&log), vec!["dropped", "off"]);
+        // and the bound holds when emptying takes longer than power_off_ms
+        let (p, log, _) = probe(true);
+        let t = Trigger::prepare(p, WipeStage::none(), Timing::bounded(0, 100, 5000).with_drop_cache(true), false, None)
+            .unwrap();
+        let start = Instant::now();
+        t.fire(Reason::Motion);
+        assert!(start.elapsed() < Duration::from_millis(140), "{:?}", start.elapsed());
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(steps(&log), vec!["off", "dropped"]);
     }
 
     type Log = Arc<Mutex<Vec<(&'static str, Duration)>>>;

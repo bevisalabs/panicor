@@ -121,6 +121,16 @@ impl<'de> Deserialize<'de> for DmCrypt {
     }
 }
 
+/// Empty the page cache after the key wipe (PLAN.md C26).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DropCache {
+    /// Only with init_on_free=1 (otherwise freed pages keep their content).
+    Auto,
+    On,
+    Off,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TriggerMode {
@@ -144,6 +154,8 @@ pub struct Trigger {
     pub retry_ms: u32,
     /// Look for dm-crypt devices opened while armed (`dm_crypt = "all"`).
     pub rescan_ms: u32,
+    /// Empty the page cache after the wipe, before the power-off (bounded by power_off_ms).
+    pub drop_cache: DropCache,
 }
 
 impl Default for Trigger {
@@ -155,6 +167,7 @@ impl Default for Trigger {
             power_off_ms: 800,
             retry_ms: 700,
             rescan_ms: 1000,
+            drop_cache: DropCache::Auto,
         }
     }
 }

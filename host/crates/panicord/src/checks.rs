@@ -130,17 +130,7 @@ fn shutdown_path_findings() -> Vec<Finding> {
     });
     // Alt+SysRq+B on a keyboard reboots inside the kernel: nothing can catch it, the keys stay
     // in RAM. /proc/sysrq-trigger (panicord's power-off) is not affected by this setting.
-    out.push(match fs::read_to_string("/proc/sys/kernel/sysrq").ok().and_then(|v| v.trim().parse::<u32>().ok()) {
-        Some(v) if v == 1 || v & 128 != 0 => Finding {
-            level: Level::Warn,
-            what: "SysRq keyboard",
-            detail: format!(
-                "kernel.sysrq = {v} allows Alt+SysRq+B (immediate reboot, keys stay in RAM, not catchable); set kernel.sysrq = 0 or a value without 128"
-            ),
-        },
-        Some(v) => Finding { level: Level::Ok, what: "SysRq keyboard", detail: format!("kernel.sysrq = {v}: no reboot from the keyboard") },
-        None => Finding { level: Level::Ok, what: "SysRq keyboard", detail: "not available".into() },
-    });
+    out.push(sysrq_finding(fs::read_to_string("/proc/sys/kernel/sysrq").ok().and_then(|v| v.trim().parse::<u32>().ok())));
     out
 }
 
@@ -228,3 +218,59 @@ mod tests {
         assert!(!super::cmdline_has("init_on_free=10", "init_on_free=1"));
     }
 }
+
+/// `kernel.sysrq` bits (keyboard only; /proc/sysrq-trigger is not affected) and what they give
+/// someone at the keyboard of an armed machine (docs/hardening.md has the table).
+pub const SYSRQ_BITS: [(u32, &str, &str); 8] = [
+    (2, "console log level (0-9)", "none"),
+    (4, "SAK / raw keyboard off (K, R)", "can kill the screen locker or display server"),
+    (8, "debug dumps to the console (P, T, M, W)", "shows system state on the screen"),
+    (16, "sync (S)", "none"),
+    (32, "remount read-only (U)", "disruption only"),
+    (64, "signal all processes (E, I, F)", "kills panicord: a gap until its restart triggers"),
+    (128, "immediate reboot / power-off (B, O)", "warm reboot with the keys in RAM, not catchable"),
+    (256, "renice real-time tasks (N)", "none"),
+];
+/// Recommended: sync only, as Arch does it.
+pub const SYSRQ_RECOMMENDED: u32 = 16;
+
+pub fn sysrq_finding(v: Option<u32>) -> Finding {
+    let what = "SysRq keyboard";
+    let Some(v) = v else { return Finding { level: Level::Ok, what, detail: "not available".into() } };
+    let all = v == 1;
+    let risky: Vec<&str> = SYSRQ_BITS
+        .iter()
+        .filter(|(bit, _, _)| (all || v & bit != 0) && [4, 8, 64, 128].contains(bit))
+        .map(|(_, name, _)| *name)
+        .collect();
+    if risky.is_empty() {
+        Finding { level: Level::Ok, what, detail: format!("kernel.sysrq = {v}: nothing an attacker at the keyboard can use") }
+    } else {
+        Finding {
+            level: Level::Warn,
+            what,
+            detail: format!(
+                "kernel.sysrq = {v} allows {}; set kernel.sysrq = {SYSRQ_RECOMMENDED} (sync only)",
+                risky.join(", ")
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod sysrq_tests {
+    use super::*;
+
+    #[test]
+    fn debian_default_warns_arch_default_does_not() {
+        let d = sysrq_finding(Some(438));
+        assert_eq!(d.level, Level::Warn);
+        assert!(d.detail.contains("immediate reboot") && d.detail.contains("SAK"), "{}", d.detail);
+        assert_eq!(sysrq_finding(Some(16)).level, Level::Ok);
+        assert_eq!(sysrq_finding(Some(0)).level, Level::Ok);
+        assert_eq!(sysrq_finding(Some(48)).level, Level::Ok);
+        assert_eq!(sysrq_finding(Some(1)).level, Level::Warn);
+        assert!(sysrq_finding(Some(64)).detail.contains("signal all"));
+    }
+}
+

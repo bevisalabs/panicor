@@ -23,7 +23,7 @@
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
-name=${1:?usage: vmtest.sh debian|arch [--real|--load|--stoptest|--coord]}
+name=${1:?usage: vmtest.sh debian|arch [--real|--load|--stoptest|--coord|--control]}
 real=${2:-}
 # shellcheck disable=SC1091
 . "$here/vm.env"
@@ -109,6 +109,61 @@ fi
 # the service waits for. Only the USB serial driver differs (QEMU usb-serial is an FTDI
 # adapter, ttyUSB; the ESP32-H2 is ttyACM), so the unit may also open ttyUSB devices.
 sud "printf '%s\n' 'SUBSYSTEM==\"tty\", ATTRS{idVendor}==\"0403\", ATTRS{idProduct}==\"6001\", SYMLINK+=\"panicor\", TAG+=\"systemd\", MODE=\"0600\"' > /etc/udev/rules.d/99-panicor.rules && udevadm control --reload && udevadm trigger --subsystem-match=tty --action=add && udevadm settle && mkdir -p /etc/systemd/system/panicord.service.d && printf '[Service]\nDeviceAllow=char-ttyUSB rw\n' > /etc/systemd/system/panicord.service.d/vmtest.conf && systemctl daemon-reload && ls -l /dev/panicor" 60 && ok "udev rule: /dev/panicor" || bad "udev rule: /dev/panicor"
+
+if [ "$real" = --control ]; then
+    # --- C25: everything through panicorctl control --lines (stdin), then checks ---
+    ftdi_rule() { sud "printf '%s\n' 'SUBSYSTEM==\"tty\", ATTRS{idVendor}==\"0403\", ATTRS{idProduct}==\"6001\", SYMLINK+=\"panicor\", TAG+=\"systemd\", MODE=\"0600\"' > /etc/udev/rules.d/99-panicor.rules && udevadm control --reload && udevadm trigger --subsystem-match=tty --action=add && udevadm settle && sync" 60 >/dev/null; }
+    ctl_lines() { # $1 = input lines (\n separated); output to stdout
+        sud "printf '$1' | panicorctl control --lines 2>&1" 600
+    }
+    item() { # $1 = key: prints "level value" of a status item (from --json)
+        sud "panicorctl status --json" 120 | grep '^{' | python3 -I -c "import json,sys; d=json.load(sys.stdin); print(next((i['level']+' '+i['value'] for s in d['sections'] for i in s['items'] if i['key']=='$1'), 'missing'))"
+    }
+    header() { sud "panicorctl status --json" 120 | grep '^{' | python3 -I -c "import json,sys; d=json.load(sys.stdin); print(d['$1'])"; }
+
+    step "C25 status before anything"
+    j=$(sud "panicorctl status --json" 120 | grep '^{')
+    echo "$j" | python3 -I -c "import json,sys; d=json.load(sys.stdin); assert d['sections']" && ok "status --json is valid JSON" || bad "status --json: $j"
+    [ "$(item config | cut -d' ' -f1)" = bad ] && ok "status: panicor.toml missing reported" || bad "status: config state"
+
+    step "C25 init + enrol through control"
+    out=$(ctl_lines "init\\ny\\nenroll\\n/dev/panicor\\nburn\\n$(printf 'y\\n%.0s' $(seq 14))q\\n")
+    echo "$out" | grep -aE "enrolled|FAILED|Write this|burn" | head -12
+    grep -aq "Enrol the dongle: enrolled" <<<"$out" && ok "enrolled through control (eFuse burn after typing burn)" || bad "enrolment through control"
+    ftdi_rule   # the printed rule is for the real dongle (303a:1001); the VM's is an FTDI adapter
+    [ "$(item enrolment | cut -d' ' -f1)" = ok ] && ok "status: enrolment ok" || bad "status: enrolment $(item enrolment)"
+    [ "$(item config | cut -d' ' -f1)" = ok ] && ok "status: panicor.toml created and valid" || bad "status: config $(item config)"
+
+    step "C25 adopt: kernel.sysrq, init_on_free, power_off_ms, watchdog, calibration"
+    sud "echo 438 > /proc/sys/kernel/sysrq" 30 >/dev/null   # same start on both (Arch has 16 already)
+    sud "head -c 400M /dev/urandom > /var/tmp/cachefill && sync && cat /var/tmp/cachefill > /dev/null" 300 >/dev/null
+    out=$(ctl_lines "sysrq\\ny\\ninit_on_free\\ny\\nset:trigger.power_off_ms\\n20000\\nset:trigger.power_off_ms\\n900\\ny\\nwatchdog\\ny\\ncalibrate\\nq\\n")
+    echo "$out" | grep -aE "^  [-+] |FAILED|outside|ms per GB|kernel.sysrq =|takes effect" | head -14
+    grep -aq "outside" <<<"$out" && ok "control refuses an out-of-range value" || bad "out-of-range value accepted"
+    [ "$(sud "cat /proc/sys/kernel/sysrq" 30 | tail -1)" = 16 ] && ok "kernel.sysrq = 16 active at once" || bad "kernel.sysrq not 16"
+    sud "grep -aq 'kernel.sysrq = 16' /etc/sysctl.d/99-panicor.conf && grep -aq 'power_off_ms = 900' /etc/panicor/panicor.toml && grep -aq '^watchdog = \"/dev/watchdog0\"' /etc/panicor/panicor.toml" 30 \
+        && ok "files written: sysctl drop-in, power_off_ms, watchdog" || bad "files not as expected"
+    grep -aq "ms per GB" <<<"$out" && ok "calibration measured on this VM: $(echo "$out" | grep -o '[0-9]* ms per GB' | head -1)" || bad "calibration"
+    header reboot_needed | grep -aq init_on_free && ok "status: reboot needed for init_on_free=1" || bad "status: no reboot-needed note"
+    sud "panicord --config /etc/panicor/panicor.toml --check" 60 >/dev/null && ok "panicord accepts the adopted configuration" || bad "panicord --check after adopting"
+
+    step "C25 after the reboot"
+    off=$(stat -c %s "$w/serial.log")
+    sud "sync; nohup systemctl reboot >/dev/null 2>&1 &" 30 >/dev/null
+    for _ in $(seq 1200); do tail -c +"$off" "$w/serial.log" | grep -aq "BdsDxe: loading" && break; sleep 0.1; done
+    boot || { bad "boot"; exit 1; }
+    sud "grep -o init_on_free=1 /proc/cmdline" 30 | grep -aq init_on_free && ok "init_on_free=1 active after the reboot" || bad "init_on_free not active"
+    [ -z "$(header reboot_needed | tr -d '[]')" ] && ok "status: nothing waits for a reboot any more" || bad "status: still reboot needed: $(header reboot_needed)"
+    [ "$(item drop_cache)" = "ok emptied" ] && ok "status: page cache emptied after the wipe (init_on_free active)" || bad "status: drop_cache $(item drop_cache)"
+    item drop_time
+    [ "$(item 'SysRq keyboard' | cut -d' ' -f1)" = ok ] && ok "status: SysRq keyboard ok (kernel.sysrq = 16 after the boot)" || bad "status: sysrq"
+    out=$(ctl_lines "enable\\nq\\n")
+    armed_within 60 && ok "Service -> Start through control: armed" || bad "not armed after enable"
+    sud "journalctl -u panicord -b --no-pager | grep -aq 'page cache after the wipe: emptied'" 30 && ok "panicord: page cache emptied in the trigger" || bad "panicord: drop_cache not active"
+    [ "$(header daemon)" = "armed (dry run)" ] && ok "status header: armed (dry run)" || bad "status header: $(header daemon)"
+    echo "$name: $pass passed, $fail failed"
+    [ "$fail" = 0 ]; exit
+fi
 
 step "enrol"
 if sud "panicor-provision init --dir /etc/panicor && panicor-provision enroll --dir /etc/panicor --port /dev/panicor --burn-ecdsa-key > /root/enroll.txt 2>&1; rc=\$?; tail -3 /root/enroll.txt; exit \$rc" 120; then

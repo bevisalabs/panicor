@@ -21,6 +21,13 @@ use crate::trigger::{PowerOff, Reason};
 pub struct RealPowerOff {
     sysrq: Option<File>,
     kmsg: Option<File>,
+    drop_caches: Option<File>,
+}
+
+/// `init_on_free=1` on the kernel command line: freed pages are zeroed, so emptying the page
+/// cache removes the file contents from RAM (PLAN.md C24/C26).
+pub fn init_on_free_active() -> bool {
+    fs::read_to_string("/proc/cmdline").is_ok_and(|c| c.split_whitespace().any(|w| w == "init_on_free=1"))
 }
 
 impl RealPowerOff {
@@ -34,7 +41,8 @@ impl RealPowerOff {
             )));
         }
         let kmsg = OpenOptions::new().write(true).open("/dev/kmsg").ok();
-        Ok(Self { sysrq: r.sysrq, kmsg })
+        let drop_caches = OpenOptions::new().write(true).open("/proc/sys/vm/drop_caches").ok();
+        Ok(Self { sysrq: r.sysrq, kmsg, drop_caches })
     }
 
     fn raw_write(f: &Option<File>, b: &[u8]) {
@@ -62,6 +70,11 @@ impl PowerOff for RealPowerOff {
     fn sync(&self) {
         // SAFETY: plain syscall.
         unsafe { libc::sync() };
+    }
+
+    fn drop_caches(&self) {
+        // "1": the page cache only (clean pages; dirty ones cannot be written any more)
+        Self::raw_write(&self.drop_caches, b"1");
     }
 
     fn mark(&self, what: &'static str) {

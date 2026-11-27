@@ -1,0 +1,522 @@
+//! What this machine is configured for, read live (PLAN.md C25): the model behind
+//! `panicorctl status` and `panicorctl control`. Files are read below `Env::root` (tests use a
+//! fake tree); commands and kernel interfaces only when `Env::live`.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+use super::estimate::{self, Estimate};
+use super::settings::{self, SETTINGS};
+use crate::checks;
+use crate::config::Config;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Ok,
+    Info,
+    Warn,
+    Bad,
+}
+
+impl Level {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Info => "info",
+            Self::Warn => "warn",
+            Self::Bad => "bad",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Item {
+    pub key: String,
+    pub label: String,
+    pub level: Level,
+    pub value: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Section {
+    pub name: &'static str,
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Header {
+    pub version: &'static str,
+    pub host: String,
+    pub daemon: String,
+    pub secure_boot: String,
+    pub lockdown: String,
+    /// Read as an ordinary user: root-only facts are missing.
+    pub unprivileged: bool,
+    /// Configured but not active until the next boot.
+    pub reboot_needed: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Facts {
+    pub header: Header,
+    pub sections: Vec<Section>,
+    /// Parsed panicor.toml, if valid.
+    pub config: Option<Config>,
+    pub config_text: Option<String>,
+    pub estimate: Option<Estimate>,
+    pub sysrq: Option<u32>,
+    pub boot: super::edit::Boot,
+}
+
+pub struct Env {
+    pub root: PathBuf,
+    pub config: PathBuf,
+    pub live: bool,
+}
+
+impl Env {
+    pub fn system(config: PathBuf) -> Self {
+        Self { root: "/".into(), config, live: true }
+    }
+
+    pub fn path(&self, p: &str) -> PathBuf {
+        self.root.join(p.trim_start_matches('/'))
+    }
+
+    fn read(&self, p: &str) -> Option<String> {
+        fs::read_to_string(self.path(p)).ok()
+    }
+
+    fn cmd(&self, args: &[&str]) -> Option<String> {
+        if !self.live {
+            return None;
+        }
+        let out = Command::new(args[0]).args(&args[1..]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+}
+
+fn item(key: &str, label: &str, level: Level, value: impl Into<String>, detail: impl Into<String>) -> Item {
+    Item { key: key.into(), label: label.into(), level, value: value.into(), detail: detail.into() }
+}
+
+fn hostname() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: gethostname into a sized buffer.
+    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+        return "?".into();
+    }
+    String::from_utf8_lossy(&buf[..buf.iter().position(|&b| b == 0).unwrap_or(0)]).into_owned()
+}
+
+pub fn gather(env: &Env) -> Facts {
+    let config_text = fs::read_to_string(&env.config).ok();
+    let parsed = config_text.as_deref().map(Config::parse);
+    let config = parsed.as_ref().and_then(|r| r.as_ref().ok()).cloned();
+    let cmdline = env.read("/proc/cmdline").unwrap_or_default();
+    let init_on_free = cmdline.split_whitespace().any(|w| w == "init_on_free=1");
+    let sysrq = env.read("/proc/sys/kernel/sysrq").and_then(|v| v.trim().parse().ok());
+    let boot = super::edit::boot(&env.root);
+
+    // --- header ---
+    // SAFETY: plain syscall.
+    let root_user = !env.live || unsafe { libc::geteuid() } == 0;
+    let mut h = Header {
+        version: env!("CARGO_PKG_VERSION"),
+        host: if env.live { hostname() } else { "test".into() },
+        unprivileged: !root_user,
+        ..Default::default()
+    };
+    let state_dir = config.as_ref().map(|c| c.system.state_dir.clone()).unwrap_or_else(|| "/run/panicor".into());
+    let armed = if env.live { crate::ctl::request(&state_dir, "status") } else { None };
+    let active = env.cmd(&["systemctl", "is-active", "panicord"]).unwrap_or_default();
+    h.daemon = match (armed.as_deref(), active.as_str(), config.as_ref().map(|c| c.dry_run)) {
+        (Some("armed"), _, Some(true)) => "armed (dry run)".into(),
+        (Some("armed"), _, _) => "ARMED".into(),
+        (Some(_), _, _) | (None, "active" | "activating", _) => "running, not armed (arming or waiting for the dongle)".into(),
+        _ => "not running".into(),
+    };
+    h.secure_boot = fs::read(env.path("/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"))
+        .ok()
+        .and_then(|b| b.last().copied())
+        .map(|v| if v == 1 { "on" } else { "off" })
+        .unwrap_or(if env.path("/sys/firmware/efi").exists() { "unknown" } else { "no UEFI" })
+        .into();
+    h.lockdown = env
+        .read("/sys/kernel/security/lockdown")
+        .and_then(|l| l.split_whitespace().find(|w| w.starts_with('[')).map(|w| w.trim_matches(&['[', ']'][..]).to_string()))
+        .unwrap_or_else(|| "n/a".into());
+    let boot_text = match &boot {
+        super::edit::Boot::KernelCmdline(p) | super::edit::Boot::Grub(p) => fs::read_to_string(p).unwrap_or_default(),
+        super::edit::Boot::Unknown => String::new(),
+    };
+    if boot_text.contains("init_on_free=1") && !init_on_free {
+        h.reboot_needed.push("init_on_free=1".into());
+    }
+    if let (Some(v), Some(file)) = (sysrq, env.read(super::edit::SYSCTL_FILE)) {
+        if let Some(want) = file.lines().find_map(|l| l.trim().strip_prefix("kernel.sysrq").map(|r| r.trim_start_matches([' ', '=']).trim().to_string())) {
+            if want.parse::<u32>().ok() != Some(v) {
+                h.reboot_needed.push(format!("kernel.sysrq = {want} (or: sysctl --system)"));
+            }
+        }
+    }
+
+    let mut sections = vec![];
+
+    // --- device ---
+    let mut dev = vec![];
+    match &config {
+        Some(c) => {
+            dev.push(if env.path(&c.device.display().to_string()).exists() {
+                item("dongle", "Dongle", Level::Ok, c.device.display().to_string(), "present")
+            } else {
+                item("dongle", "Dongle", Level::Warn, c.device.display().to_string(), "not plugged in (or the udev rule is missing)")
+            });
+            match c.device_identity() {
+                Ok(id) => match panicor_link::record::Record::load(&env.path(&c.system.record_dir.display().to_string()), &id) {
+                    Ok(r) => {
+                        dev.push(item(
+                            "enrolment",
+                            "Enrolment",
+                            Level::Ok,
+                            format!("identity {}", panicor_link::ids::short_id(&id)),
+                            format!("epoch {}, enrolled {}×", panicor_link::ids::short_id(&r.epoch), r.enrol_count),
+                        ));
+                        dev.push(item(
+                            "counters",
+                            "Counters",
+                            if r.tamper_count > 0 { Level::Bad } else { Level::Ok },
+                            format!("boot {} · session {} · tamper {}", r.boot_count, r.session_count, r.tamper_count),
+                            if r.pending.is_empty() {
+                                "the device's history is fully accounted for".to_string()
+                            } else {
+                                format!("{} unconfirmed own session(s) (crash-safe nonce chain, C17)", r.pending.len())
+                            },
+                        ));
+                        if r.tamper_marker_accepted {
+                            dev.push(item("tamper_marker", "Tamper marker", Level::Warn, "accepted", "this dongle was tampered with once (eFuse marker) and accepted after inspection"));
+                        }
+                    }
+                    Err(e) => dev.push(item("enrolment", "Enrolment", Level::Bad, "no device record", e)),
+                },
+                Err(e) => dev.push(item("enrolment", "Enrolment", Level::Bad, "no device identity", e)),
+            }
+        }
+        None => dev.push(item("enrolment", "Enrolment", Level::Info, "unknown", "needs a valid panicor.toml")),
+    }
+    let pki = env.path("/etc/panicor");
+    dev.push(if pki.join("host.key").exists() {
+        item("pki", "Host identity", Level::Ok, "/etc/panicor/host.crt", "host key present")
+    } else {
+        item("pki", "Host identity", Level::Bad, "missing", "panicor-provision init creates it")
+    });
+    if pki.join("ca.key").exists() {
+        dev.push(item("ca_key", "CA key", Level::Warn, "/etc/panicor/ca.key", "the root of trust is on this machine: keep it offline once the dongles are enrolled"));
+    }
+    dev.push(if env.path("/etc/udev/rules.d/99-panicor.rules").exists() {
+        item("udev", "udev rule", Level::Ok, "/etc/udev/rules.d/99-panicor.rules", "the dongle appears as /dev/panicor")
+    } else {
+        item("udev", "udev rule", Level::Warn, "missing", "the rule printed by enroll gives the dongle /dev/panicor")
+    });
+    sections.push(Section { name: "Device", items: dev });
+
+    // --- configuration ---
+    let mut cf = vec![];
+    match (&config_text, &parsed) {
+        (None, _) => cf.push(item("config", "panicor.toml", Level::Bad, env.config.display().to_string(), "missing: create it from the template")),
+        (Some(_), Some(Err(e))) => cf.push(item("config", "panicor.toml", Level::Bad, env.config.display().to_string(), format!("not valid: {e}"))),
+        (Some(_), _) => cf.push(item("config", "panicor.toml", Level::Ok, env.config.display().to_string(), "valid")),
+    }
+    if let Some(c) = &config {
+        if c.dry_run {
+            cf.push(item("dry_run", "Dry run", Level::Warn, "true", "a trigger only logs: the machine is NOT protected"));
+        }
+        for s in SETTINGS {
+            cf.push(item(&s.name(), &s.name(), Level::Info, (s.get)(c), s.explain));
+        }
+    }
+    sections.push(Section { name: "Configuration", items: cf });
+
+    // --- trigger ---
+    let mut tr = vec![];
+    if let Some(c) = &config {
+        let covered = if env.live {
+            crate::dmcrypt::open_control().ok().and_then(|ctl| crate::dmcrypt::crypt_devices(&ctl).ok())
+        } else {
+            None
+        };
+        tr.push(match covered {
+            Some(v) if v.is_empty() => item("dm_crypt", "Key wipe", Level::Bad, settings::dm(&c.trigger.dm_crypt), "no dm-crypt volume: the trigger only powers off"),
+            Some(v) => item("dm_crypt", "Key wipe", Level::Ok, settings::dm(&c.trigger.dm_crypt), format!("covers now: {}", v.join(", "))),
+            None => item("dm_crypt", "Key wipe", Level::Info, settings::dm(&c.trigger.dm_crypt), "volumes: run as root to see them"),
+        });
+        tr.push(item(
+            "sequence",
+            "Sequence",
+            Level::Info,
+            format!("power-off ≤ {} ms, retry +{} ms", c.trigger.power_off_ms, c.trigger.retry_ms),
+            format!(
+                "wipe {}, then {}power-off (sysrq o); watchdog {}",
+                if c.trigger.sync_ms == 0 { "at once".to_string() } else { format!("after a sync of ≤ {} ms", c.trigger.sync_ms) },
+                if c.trigger.drop_cache == crate::config::DropCache::Off { "" } else { "page-cache emptying, " },
+                c.system.watchdog.as_ref().map(|w| format!("{} as third stage", w.display())).unwrap_or_else(|| "not set".into())
+            ),
+        ));
+    }
+    if env.live {
+        let r = crate::poweroff::Routes::probe();
+        tr.push(item(
+            "routes",
+            "Power-off",
+            if r.sysrq.is_some() || r.cap_sys_boot { Level::Ok } else if !root_user { Level::Info } else { Level::Bad },
+            format!("sysrq {} · syscall {}", if r.sysrq.is_some() { "yes" } else { "no" }, if r.cap_sys_boot { "yes" } else { "no (root)" }),
+            r.backend.unwrap_or_else(|e| e),
+        ));
+    }
+    sections.push(Section { name: "Trigger", items: tr });
+
+    // --- page cache ---
+    let mut pc = vec![];
+    let mem = estimate::meminfo(&env.read("/proc/meminfo").unwrap_or_default());
+    let mut est = None;
+    if let Some(c) = &config {
+        let rate = estimate::stored(&env.path(&c.system.record_dir.display().to_string()))
+            .unwrap_or_else(|| if env.live { estimate::benchmark(init_on_free) } else { estimate::Rate { ms_per_gb: 400.0, measured: false, note: "test".into() } });
+        let e = estimate::estimate(mem, rate, c.trigger.power_off_ms.into());
+        let drop_on = match c.trigger.drop_cache {
+            crate::config::DropCache::On => true,
+            crate::config::DropCache::Off => false,
+            crate::config::DropCache::Auto => init_on_free,
+        };
+        pc.push(item(
+            "drop_cache",
+            "After the wipe",
+            if drop_on && init_on_free { Level::Ok } else { Level::Warn },
+            if drop_on { "emptied" } else { "kept" },
+            match (drop_on, init_on_free) {
+                (true, true) => "file contents removed from RAM before the power-off (init_on_free=1 zeroes the pages)",
+                (true, false) => "emptied, but without init_on_free=1 the freed pages keep their content",
+                (false, false) => "decrypted file contents stay in RAM at the power cut (needs init_on_free=1)",
+                (false, true) => "init_on_free=1 is active, but trigger.drop_cache = off",
+            },
+        ));
+        pc.push(item(
+            "cache",
+            "Page cache now",
+            Level::Info,
+            format!("{:.1} GB of {:.1} GB RAM", mem.cached_mb as f64 / 1024.0, mem.total_mb as f64 / 1024.0),
+            format!("{} MB not yet written (stays in RAM: cannot be dropped, and after the wipe never written)", mem.dirty_mb),
+        ));
+        pc.push(item(
+            "drop_time",
+            "Emptying takes",
+            if e.covered_pct >= 100 { Level::Ok } else { Level::Warn },
+            format!("~{} ms ({:.0} ms/GB)", e.needed_ms, e.rate.ms_per_gb),
+            format!(
+                "{}; power_off_ms = {} leaves {} ms: covers {} % of the current cache; {} ms would cover it",
+                e.rate.note, c.trigger.power_off_ms, e.budget_ms, e.covered_pct, e.suggest_power_off_ms
+            ),
+        ));
+        est = Some(e);
+    } else {
+        pc.push(item(
+            "cache",
+            "Page cache now",
+            Level::Info,
+            format!("{:.1} GB of {:.1} GB RAM", mem.cached_mb as f64 / 1024.0, mem.total_mb as f64 / 1024.0),
+            format!("{} MB not yet written; the estimate needs a valid panicor.toml", mem.dirty_mb),
+        ));
+    }
+    sections.push(Section { name: "Page cache", items: pc });
+
+    // --- hardening ---
+    let mut hd = vec![];
+    if env.live {
+        let (inhibit, wd) = config.as_ref().map(|c| (c.system.inhibit_suspend, c.system.watchdog.clone())).unwrap_or((false, None));
+        for f in checks::run(inhibit, wd.as_deref()) {
+            // the power-off routes need root: as a user they always "fail"
+            let level = if f.level == checks::Level::Ok {
+                Level::Ok
+            } else if !root_user && f.what.starts_with("power-off") {
+                Level::Info
+            } else {
+                Level::Warn
+            };
+            hd.push(item(f.what, f.what, level, "", f.detail));
+        }
+        hd.extend(tpm_without_pin(env));
+    } else {
+        let f = checks::sysrq_finding(sysrq);
+        hd.push(item(f.what, f.what, if f.level == checks::Level::Ok { Level::Ok } else { Level::Warn }, "", f.detail));
+    }
+    sections.push(Section { name: "Hardening", items: hd });
+
+    // --- service ---
+    let mut sv = vec![];
+    let unit = env.path("/usr/lib/systemd/system/panicord.service").exists() || env.path("/etc/systemd/system/panicord.service").exists();
+    sv.push(if unit { item("unit", "Unit", Level::Ok, "panicord.service", "installed") } else { item("unit", "Unit", Level::Bad, "missing", "install the panicor package") });
+    if let Some(en) = env.cmd(&["systemctl", "is-enabled", "panicord"]) {
+        sv.push(item("enabled", "Start at boot", if en == "enabled" { Level::Ok } else { Level::Warn }, en.clone(), if en == "enabled" { "armed after every boot" } else { "systemctl enable panicord" }));
+    }
+    sv.push(item("state", "State", if h.daemon.starts_with("ARMED") { Level::Ok } else { Level::Warn }, h.daemon.clone(), ""));
+    if let Some(j) = env.cmd(&["journalctl", "-u", "panicord", "--no-pager", "-o", "short-iso", "-g", "triggered:", "-n", "1"]) {
+        if let Some(l) = j.lines().last().filter(|l| l.contains("triggered:")) {
+            sv.push(item("last_trigger", "Last trigger", Level::Info, l.split_whitespace().next().unwrap_or(""), l.split("triggered:").nth(1).unwrap_or("").trim()));
+        }
+    }
+    sections.push(Section { name: "Service", items: sv });
+
+    Facts { header: h, sections, config, config_text, estimate: est, sysrq, boot }
+}
+
+/// LUKS volumes that open through the TPM without a PIN: a thief just boots the machine, the
+/// TPM unlocks the disk, and the key wipe protected nothing.
+fn tpm_without_pin(env: &Env) -> Vec<Item> {
+    let Some(list) = env.cmd(&["lsblk", "-nlpo", "NAME,FSTYPE"]) else { return vec![] };
+    let mut out = vec![];
+    for dev in list.lines().filter(|l| l.ends_with("crypto_LUKS")).filter_map(|l| l.split_whitespace().next()) {
+        let Some(dump) = env.cmd(&["cryptsetup", "luksDump", dev]) else { continue };
+        let tpm = dump.contains("systemd-tpm2");
+        let pin = dump.lines().any(|l| l.contains("tpm2-pin:") && l.contains("true"));
+        if tpm {
+            out.push(if pin {
+                item("tpm_unlock", "TPM unlock", Level::Ok, dev, "TPM + PIN: a reboot does not open the disk by itself")
+            } else {
+                item("tpm_unlock", "TPM unlock", Level::Bad, dev, "the TPM opens the disk without a PIN: a thief just boots it again; enrol TPM with --tpm2-with-pin=yes or use a passphrase")
+            });
+        }
+    }
+    out
+}
+
+/// Plain text for `panicorctl status`.
+pub fn text(f: &Facts) -> String {
+    let h = &f.header;
+    let mut s = format!(
+        "panicor {} on {} · panicord: {} · Secure Boot {} · lockdown {}\n",
+        h.version, h.host, h.daemon, h.secure_boot, h.lockdown
+    );
+    if !h.reboot_needed.is_empty() {
+        s += &format!("reboot needed for: {}\n", h.reboot_needed.join(", "));
+    }
+    if h.unprivileged {
+        s += "(read as an ordinary user: run as root for the device record, the dm-crypt volumes and the power-off routes)\n";
+    }
+    for sec in &f.sections {
+        s += &format!("\n{}\n", sec.name);
+        for i in sec.items.iter().filter(|i| i.level != Level::Info || sec.name != "Configuration") {
+            s += &format!("  [{:<4}] {:<16} {}{}\n", i.level.as_str(), i.label, i.value, if i.detail.is_empty() { String::new() } else { format!("  — {}", i.detail) });
+        }
+    }
+    s
+}
+
+fn js(v: &str) -> String {
+    let mut o = String::from("\"");
+    for c in v.chars() {
+        match c {
+            '"' => o += "\\\"",
+            '\\' => o += "\\\\",
+            '\n' => o += "\\n",
+            c if (c as u32) < 0x20 => o += &format!("\\u{:04x}", c as u32),
+            c => o.push(c),
+        }
+    }
+    o + "\""
+}
+
+/// JSON for `panicorctl status --json` (no serde_json: a small, fixed shape).
+pub fn json(f: &Facts) -> String {
+    let h = &f.header;
+    let mut s = format!(
+        "{{\"version\":{},\"host\":{},\"daemon\":{},\"secure_boot\":{},\"lockdown\":{},\"unprivileged\":{},\"reboot_needed\":[{}],\"sections\":[",
+        js(h.version),
+        js(&h.host),
+        js(&h.daemon),
+        js(&h.secure_boot),
+        js(&h.lockdown),
+        h.unprivileged,
+        h.reboot_needed.iter().map(|r| js(r)).collect::<Vec<_>>().join(",")
+    );
+    s += &f
+        .sections
+        .iter()
+        .map(|sec| {
+            format!(
+                "{{\"name\":{},\"items\":[{}]}}",
+                js(sec.name),
+                sec.items
+                    .iter()
+                    .map(|i| format!("{{\"key\":{},\"level\":{},\"value\":{},\"detail\":{}}}", js(&i.key), js(i.level.as_str()), js(&i.value), js(&i.detail)))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    s + "]}"
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// A fake system tree with a config and a record.
+    pub fn fake(name: &str) -> (PathBuf, Env) {
+        let root = std::env::temp_dir().join(format!("panicor-facts-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for d in ["etc/panicor", "proc/sys/kernel", "var/lib/panicor", "etc/default"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let id = [7u8; 32];
+        let cfg = set_identity(include_str!("../../../../config/panicor.example.toml"), &panicor_proto::to_hex(&id));
+        fs::write(root.join("etc/panicor/panicor.toml"), cfg).unwrap();
+        panicor_link::record::Record::new(id, [8; 32], 1, false).store(&root.join("var/lib/panicor")).unwrap();
+        fs::write(root.join("proc/cmdline"), "root=/dev/x quiet\n").unwrap();
+        fs::write(root.join("proc/sys/kernel/sysrq"), "438\n").unwrap();
+        fs::write(root.join("proc/meminfo"), "MemTotal: 2000000 kB\nCached: 1048576 kB\nDirty: 10240 kB\n").unwrap();
+        fs::write(root.join("etc/default/grub"), "GRUB_CMDLINE_LINUX_DEFAULT=\"quiet\"\n").unwrap();
+        let env = Env { root: root.clone(), config: root.join("etc/panicor/panicor.toml"), live: false };
+        (root, env)
+    }
+
+    fn set_identity(cfg: &str, hex: &str) -> String {
+        cfg.lines()
+            .map(|l| if l.trim_start().starts_with("device_identity") { format!("device_identity = \"{hex}\"") } else { l.to_string() })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
+    }
+
+    #[test]
+    fn facts_from_a_fake_system() {
+        let (root, env) = fake("basic");
+        let f = gather(&env);
+        let find = |k: &str| f.sections.iter().flat_map(|s| &s.items).find(|i| i.key == k).cloned();
+        assert_eq!(find("config").unwrap().level, Level::Ok, "{:?}", find("config"));
+        assert_eq!(find("enrolment").unwrap().level, Level::Ok, "{:?}", find("enrolment"));
+        assert_eq!(find("SysRq keyboard").unwrap().level, Level::Warn);
+        assert_eq!(find("drop_cache").unwrap().value, "kept"); // no init_on_free
+        assert!(find("drop_time").unwrap().value.contains("ms"));
+        assert!(text(&f).contains("Page cache"));
+        let j = json(&f);
+        assert!(j.starts_with("{\"version\":") && j.ends_with("]}") && j.contains("\"key\":\"trigger.power_off_ms\""), "{j}");
+        // a configured but inactive kernel parameter is reported
+        fs::write(root.join("etc/default/grub"), "GRUB_CMDLINE_LINUX_DEFAULT=\"quiet init_on_free=1\"\n").unwrap();
+        assert_eq!(gather(&env).header.reboot_needed, vec!["init_on_free=1".to_string()]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn broken_config_is_reported_with_the_reason() {
+        let (root, env) = fake("broken");
+        fs::write(&env.config, "dry_run = maybe\n").unwrap();
+        let f = gather(&env);
+        let c = f.sections.iter().flat_map(|s| &s.items).find(|i| i.key == "config").unwrap();
+        assert_eq!(c.level, Level::Bad);
+        assert!(c.detail.contains("not valid"), "{}", c.detail);
+        fs::remove_dir_all(&root).unwrap();
+    }
+}

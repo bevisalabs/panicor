@@ -1,7 +1,7 @@
 //! Fire panicord's real trigger at once: key wipe of every dm-crypt device, then the power-off
 //! routes, through the production code (PLAN.md C18/C19/C24 experiments, ramdump-exp.sh).
 //!
-//!   trigger_now              the trigger as it is
+//!   trigger_now              the trigger as panicord runs it (drop_cache = auto)
 //!   trigger_now drop-wait    after the wipe: empty the page cache, then power off
 //!   trigger_now drop-par     after the wipe: empty the page cache while powering off
 //!
@@ -32,7 +32,9 @@ fn main() {
     let power = RealPowerOff::prepare().expect("no power-off route");
     match mode.as_str() {
         "" => {
-            let t = Trigger::prepare(Box::new(power), wipe, Timing::bounded(0, 800, 700), true, None).expect("trigger");
+            // as panicord with trigger.drop_cache = "auto"
+            let timing = Timing::bounded(0, 800, 700).with_drop_cache(panicord::poweroff::init_on_free_active());
+            let t = Trigger::prepare(Box::new(power), wipe, timing, true, None).expect("trigger");
             std::thread::sleep(Duration::from_millis(100));
             t.fire(Reason::Motion);
         }

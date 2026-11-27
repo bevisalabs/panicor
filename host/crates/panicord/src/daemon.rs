@@ -138,13 +138,23 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
     let wipe = WipeStage::prepare(&cfg.trigger.dm_crypt, cfg.dry_run)
         .map_err(|e| ArmError::Setup(format!("dm-crypt: {e}")))?;
     let t = &cfg.trigger;
+    let drop = match t.drop_cache {
+        crate::config::DropCache::On => true,
+        crate::config::DropCache::Off => false,
+        crate::config::DropCache::Auto => crate::poweroff::init_on_free_active(),
+    };
     let timing = match t.mode {
         TriggerMode::Protect => Timing::bounded(t.sync_ms, t.power_off_ms, t.retry_ms),
         TriggerMode::Demo => {
             log::warn("trigger.mode = demo: sync until done before the wipe, NOT protected in time");
             Timing::demo(t.retry_ms)
         }
-    };
+    }
+    .with_drop_cache(drop);
+    log::info(&format!(
+        "page cache after the wipe: {}",
+        if drop { "emptied (bounded by power_off_ms)" } else { "kept (trigger.drop_cache; auto needs init_on_free=1)" }
+    ));
     let trigger = Arc::new(
         Trigger::prepare(
             std::mem::replace(&mut deps.power, Box::new(crate::trigger::DryRunPowerOff)),

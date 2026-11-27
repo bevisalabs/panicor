@@ -699,7 +699,7 @@ flowchart LR
       hook power-off; plaintext gone after the hook shutdowns (init_on_free=1), still in RAM
       after the trigger (it powers off at once, the page cache is never freed). Lockdown
       restricts nothing panicor uses (sysrq, dm ioctls, drop_caches, power-off syscall).
-- [ ] C24. **Empty the page cache in the trigger?** (requested 2026-11-27: how long, how
+- [x] C24. **Empty the page cache in the trigger?** (requested 2026-11-27: how long, how
       effective). Measurement only: `vmtest/dropcache-exp.sh` (time of drop_caches per cached
       amount, default and init_on_free=1), `ramdump-exp.sh` scenarios trigger / trigdropwait
       (empty after the wipe, then power off) / trigdroppar (empty while powering off), with a
@@ -710,11 +710,11 @@ flowchart LR
       11-19 copies (waiting or in parallel: the same in the VM, the drop finished before the
       power was gone); dirty data (written, not yet on disk) unchanged, ~2000; without
       init_on_free no effect at all (freed pages keep their content).
-- [ ] C25. **`panicorctl control` and `panicorctl status`: overview and adopting the
+- [x] C25. **`panicorctl control` and `panicorctl status`: overview and adopting the
       configuration** (requested 2026-11-27, modelled on `kira control` in tpm2-trust). Rust,
       no new crates: a small terminal UI on termios + ANSI (std + libc), like kira's
       go-tui-slim (sections / steps / detail panel).
-  1. [ ] Facts (read live, not from a cache), one model for both commands:
+  1. [x] Facts (read live, not from a cache), one model for both commands:
          - header: version, host, panicord state (not running / arming / armed / dry run),
            Secure Boot, lockdown, "reboot needed for: ..." (kernel parameter changed but not
            active yet);
@@ -728,13 +728,13 @@ flowchart LR
            a LUKS volume that unlocks through the TPM without PIN (the thief just boots again);
          - Service: unit enabled/active, armed, last trigger reason from the journal.
          Each line ok / warn / bad with the risk in words; a recommended next step.
-  2. [ ] `panicorctl status [--json]`: read-only, works without a TTY (also as non-root, then
+  2. [x] `panicorctl status [--json]`: read-only, works without a TTY (also as non-root, then
          with what it can read).
-  3. [ ] `panicorctl control` (root): full screen on a TTY (sections left, steps and detail
+  3. [x] `panicorctl control` (root): full screen on a TTY (sections left, steps and detail
          right; arrows/jk, Enter, `/` search, `r` look again, `?`, q), numbered line menus with
          `--lines` / small or dumb terminals, analysis + recommendation without a TTY. Every
          step shows the command it equals and runs below the screen with its own prompts.
-  4. [ ] Steps (adopting): `panicor-provision init`, `enroll` (eFuse burn only after typing
+  4. [x] Steps (adopting): `panicor-provision init`, `enroll` (eFuse burn only after typing
          `burn`), `reconfirm`, udev rule from the enrol output, create panicor.toml from the
          template, edit values (dry_run, thresholds, trigger, watchdog, inhibit_suspend,
          shutdown_cap_s: each validated with the daemon's own `Config::parse` before writing),
@@ -745,12 +745,35 @@ flowchart LR
          Every file change shows the line as it is and as it will read, asks yes/no, writes
          atomically (temporary file, fsync, rename, mode kept) and re-checks the file did not
          change meanwhile; comments and layout of panicor.toml stay untouched.
-  5. [ ] Tests: unit (facts against a fake filesystem root, toml line editing, validation,
+  5. [x] Tests: unit (facts against a fake filesystem root, toml line editing, validation,
          key decoder, frame rendering into a buffer), VM (`status --json` on both distros;
          `control --lines` driven through stdin: adopt init_on_free and kernel.sysrq, reboot,
          `status` shows them active; edit a threshold, daemon accepts it).
-  Open questions: kernel.sysrq value (0, or the current value without 128 = Debian 310);
-  should control also offer the C24 page-cache emptying once it exists.
+  Decided 2026-11-27: `kernel.sysrq = 16` recommended (sync only, as Arch does it; 0 = off
+  and 48 = sync + remount read-only as alternatives); the bit table goes into
+  docs/hardening.md and into control. Every millisecond/second value is editable in control
+  (link, sensor, trigger, system), validated together with the daemon's own check.
+  Done 2026-11-27: `panicord/src/control/` (facts, settings, edit, estimate, steps, term, ui),
+  44 unit tests; VM (`vmtest.sh NAME --control`): Debian and Arch 21/21: status --json, init and
+  enrolment through control (eFuse burn after typing burn, snippet into panicor.toml, udev
+  rule), kernel.sysrq = 16 active at once and after the boot, init_on_free=1 written and active
+  after the reboot ("reboot needed" in between), an out-of-range value refused, power_off_ms
+  and watchdog written and accepted by panicord, the page-cache calibration (182-283 ms/GB in
+  the VMs), start through control, armed. mkinitcpio on Arch exits 1 on warnings although the
+  image is built: shown as a note, not a failure. The full-screen mode is covered by frame and
+  key tests (not driven in the VMs: the serial console has no size).
+- [x] C26. **Bounded page-cache emptying in the trigger** (decided 2026-11-27):
+      `trigger.drop_cache = "auto" | "on" | "off"` (auto: only with `init_on_free=1` on the
+      kernel command line, otherwise freed pages keep their content). After the key wipe the
+      wipe thread empties the page cache (`drop_caches` 1); the power-off waits for wipe and
+      emptying, at the latest `power_off_ms`. control shows the estimate for this hardware:
+      page cache and unwritten ("Dirty") amount from /proc/meminfo, the rate from a
+      calibration step (one real emptying, stored in /var/lib/panicor/dropcache.rate) or,
+      until then, estimated from a memory-zeroing benchmark; how much of the current cache
+      `power_off_ms` covers and which value would cover all of it. Tests: unit (order and
+      bound with a slow probe), VM (RAM dump after the trigger: clean marker gone).
+      Done 2026-11-27: RAM dump after the production trigger with init_on_free=1: root key gone,
+      file data already on disk 2000 -> 15-21 copies, data not yet written stays (~2000).
 - [ ] C8. **Tests**:
   - `cargo test --workspace`;
   - `make -C firmware/components/panicor_core/test`;

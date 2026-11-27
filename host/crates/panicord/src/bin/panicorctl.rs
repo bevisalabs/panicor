@@ -2,7 +2,8 @@
 //!
 //!   panicorctl reboot | poweroff    announce to panicord (root only), then systemctl
 //!   panicorctl ctrl-alt-del         armed: coordinated power-off; otherwise reboot
-//!   panicorctl status               armed / disarmed / not running
+//!   panicorctl status [--json]      what this machine is configured for (read-only)
+//!   panicorctl control [--lines]    overview and adopting the configuration (root)
 //!   panicorctl shutdown-hook ACTION run by systemd-shutdown (/usr/lib/systemd/system-shutdown/)
 //!
 //! The shutdown hook runs on every systemd shutdown, after all services are stopped, all
@@ -29,8 +30,18 @@ const MOR_VAR: &str = "/sys/firmware/efi/efivars/MemoryOverwriteRequestControl-e
 const OTHER_HOOKS_MS: u64 = 1000;
 
 fn usage() -> ExitCode {
-    eprintln!("usage: panicorctl reboot|poweroff|ctrl-alt-del|status|shutdown-hook ACTION");
+    eprintln!(
+        "usage: panicorctl reboot | poweroff | status [--json] [--config PATH] | control [--lines] [--config PATH]\n       \
+         panicorctl ctrl-alt-del | shutdown-hook ACTION   (used by systemd)"
+    );
     ExitCode::from(2)
+}
+
+fn config_arg(args: &[&str]) -> std::path::PathBuf {
+    args.windows(2)
+        .find(|w| w[0] == "--config")
+        .map(|w| w[1].into())
+        .unwrap_or_else(|| "/etc/panicor/panicor.toml".into())
 }
 
 fn main() -> ExitCode {
@@ -42,9 +53,29 @@ fn main() -> ExitCode {
             let armed = ctl::request(Path::new(STATE_DIR), "status").as_deref() == Some("armed");
             coordinated(if armed { ctl::Kind::Poweroff } else { ctl::Kind::Reboot })
         }
-        ["status"] => {
-            println!("{}", ctl::request(Path::new(STATE_DIR), "status").unwrap_or_else(|| "not running".into()));
+        ["status", rest @ ..] => {
+            let env = panicord::control::facts::Env::system(config_arg(rest));
+            let f = panicord::control::facts::gather(&env);
+            if rest.contains(&"--json") {
+                println!("{}", panicord::control::facts::json(&f));
+            } else {
+                print!("{}", panicord::control::facts::text(&f));
+            }
             ExitCode::SUCCESS
+        }
+        ["control", rest @ ..] => {
+            if !is_root() {
+                eprintln!("panicorctl control changes system files and reads /etc/panicor: run it as root (panicorctl status works without)");
+                return ExitCode::from(1);
+            }
+            let env = panicord::control::facts::Env::system(config_arg(rest));
+            match panicord::control::ui::control(&env, rest.contains(&"--lines")) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("panicorctl control: {e}");
+                    ExitCode::from(1)
+                }
+            }
         }
         ["shutdown-hook", action] => shutdown_hook(action),
         // systemd 262+ passes the action only in the environment

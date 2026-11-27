@@ -101,6 +101,23 @@ records, never key files).
    with every Espressif dev board, so the rule matches the device's serial number), use
    `device = "/dev/panicor"`, set `dry_run = false`, then `systemctl enable --now panicord`.
 
+## Overview and configuration: `panicorctl status` / `panicorctl control`
+
+```
+panicorctl status            # what this machine is configured for (read-only, also as a user)
+panicorctl status --json     # the same for scripts
+sudo panicorctl control      # overview and adopting the configuration
+sudo panicorctl control --lines   # numbered menus (small or dumb terminals, scripts)
+```
+`control` shows, per section (Device, Configuration, Trigger, Page cache, Hardening, Service,
+Reference), what is in place, what is open and the recommended next step, and runs the step
+you pick: host identity and enrolment (the eFuse burn only after typing `burn`), every value of
+panicor.toml (timings, thresholds, trigger, watchdog; validated with panicord's own parser),
+`init_on_free=1` on the kernel command line, `kernel.sysrq = 16`, the page-cache calibration,
+starting and stopping panicord. Every file change is shown as it is and as it will read, asked
+for, and written atomically. Keys: ↑↓/jk, →/Enter into a section, Enter runs, ← back, `/`
+search, `r` look again, PgUp/PgDn scroll, `q` quit.
+
 ## Reboot and power-off while armed
 
 ```

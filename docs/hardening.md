@@ -246,7 +246,7 @@ the power cut, without decay.
   Ctrl-Alt-Del armed and not armed, the cap, the hook without panicord, removal while armed,
   purge and reinstall.
 
-### Emptying the page cache in the trigger (PLAN.md C24, measured, not implemented)
+### Emptying the page cache in the trigger (PLAN.md C24, C26: implemented, `trigger.drop_cache`)
 
 | Cached file data | drop_caches, kernel default | with init_on_free=1 (zeroed) |
 |---|---|---|
@@ -258,4 +258,31 @@ the power cut, without decay.
 the trigger with init_on_free=1: file data already on disk 2000 -> 11-19 copies; data written
 shortly before and not yet on disk unchanged (~2000: the kernel cannot drop dirty pages, and
 after the wipe they cannot be written any more); without init_on_free no effect.
+
+### kernel.sysrq (magic SysRq keys on the keyboard)
+
+A bit mask; it only controls the keyboard (Alt+SysRq+key). panicord's power-off through
+`/proc/sysrq-trigger` works whatever the value is.
+
+| Bit | Keys | Function | Risk at the keyboard of an armed machine |
+|---|---|---|---|
+| 1 (alone) | all | everything below | maximum |
+| 2 | 0-9 | console log level | none |
+| 4 | K, R | SAK (kill every process on the console), raw keyboard off | can kill the screen locker or display server |
+| 8 | P, T, M, W ... | debug dumps to the console | shows system state on the screen |
+| 16 | S | sync all filesystems | none |
+| 32 | U | remount everything read-only | disruption only |
+| 64 | E, I, F | SIGTERM / SIGKILL to all processes, OOM kill | kills panicord; a gap until its restart triggers |
+| 128 | B, O | immediate reboot / power-off | B: warm reboot with the keys in RAM, not catchable by panicord |
+| 256 | N | renice real-time tasks | none |
+
+Defaults: Debian 438 (= 256 + 128 + 32 + 16 + 4 + 2: open), Arch 16 (sync only). Recommended:
+`kernel.sysrq = 16` as on Arch (`panicorctl control` writes `/etc/sysctl.d/99-panicor.conf`);
+0 switches the keyboard SysRq off, 48 keeps sync + remount read-only. Never 1, 64 or 128.
+
+Implemented (C26): `trigger.drop_cache = "auto"` (default: only with init_on_free=1) empties the
+page cache after the wipe; the power-off waits for it, at the latest `power_off_ms`. RAM dump
+after the production trigger: root key gone, file data on disk 2000 -> 15-21 copies, unwritten
+data stays. `panicorctl control` shows the estimate for this machine (page cache, unwritten
+amount, measured or estimated rate, how much `power_off_ms` covers, which value covers all).
 

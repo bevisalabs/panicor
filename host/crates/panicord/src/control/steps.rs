@@ -1,0 +1,449 @@
+//! What `panicorctl control` can do (PLAN.md C25): steps per section, each with its state, an
+//! explanation, the plain command it equals, and how it runs. Steps run in plain terminal mode
+//! with their own prompts; every file change is shown and confirmed first.
+
+use std::fs;
+use std::io::{self, BufRead, Write};
+use std::process::Command;
+
+use super::edit::{self, Boot, Change};
+use super::estimate;
+use super::facts::{Env, Facts, Level};
+use super::settings::{Setting, SETTINGS};
+use crate::checks::{self, SYSRQ_BITS, SYSRQ_RECOMMENDED};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum State {
+    Done,
+    Open,
+    /// Waits for something else (the reason).
+    Blocked(String),
+    /// Changed but not active yet (e.g. reboot needed).
+    Dirty,
+    /// Nothing to do: reference or an action that is always available.
+    Info,
+}
+
+#[derive(Debug, Clone)]
+pub enum Action {
+    Run(Vec<String>),
+    Init,
+    Enroll,
+    Reconfirm,
+    CreateConfig,
+    Set(&'static Setting),
+    SetTo(&'static Setting, String),
+    KernelParam(&'static str),
+    Sysrq(u32),
+    Calibrate,
+    Text,
+}
+
+#[derive(Debug, Clone)]
+pub struct Step {
+    /// Stable name, also accepted by the line menus (`--lines`).
+    pub key: String,
+    pub section: &'static str,
+    pub title: String,
+    pub state: State,
+    pub explain: String,
+    /// The plain command(s) it equals.
+    pub command: String,
+    pub action: Action,
+    /// Shown before it runs: what it changes irreversibly or what it costs.
+    pub danger: Option<String>,
+}
+
+pub const SECTIONS: [&str; 8] = ["Overview", "Device", "Configuration", "Trigger", "Page cache", "Hardening", "Service", "Reference"];
+
+fn step(key: &str, section: &'static str, title: impl Into<String>, state: State, explain: impl Into<String>, command: impl Into<String>, action: Action) -> Step {
+    Step { key: key.into(), section, title: title.into(), state, explain: explain.into(), command: command.into(), action, danger: None }
+}
+
+pub fn sysrq_table() -> String {
+    let mut s = String::from(
+        "kernel.sysrq is a bit mask for the keyboard (Alt+SysRq+key); panicord's power-off through\n/proc/sysrq-trigger works whatever it is.\n\n  bit  function                                  risk at an armed machine's keyboard\n",
+    );
+    for (bit, f, r) in SYSRQ_BITS {
+        s += &format!("  {bit:<4} {f:<41} {r}\n");
+    }
+    s + &format!(
+        "  1    everything (all of the above)             maximum\n\nDebian 438 = 256+128+32+16+4+2 (open), Arch 16. Recommended: {SYSRQ_RECOMMENDED} (sync only);\n0 = keyboard SysRq off, 48 = sync + remount read-only. Never 1, 64 or 128.\n"
+    )
+}
+
+pub fn build(f: &Facts, env: &Env) -> Vec<Step> {
+    let item = |k: &str| f.sections.iter().flat_map(|s| &s.items).find(|i| i.key == k);
+    let ok = |k: &str| item(k).is_some_and(|i| i.level == Level::Ok);
+    let dir = "/etc/panicor";
+    let mut v = vec![];
+
+    // Device
+    v.push(step("init", "Device", "Create the host identity", if ok("pki") { State::Done } else { State::Open },
+        "The host's TLS identity and, unless --no-ca, a project CA that issues the dongles' identity certificates. Keep ca.key offline once the dongles are enrolled.",
+        format!("panicor-provision init --dir {dir}"), Action::Init));
+    let enrolled = ok("enrolment");
+    v.push(Step {
+        danger: Some("Enrolment is final: the dongle locks its provisioning (only an NVS erase resets it, which every host then notices). A dongle with the eFuse key backend burns an eFuse block on its first key: irreversible.".into()),
+        ..step("enroll", "Device", "Enrol the dongle", if enrolled { State::Done } else if ok("pki") { State::Open } else { State::Blocked("host identity first".into()) },
+            "Pins the dongle (identity and epoch), writes the device record, takes the printed configuration into panicor.toml and installs the printed udev rule (/dev/panicor).",
+            format!("panicor-provision enroll --dir {dir} --port PORT"), Action::Enroll)
+    });
+    let refused = f.config.as_ref().and_then(|c| {
+        let id = c.device_identity().ok()?;
+        let log = fs::read_to_string(env.path(&format!("{}/{}.log", c.system.record_dir.display(), panicor_link::ids::short_id(&id)))).ok()?;
+        log.lines().last().map(|l| l.contains("refused"))
+    });
+    v.push(step("reconfirm", "Device", "Accept the dongle's current state (reconfirm)",
+        match refused { Some(true) => State::Open, _ if enrolled => State::Info, _ => State::Blocked("not enrolled".into()) },
+        "After a refusal (powered up elsewhere, a session this host did not start): check the dongle, then accept its counters. A reset dongle needs a new enrolment instead.",
+        format!("panicor-provision reconfirm --dir {dir} --port PORT"), Action::Reconfirm));
+
+    // Configuration
+    let have_cfg = f.config_text.is_some();
+    v.push(step("create_config", "Configuration", "Create panicor.toml from the template", if have_cfg { State::Done } else { State::Open },
+        "Copies /etc/panicor/panicor.toml.example (0600); enrolment fills in device and PKI.",
+        "cp /etc/panicor/panicor.toml.example /etc/panicor/panicor.toml", Action::CreateConfig));
+    if let Some(c) = &f.config {
+        if c.dry_run {
+            let s = SETTINGS.iter().find(|s| s.key == "dry_run").unwrap();
+            v.push(Step {
+                danger: Some("From then on movement, link loss, a crash or an unannounced shutdown wipe the disk keys and power the machine off.".into()),
+                ..step("arm_for_real", "Configuration", "Protect for real (dry_run = false)", State::Open,
+                    "Only after watching a dry run: thresholds that trigger spuriously power the machine off.", "dry_run = false in panicor.toml, then restart panicord", Action::SetTo(s, "false".into()))
+            });
+        }
+        for s in SETTINGS {
+            v.push(step(&format!("set:{}", s.name()), "Configuration", format!("{} = {}", s.name(), (s.get)(c)), State::Info,
+                format!("{}\nRange: {}.", s.explain, s.range()), format!("{} in panicor.toml", s.name()), Action::Set(s)));
+        }
+    }
+
+    // Trigger
+    v.push(step("check", "Trigger", "Check the machine (panicord --check)", State::Info,
+        "Memory encryption, init_on_free, MOR, swap, suspend, watchdog, power-off routes, shutdown hook, Ctrl-Alt-Del, SysRq.",
+        "panicord --config /etc/panicor/panicor.toml --check", Action::Run(vec!["panicord".into(), "--config".into(), env.config.display().to_string(), "--check".into()])));
+    if let Some(s) = SETTINGS.iter().find(|s| s.key == "power_off_ms") {
+        v.push(step("set:trigger.power_off_ms@trigger", "Trigger", "Latest power-off after the trigger (power_off_ms)", State::Info, s.explain, "trigger.power_off_ms", Action::Set(s)));
+    }
+
+    // Page cache
+    v.push(Step {
+        danger: Some("Empties the page cache once: files are read from disk again afterwards (briefly slower).".into()),
+        ..step("calibrate", "Page cache", "Measure the emptying time on this machine",
+            if f.estimate.as_ref().is_some_and(|e| e.rate.measured) { State::Done } else { State::Open },
+            "One real emptying of the page cache, timed; the rate is stored in the record directory and used for the estimate.",
+            "sync; time sh -c 'echo 1 > /proc/sys/vm/drop_caches'", Action::Calibrate)
+    });
+    if let (Some(e), Some(s)) = (&f.estimate, SETTINGS.iter().find(|s| s.key == "power_off_ms")) {
+        if e.covered_pct < 100 {
+            v.push(Step {
+                danger: Some(format!("The machine stays powered up to {} ms after a trigger (the keys are already wiped by then).", e.suggest_power_off_ms)),
+                ..step("cover_cache", "Page cache", format!("Cover the current cache: power_off_ms = {}", e.suggest_power_off_ms), State::Open,
+                    format!("Now {} % of the {:.1} GB cache are emptied before the power-off.", e.covered_pct, e.mem.cached_mb as f64 / 1024.0),
+                    format!("trigger.power_off_ms = {}", e.suggest_power_off_ms), Action::SetTo(s, e.suggest_power_off_ms.to_string()))
+            });
+        }
+    }
+    if let Some(s) = SETTINGS.iter().find(|s| s.key == "drop_cache") {
+        v.push(step("set:trigger.drop_cache@cache", "Page cache", "Empty the page cache in the trigger (drop_cache)", State::Info, s.explain, "trigger.drop_cache", Action::Set(s)));
+    }
+
+    // Hardening
+    let iof_active = env.path("/proc/cmdline").exists() && fs::read_to_string(env.path("/proc/cmdline")).unwrap_or_default().split_whitespace().any(|w| w == "init_on_free=1");
+    let iof_state = if iof_active { State::Done } else if f.header.reboot_needed.iter().any(|r| r == "init_on_free=1") { State::Dirty } else { State::Open };
+    v.push(step("init_on_free", "Hardening", "Zero freed memory: init_on_free=1", iof_state,
+        "Freed memory is zeroed, so emptying the page cache and ending programs really removes their content from RAM (measured: without it ~2000 of 2000 copies stay, with it none). Costs a little performance on free.",
+        match &f.boot { Boot::Grub(_) => "GRUB_CMDLINE_LINUX_DEFAULT += init_on_free=1; update-grub", Boot::KernelCmdline(_) => "/etc/kernel/cmdline += init_on_free=1; mkinitcpio -P", Boot::Unknown => "add init_on_free=1 to the kernel command line" },
+        Action::KernelParam("init_on_free=1")));
+    let sysrq_ok = checks::sysrq_finding(f.sysrq).level == checks::Level::Ok;
+    v.push(Step {
+        explain: sysrq_table(),
+        ..step("sysrq", "Hardening", format!("Keyboard SysRq: kernel.sysrq = {SYSRQ_RECOMMENDED} (now {})", f.sysrq.map(|v| v.to_string()).unwrap_or("?".into())),
+            if sysrq_ok { State::Done } else { State::Open }, "", format!("echo 'kernel.sysrq = {SYSRQ_RECOMMENDED}' > /etc/{}; sysctl --system", edit::SYSCTL_FILE.trim_start_matches("etc/")), Action::Sysrq(SYSRQ_RECOMMENDED))
+    });
+    v.push(step("sysrq_off", "Hardening", "Keyboard SysRq off: kernel.sysrq = 0", State::Info, sysrq_table(), "kernel.sysrq = 0", Action::Sysrq(0)));
+    if let Some(c) = &f.config {
+        if c.system.watchdog.is_none() && env.path("/dev/watchdog0").exists() {
+            let s = SETTINGS.iter().find(|s| s.key == "watchdog").unwrap();
+            v.push(step("watchdog", "Hardening", "Hardware watchdog as third stage (/dev/watchdog0)", State::Open,
+                "Resets the machine if panicord hangs, or if neither power-off route worked after a trigger.", "system.watchdog = \"/dev/watchdog0\"", Action::SetTo(s, "/dev/watchdog0".into())));
+        }
+        if !c.system.inhibit_suspend {
+            let s = SETTINGS.iter().find(|s| s.key == "inhibit_suspend").unwrap();
+            v.push(step("inhibit_suspend", "Hardening", "Block suspend while armed", State::Open,
+                "A suspended machine is unprotected, and the resume triggers a power-off.", "system.inhibit_suspend = true", Action::SetTo(s, "true".into())));
+        }
+    }
+
+    // Service
+    let enabled = item("enabled").is_some_and(|i| i.value == "enabled");
+    let running = !f.header.daemon.starts_with("not running");
+    v.push(step("enable", "Service", "Start panicord at boot and now", if enabled && running { State::Done } else if enrolled && have_cfg { State::Open } else { State::Blocked("enrol and configure first".into()) },
+        "Arms after every boot as soon as the dongle is there.", "systemctl enable --now panicord", Action::Run(vec!["systemctl".into(), "enable".into(), "--now".into(), "panicord".into()])));
+    v.push(step("restart", "Service", "Restart panicord (reads the configuration again)", State::Info,
+        "A clean disarm, then arming with the current panicor.toml and a new baseline.", "systemctl restart panicord", Action::Run(vec!["systemctl".into(), "restart".into(), "panicord".into()])));
+    v.push(step("stop", "Service", "Stop panicord (disarm)", State::Info, "A clean disarm; the machine is not protected afterwards.", "systemctl stop panicord", Action::Run(vec!["systemctl".into(), "stop".into(), "panicord".into()])));
+    v.push(step("reboot", "Service", "Coordinated reboot", State::Info, "Every service stops in order, the shutdown hook wipes the keys at the end; motion meanwhile still triggers.", "panicorctl reboot", Action::Run(vec!["panicorctl".into(), "reboot".into()])));
+    v.push(step("poweroff", "Service", "Coordinated power-off", State::Info, "As the reboot, ending in a power-off.", "panicorctl poweroff", Action::Run(vec!["panicorctl".into(), "poweroff".into()])));
+
+    // Reference
+    v.push(step("ref_sysrq", "Reference", "kernel.sysrq bits", State::Info, sysrq_table(), "", Action::Text));
+    v.push(step("ref_ram", "Reference", "What stays in RAM", State::Info,
+        "Measured in the VMs (docs/hardening.md): the trigger and the shutdown hook remove the disk key. Decrypted file contents in the page cache are removed only with init_on_free=1 and page-cache emptying; data written but not yet on disk always stays. Process memory of programs still running at the power cut stays until the RAM decays (seconds to minutes; memory encryption TME/SME makes it useless).",
+        "", Action::Text));
+    v
+}
+
+/// The first open or dirty step, in the order of `build` (most important first).
+pub fn recommended(steps: &[Step]) -> Option<&Step> {
+    steps.iter().find(|s| s.state == State::Open && s.key != "sysrq_off").or_else(|| steps.iter().find(|s| s.state == State::Dirty))
+}
+
+// --- running -----------------------------------------------------------------------------
+
+pub struct Io<'a> {
+    pub input: &'a mut dyn BufRead,
+    pub out: &'a mut dyn Write,
+}
+
+impl Io<'_> {
+    fn ask(&mut self, q: &str) -> io::Result<String> {
+        write!(self.out, "{q}")?;
+        self.out.flush()?;
+        let mut l = String::new();
+        if self.input.read_line(&mut l)? == 0 {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "end of input"));
+        }
+        Ok(l.trim().to_string())
+    }
+
+    fn yes(&mut self, q: &str) -> io::Result<bool> {
+        Ok(matches!(self.ask(&format!("{q} [y/N] "))?.as_str(), "y" | "Y" | "yes"))
+    }
+
+    fn apply(&mut self, c: &Change) -> Result<bool, String> {
+        write!(self.out, "{}", c.describe()).map_err(|e| e.to_string())?;
+        if !self.yes("Write this?").map_err(|e| e.to_string())? {
+            writeln!(self.out, "unchanged").ok();
+            return Ok(false);
+        }
+        c.apply()?;
+        writeln!(self.out, "written").ok();
+        Ok(true)
+    }
+}
+
+fn run_cmd(io: &mut Io, args: &[String]) -> Result<String, String> {
+    writeln!(io.out, "$ {}", args.join(" ")).ok();
+    let st = Command::new(&args[0]).args(&args[1..]).status().map_err(|e| format!("{}: {e}", args[0]))?;
+    if st.success() { Ok("done".into()) } else { Err(format!("{} exited with {st}", args[0])) }
+}
+
+/// Run a step. Returns a one-line result.
+pub fn run(s: &Step, env: &Env, f: &Facts, io: &mut Io) -> Result<String, String> {
+    if let Some(d) = &s.danger {
+        writeln!(io.out, "NOTE: {d}").ok();
+    }
+    if s.state == State::Done && !matches!(s.action, Action::Text) && !io.yes(&format!("is done: {}. Run it again?", s.title)).map_err(|e| e.to_string())? {
+        return Ok("left as it is".into());
+    }
+    let restart_note = "panicord reads panicor.toml at start: Service → Restart applies it (a clean disarm and re-arming)";
+    match &s.action {
+        Action::Text => {
+            writeln!(io.out, "{}", s.explain).ok();
+            Ok(String::new())
+        }
+        Action::Run(args) => run_cmd(io, args),
+        Action::Init => {
+            let no_ca = io.ask("Project CA on this host? [Y/n] ").map_err(|e| e.to_string())?;
+            let mut a = vec!["panicor-provision".to_string(), "init".into(), "--dir".into(), "/etc/panicor".into()];
+            if no_ca.starts_with(['n', 'N']) {
+                a.push("--no-ca".into());
+            }
+            run_cmd(io, &a)
+        }
+        Action::Enroll => enroll(env, io),
+        Action::Reconfirm => {
+            let port = io.ask("Dongle port [/dev/panicor]: ").map_err(|e| e.to_string())?;
+            let port = if port.is_empty() { "/dev/panicor".into() } else { port };
+            run_cmd(io, &["panicor-provision".into(), "reconfirm".into(), "--dir".into(), "/etc/panicor".into(), "--port".into(), port])
+        }
+        Action::CreateConfig => {
+            let t = fs::read_to_string(env.path("/etc/panicor/panicor.toml.example")).map_err(|e| format!("template: {e} (install the package)"))?;
+            if env.config.exists() {
+                return Err(format!("{} exists already", env.config.display()));
+            }
+            edit::write_atomic(&env.config, &t, 0o600)?;
+            Ok(format!("created {} (enrolment fills in device and PKI)", env.config.display()))
+        }
+        Action::Set(st) => {
+            let cur = f.config.as_ref().map(|c| (st.get)(c)).unwrap_or_default();
+            writeln!(io.out, "{}\n{}\nRange: {}", st.name(), st.explain, st.range()).ok();
+            let v = io.ask(&format!("new value [{cur}]: ")).map_err(|e| e.to_string())?;
+            if v.is_empty() {
+                return Ok("unchanged".into());
+            }
+            set_value(env, io, st, &v).map(|w| if w { restart_note.to_string() } else { "unchanged".into() })
+        }
+        Action::SetTo(st, v) => set_value(env, io, st, v).map(|w| if w { restart_note.to_string() } else { "unchanged".into() }),
+        Action::KernelParam(p) => {
+            let Some(c) = edit::kernel_param_change(&f.boot, p)? else { return Ok(format!("{p} is configured already")) };
+            if !io.apply(&c)? {
+                return Ok("unchanged".into());
+            }
+            let mut note = String::new();
+            if let Some(cmd) = edit::regenerate(&f.boot, &env.root) {
+                // mkinitcpio exits 1 on warnings (e.g. missing firmware) and still builds the
+                // image: the parameter is written, the user reads the output above
+                if let Err(e) = run_cmd(io, &cmd.iter().map(|s| s.to_string()).collect::<Vec<_>>()) {
+                    note = format!(" ({e}: read its output above; status shows after the reboot whether it is active)");
+                }
+            }
+            Ok(format!("{p} takes effect at the next boot (Service → Coordinated reboot){note}"))
+        }
+        Action::Sysrq(v) => {
+            let c = edit::sysrq_change(&env.root, *v);
+            if !io.apply(&c)? {
+                return Ok("unchanged".into());
+            }
+            fs::write(env.path("/proc/sys/kernel/sysrq"), v.to_string()).map_err(|e| format!("applying it now: {e}"))?;
+            Ok(format!("kernel.sysrq = {v}, active now and after every boot"))
+        }
+        Action::Calibrate => {
+            let c = f.config.as_ref().ok_or("needs a valid panicor.toml (record directory)")?;
+            let iof = fs::read_to_string(env.path("/proc/cmdline")).unwrap_or_default().contains("init_on_free=1");
+            let r = estimate::calibrate(&env.root, &env.path(&c.system.record_dir.display().to_string()), iof)?;
+            Ok(format!("{:.0} ms per GB ({})", r.ms_per_gb, r.note))
+        }
+    }
+}
+
+fn set_value(env: &Env, io: &mut Io, st: &Setting, v: &str) -> Result<bool, String> {
+    let lit = st.literal(v)?;
+    let c = edit::config_change(&env.config, st.section, st.key, lit.as_deref())?;
+    io.apply(&c)
+}
+
+/// Enrol, then take the printed snippet into panicor.toml and install the udev rule.
+fn enroll(env: &Env, io: &mut Io) -> Result<String, String> {
+    let port = io.ask("Dongle port [/dev/ttyACM0]: ").map_err(|e| e.to_string())?;
+    let port = if port.is_empty() { "/dev/ttyACM0".to_string() } else { port };
+    let info = Command::new("panicor-provision").args(["info", "--port", &port]).output().map_err(|e| e.to_string())?;
+    let info = String::from_utf8_lossy(&info.stdout).to_string();
+    write!(io.out, "{info}").ok();
+    let mut args = vec!["panicor-provision".to_string(), "enroll".into(), "--dir".into(), "/etc/panicor".into(), "--port".into(), port.clone()];
+    if info.contains("EfuseEcdsa") && info.contains("Empty") {
+        writeln!(io.out, "This dongle creates its identity key in an eFuse block: IRREVERSIBLE.").ok();
+        if io.ask("Type burn to continue: ").map_err(|e| e.to_string())? != "burn" {
+            return Ok("not enrolled".into());
+        }
+        args.push("--burn-ecdsa-key".into());
+    }
+    writeln!(io.out, "$ {}", args.join(" ")).ok();
+    let out = Command::new(&args[0]).args(&args[1..]).output().map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    write!(io.out, "{text}{}", String::from_utf8_lossy(&out.stderr)).ok();
+    if !out.status.success() {
+        return Err("enrolment failed".into());
+    }
+    if !env.config.exists() {
+        let t = fs::read_to_string(env.path("/etc/panicor/panicor.toml.example")).map_err(|e| e.to_string())?;
+        edit::write_atomic(&env.config, &t, 0o600)?;
+    }
+    // the snippet: TOML lines between the two markers
+    let snippet: Vec<&str> = text
+        .lines()
+        .skip_while(|l| !l.starts_with("# panicord configuration snippet"))
+        .skip(1)
+        .take_while(|l| !l.starts_with("# udev rule"))
+        .collect();
+    let mut section = String::new();
+    for l in snippet {
+        let t = l.trim();
+        if let Some(h) = t.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+            section = h.to_string();
+            continue;
+        }
+        if let Some((k, v)) = t.split_once('=') {
+            let (k, v) = (k.trim(), v.trim());
+            let k = if section.is_empty() && k == "device" { "device" } else { k };
+            let before = fs::read_to_string(&env.config).ok();
+            let (after, o, n) = edit::set_toml(before.as_deref().unwrap_or(""), &section, k, Some(v));
+            if o.as_deref() != n.as_deref() {
+                io.apply(&Change { path: env.config.clone(), before, after, old_line: o, new_line: n })?;
+            }
+        }
+    }
+    if let Some(rule) = text.lines().skip_while(|l| !l.starts_with("# udev rule")).nth(1).filter(|r| r.starts_with("SUBSYSTEM")) {
+        let path = env.path("/etc/udev/rules.d/99-panicor.rules");
+        let c = Change { path: path.clone(), before: fs::read_to_string(&path).ok(), after: format!("{rule}\n"), old_line: None, new_line: Some(rule.to_string()) };
+        if io.apply(&c)? {
+            let _ = Command::new("udevadm").args(["control", "--reload"]).status();
+            let _ = Command::new("udevadm").args(["trigger", "--subsystem-match=tty", "--action=add"]).status();
+            let before = fs::read_to_string(&env.config).ok();
+            let (after, o, n) = edit::set_toml(before.as_deref().unwrap_or(""), "", "device", Some("\"/dev/panicor\""));
+            io.apply(&Change { path: env.config.clone(), before, after, old_line: o, new_line: n })?;
+        }
+    }
+    Ok("enrolled; check the values (Configuration), then Service → Start".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::facts::{gather, tests::fake};
+    use super::*;
+
+    #[test]
+    fn steps_and_recommendation_on_a_fake_system() {
+        let (root, env) = fake("steps");
+        let f = gather(&env);
+        let st = build(&f, &env);
+        let get = |k: &str| st.iter().find(|s| s.key == k).unwrap_or_else(|| panic!("no step {k}"));
+        assert_eq!(get("create_config").state, State::Done);
+        assert_eq!(get("enroll").state, State::Done); // the fake tree has a device record
+        assert_eq!(get("init").state, State::Open); // but no host key
+        assert_eq!(get("sysrq").state, State::Open); // 438
+        assert_eq!(get("init_on_free").state, State::Open);
+        assert!(get("sysrq").explain.contains("immediate reboot"));
+        assert_eq!(recommended(&st).unwrap().key, "init"); // host identity first
+        assert!(SECTIONS.iter().all(|s| *s == "Overview" || st.iter().any(|x| x.section == *s)));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn setting_a_value_shows_validates_and_writes() {
+        let (root, env) = fake("set");
+        let f = gather(&env);
+        let st = build(&f, &env);
+        let s = st.iter().find(|s| s.key == "set:trigger.power_off_ms").unwrap();
+        let mut out = Vec::new();
+        let mut input: &[u8] = b"20000\n";
+        assert!(run(s, &env, &f, &mut Io { input: &mut input, out: &mut out }).unwrap_err().contains("outside"));
+        let mut input: &[u8] = b"900\ny\n";
+        run(s, &env, &f, &mut Io { input: &mut input, out: &mut out }).unwrap();
+        assert!(fs::read_to_string(&env.config).unwrap().contains("power_off_ms = 900"));
+        // a value the daemon rejects in combination: sync_ms >= power_off_ms
+        let s = st.iter().find(|s| s.key == "set:trigger.sync_ms").unwrap();
+        let mut input: &[u8] = b"950\ny\n";
+        assert!(run(s, &env, &f, &mut Io { input: &mut input, out: &mut out }).unwrap_err().contains("not accepted by panicord"));
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("+ power_off_ms = 900"), "{text}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn sysrq_step_writes_the_drop_in() {
+        let (root, env) = fake("sysrq");
+        fs::create_dir_all(root.join("etc/sysctl.d")).unwrap();
+        let f = gather(&env);
+        let st = build(&f, &env);
+        let s = st.iter().find(|s| s.key == "sysrq").unwrap();
+        let mut out = Vec::new();
+        let mut input: &[u8] = b"y\n";
+        run(s, &env, &f, &mut Io { input: &mut input, out: &mut out }).unwrap();
+        assert_eq!(fs::read_to_string(root.join("proc/sys/kernel/sysrq")).unwrap(), "16");
+        assert!(fs::read_to_string(root.join(edit::SYSCTL_FILE)).unwrap().contains("kernel.sysrq = 16"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
