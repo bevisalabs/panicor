@@ -710,6 +710,47 @@ flowchart LR
       11-19 copies (waiting or in parallel: the same in the VM, the drop finished before the
       power was gone); dirty data (written, not yet on disk) unchanged, ~2000; without
       init_on_free no effect at all (freed pages keep their content).
+- [ ] C25. **`panicorctl control` and `panicorctl status`: overview and adopting the
+      configuration** (requested 2026-11-27, modelled on `kira control` in tpm2-trust). Rust,
+      no new crates: a small terminal UI on termios + ANSI (std + libc), like kira's
+      go-tui-slim (sections / steps / detail panel).
+  1. [ ] Facts (read live, not from a cache), one model for both commands:
+         - header: version, host, panicord state (not running / arming / armed / dry run),
+           Secure Boot, lockdown, "reboot needed for: ..." (kernel parameter changed but not
+           active yet);
+         - Device: dongle present (`/dev/panicor` / configured path), identity, epoch, record
+           counters (boot/session/tamper, enrol count, pending nonces), tamper marker;
+         - Configuration: `/etc/panicor/panicor.toml` present and valid (line-exact errors),
+           dry_run, thresholds, trigger timings, watchdog, record/state dirs;
+         - Trigger: covered dm-crypt devices now, power-off routes (sysrq, syscall, ACPI/PSCI);
+         - Hardening: every `--check` finding (memory encryption, init_on_free, MOR, swap,
+           suspend, watchdog, shutdown hook, Ctrl-Alt-Del, kernel.sysrq) plus a new one:
+           a LUKS volume that unlocks through the TPM without PIN (the thief just boots again);
+         - Service: unit enabled/active, armed, last trigger reason from the journal.
+         Each line ok / warn / bad with the risk in words; a recommended next step.
+  2. [ ] `panicorctl status [--json]`: read-only, works without a TTY (also as non-root, then
+         with what it can read).
+  3. [ ] `panicorctl control` (root): full screen on a TTY (sections left, steps and detail
+         right; arrows/jk, Enter, `/` search, `r` look again, `?`, q), numbered line menus with
+         `--lines` / small or dumb terminals, analysis + recommendation without a TTY. Every
+         step shows the command it equals and runs below the screen with its own prompts.
+  4. [ ] Steps (adopting): `panicor-provision init`, `enroll` (eFuse burn only after typing
+         `burn`), `reconfirm`, udev rule from the enrol output, create panicor.toml from the
+         template, edit values (dry_run, thresholds, trigger, watchdog, inhibit_suspend,
+         shutdown_cap_s: each validated with the daemon's own `Config::parse` before writing),
+         enable/start/stop panicord, `--check`, coordinated reboot/power-off; system steps:
+         `init_on_free=1` on the kernel command line (Debian: GRUB + update-grub; Arch UKI:
+         /etc/kernel/cmdline + mkinitcpio -P), `kernel.sysrq` without bit 128
+         (`/etc/sysctl.d/99-panicor.conf`, applied at once), mask suspend if wanted.
+         Every file change shows the line as it is and as it will read, asks yes/no, writes
+         atomically (temporary file, fsync, rename, mode kept) and re-checks the file did not
+         change meanwhile; comments and layout of panicor.toml stay untouched.
+  5. [ ] Tests: unit (facts against a fake filesystem root, toml line editing, validation,
+         key decoder, frame rendering into a buffer), VM (`status --json` on both distros;
+         `control --lines` driven through stdin: adopt init_on_free and kernel.sysrq, reboot,
+         `status` shows them active; edit a threshold, daemon accepts it).
+  Open questions: kernel.sysrq value (0, or the current value without 128 = Debian 310);
+  should control also offer the C24 page-cache emptying once it exists.
 - [ ] C8. **Tests**:
   - `cargo test --workspace`;
   - `make -C firmware/components/panicor_core/test`;
