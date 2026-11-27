@@ -10,6 +10,8 @@
 #   poweroff  systemctl poweroff; RAM dump of the stopped VM (QEMU -no-shutdown keeps the RAM:
 #             the worst case of a power cut, no decay)
 #   trigger   panicord's trigger code (examples/trigger_now: key wipe + sysrq o); same dump
+#   trigdropwait / trigdroppar  the trigger with the page cache emptied after the wipe, waiting
+#             for it / in parallel with the power-off (PLAN.md C24)
 #   hookreboot / hookpoweroff  (PKG=1: the panicor package is installed) plain systemctl
 #             reboot / poweroff, so the package's shutdown hook runs at the end (PLAN.md C20)
 # SCENARIOS="..." selects; INIT_ON_FREE=1 / LOCKDOWN=MODE boot the guest with init_on_free=1 /
@@ -83,9 +85,11 @@ for line in t[i:].splitlines():
     if not p and h: break
     h+=p
 print("".join(h))')
+    # marker1: on disk (clean in the page cache), marker2: written just before, not yet on disk
     MARKER="PANICORMARK-$(head -c 9 /dev/urandom | base64 | tr '+/' 'xy')"
-    sud "for i in \$(seq 2000); do echo $MARKER; done > /var/tmp/marker.txt; cat /var/tmp/marker.txt >/dev/null" 60 >/dev/null
-    echo "  root: $src on $dev, key ${#KEY} hex digits, marker $MARKER"
+    DMARKER="PANICORDIRTY-$(head -c 9 /dev/urandom | base64 | tr '+/' 'xy')"
+    sud "for i in \$(seq 2000); do echo $MARKER; done > /var/tmp/marker.txt; sync; cat /var/tmp/marker.txt >/dev/null; for i in \$(seq 2000); do echo $DMARKER; done > /var/tmp/dirty.txt" 60 >/dev/null
+    echo "  root: $src on $dev, key ${#KEY} hex digits, markers $MARKER (clean) $DMARKER (dirty)"
     [ "${#KEY}" -ge 64 ] || { echo "ABORT: could not read the volume key"; exit 1; }
 }
 
@@ -93,7 +97,7 @@ search() { # label
     space_ok
     rm -f "$dump"
     qmp "{\"execute\":\"dump-guest-memory\",\"arguments\":{\"paging\":false,\"protocol\":\"file:$dump\"}}" >/dev/null
-    echo "$1: $(python3 -I "$here/ramsearch.py" "$dump" "$KEY" "$MARKER")" | tee -a "$out"
+    echo "$1: $(python3 -I "$here/ramsearch.py" "$dump" "$KEY" "$MARKER" "$DMARKER" | sed 's/marker1/clean/; s/marker2/dirty/')" | tee -a "$out"
     rm -f "$dump"
 }
 
@@ -113,9 +117,10 @@ for scenario in ${SCENARIOS:-baseline reboot poweroff trigger}; do
         poweroff|hookpoweroff)
             sud "nohup systemctl poweroff >/dev/null 2>&1 &" 30 >/dev/null
             wait_stopped && search "$scenario (orderly, RAM as left at the power cut)" || echo "$scenario: VM did not stop" | tee -a "$out" ;;
-        trigger)
-            sud "nohup /root/trigger_now >/dev/null 2>&1 &" 30 >/dev/null
-            wait_stopped && search "trigger (panicord wipe + sysrq o)" || echo "trigger: VM did not stop" | tee -a "$out" ;;
+        trigger|trigdropwait|trigdroppar)
+            arg=""; [ "$scenario" = trigdropwait ] && arg=drop-wait; [ "$scenario" = trigdroppar ] && arg=drop-par
+            sud "nohup /root/trigger_now $arg >/dev/null 2>&1 &" 30 >/dev/null
+            wait_stopped && search "$scenario (panicord wipe ${arg:+, $arg }+ sysrq o)" || echo "$scenario: VM did not stop" | tee -a "$out" ;;
     esac
     start || { echo "boot failed"; exit 1; }
 done

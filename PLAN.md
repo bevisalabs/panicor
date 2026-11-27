@@ -699,6 +699,17 @@ flowchart LR
       hook power-off; plaintext gone after the hook shutdowns (init_on_free=1), still in RAM
       after the trigger (it powers off at once, the page cache is never freed). Lockdown
       restricts nothing panicor uses (sysrq, dm ioctls, drop_caches, power-off syscall).
+- [ ] C24. **Empty the page cache in the trigger?** (requested 2026-11-27: how long, how
+      effective). Measurement only: `vmtest/dropcache-exp.sh` (time of drop_caches per cached
+      amount, default and init_on_free=1), `ramdump-exp.sh` scenarios trigger / trigdropwait
+      (empty after the wipe, then power off) / trigdroppar (empty while powering off), with a
+      clean (on disk) and a dirty (not yet written) marker file. Decision afterwards.
+      Measured 2026-11-27 (VMs, 2 GB RAM): drop_caches takes 25-210 ms for 0.1-1.3 GB of
+      cache with the kernel default, 60-640 ms with init_on_free=1 (zeroing: ~0.3 s/GB on Arch,
+      ~0.5 s/GB on Debian). Effect after the trigger, init_on_free=1: clean file data 2000 ->
+      11-19 copies (waiting or in parallel: the same in the VM, the drop finished before the
+      power was gone); dirty data (written, not yet on disk) unchanged, ~2000; without
+      init_on_free no effect at all (freed pages keep their content).
 - [ ] C8. **Tests**:
   - `cargo test --workspace`;
   - `make -C firmware/components/panicor_core/test`;

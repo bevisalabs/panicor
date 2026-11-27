@@ -246,3 +246,16 @@ the power cut, without decay.
   Ctrl-Alt-Del armed and not armed, the cap, the hook without panicord, removal while armed,
   purge and reinstall.
 
+### Emptying the page cache in the trigger (PLAN.md C24, measured, not implemented)
+
+| Cached file data | drop_caches, kernel default | with init_on_free=1 (zeroed) |
+|---|---|---|
+| ~0.1-0.2 GB | 25-49 ms | 58-86 ms |
+| ~0.4-0.5 GB | 28-87 ms | 144-244 ms |
+| ~1.2-1.3 GB | 33-210 ms | 374-640 ms |
+
+(VMs with 2 GB RAM; Arch is faster than Debian, larger folios on btrfs.) Effect, RAM dump after
+the trigger with init_on_free=1: file data already on disk 2000 -> 11-19 copies; data written
+shortly before and not yet on disk unchanged (~2000: the kernel cannot drop dirty pages, and
+after the wipe they cannot be written any more); without init_on_free no effect.
+

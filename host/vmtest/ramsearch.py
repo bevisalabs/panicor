@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Search a guest RAM dump for disk key material and a plaintext marker (ramdump-exp.sh).
 
-Usage: ramsearch.py DUMP KEYHEX MARKER
+Usage: ramsearch.py DUMP KEYHEX MARKER [MARKER...]
 The XTS volume key is two AES-256 keys. For each half it counts the raw key (32 bytes; also
 the first two round keys of its schedule) and the rest of its expanded encryption schedule
 (round keys 2..14, 208 bytes: what AES implementations keep), then the marker text.
@@ -56,10 +56,11 @@ def count(m, needle):
 _sbox()
 # FIPS-197 C.3: last round key for the AES-256 key 00 01 .. 1f
 assert expand256(bytes(range(32)))[-16:].hex() == "24fc79ccbf0979e9371ac23c6d68de36"
-dump, keyhex, marker = sys.argv[1], sys.argv[2], sys.argv[3].encode()
+dump, keyhex, markers = sys.argv[1], sys.argv[2], [m.encode() for m in sys.argv[3:]]
 key = bytes.fromhex(keyhex)
 halves = [key[i:i + 32] for i in range(0, len(key), 32)]
 with open(dump, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
     raw = [count(m, h) for h in halves]
     sched = [count(m, expand256(h)[32:]) for h in halves]
-    print(f"raw key halves {raw}, expanded schedules {sched}, marker {count(m, marker)}")
+    found = ", ".join(f"marker{i + 1} {count(m, mk)}" for i, mk in enumerate(markers))
+    print(f"raw key halves {raw}, expanded schedules {sched}, {found}")
