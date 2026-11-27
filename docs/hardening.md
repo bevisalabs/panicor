@@ -235,6 +235,11 @@ the power cut, without decay.
   root key gone after `systemctl reboot` and `systemctl poweroff` (raw and expanded); the
   plaintext marker gone as well only with `init_on_free=1` (0 of ~2000 copies, otherwise ~2000).
   So: set `init_on_free=1` on the kernel command line (`--check` warns).
+- Kernel lockdown (`lockdown=confidentiality`, the strictest mode) restricts nothing panicor
+  uses: the real trigger (sysrq `o`), the coordinated shutdown, the hook and the RAM results
+  are the same (PLAN.md C23). The trigger itself leaves the plaintext of the page cache in RAM
+  (it powers off at once and never frees it); only the coordinated shutdown removes it, with
+  `init_on_free=1`.
 - Tested in the VMs (`vmtest.sh NAME --coord`, 43/43 on both): coordinated reboot and power-off with a
   workload service (stopped in order, data written right before intact, no fsck errors,
   re-armed after the boot), motion during the shutdown, the PID 1 bypass, power button,

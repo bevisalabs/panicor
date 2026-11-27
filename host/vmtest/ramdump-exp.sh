@@ -12,7 +12,8 @@
 #   trigger   panicord's trigger code (examples/trigger_now: key wipe + sysrq o); same dump
 #   hookreboot / hookpoweroff  (PKG=1: the panicor package is installed) plain systemctl
 #             reboot / poweroff, so the package's shutdown hook runs at the end (PLAN.md C20)
-# SCENARIOS="..." selects; INIT_ON_FREE=1 boots the guest with init_on_free=1 first.
+# SCENARIOS="..." selects; INIT_ON_FREE=1 / LOCKDOWN=MODE boot the guest with init_on_free=1 /
+# lockdown=MODE first.
 # Each dump (2 GB) is searched with ramsearch.py and deleted at once. QEMU's reset does no
 # memory training: this shows what the software leaves, not what a real firmware overwrites.
 set -uo pipefail
@@ -56,15 +57,16 @@ if [ -n "${PKG:-}" ]; then
         *) sud "pacman -U --noconfirm /mnt/host/panicor-*.pkg.tar.zst" 120 >/dev/null ;;
     esac
 fi
-if [ -n "${INIT_ON_FREE:-}" ]; then
+params="${INIT_ON_FREE:+init_on_free=1 }${LOCKDOWN:+lockdown=$LOCKDOWN}"
+if [ -n "$params" ]; then
     case $name in
-        debian) sud "sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=\"/&init_on_free=1 /' /etc/default/grub && update-grub" 120 >/dev/null ;;
-        *) sud "sed -i '1s/\$/ init_on_free=1/' /etc/kernel/cmdline && mkinitcpio -P" 300 >/dev/null ;;
+        debian) sud "sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=\"/&$params /' /etc/default/grub && update-grub" 120 >/dev/null ;;
+        *) sud "sed -i '1s/\$/ $params/' /etc/kernel/cmdline && mkinitcpio -P" 300 >/dev/null ;;
     esac
     sud "sync" 30 >/dev/null
     start || { echo "boot failed"; exit 1; }
 fi
-echo "# $name $(sud "uname -r" 30 | tail -1), init_on_free: $(sud "grep -o 'init_on_free=[^ ]*' /proc/cmdline || echo default" 30 | tail -1)" | tee "$out"
+echo "# $name $(sud "uname -r" 30 | tail -1), init_on_free: $(sud "grep -o 'init_on_free=[^ ]*' /proc/cmdline || echo default" 30 | tail -1), lockdown: $(sud "cat /sys/kernel/security/lockdown" 30 | tail -1)" | tee "$out"
 
 prepare() { # sets KEY and MARKER
     local src pw

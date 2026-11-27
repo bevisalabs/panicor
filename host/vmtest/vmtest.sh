@@ -92,6 +92,19 @@ if sud "mkdir -p /mnt/host && mount -t 9p -o trans=virtio,version=9p2000.L host 
 else
     bad "package install"
 fi
+# LOCKDOWN=integrity|confidentiality: boot the guest with kernel lockdown (PLAN.md C23)
+if [ -n "${LOCKDOWN:-}" ]; then
+    step "kernel lockdown=$LOCKDOWN"
+    case $name in
+        debian) sud "sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=\"/&lockdown=$LOCKDOWN /' /etc/default/grub && update-grub && sync" 120 >/dev/null ;;
+        *) sud "sed -i '1s/\$/ lockdown=$LOCKDOWN/' /etc/kernel/cmdline && mkinitcpio -P && sync" 300 >/dev/null ;;
+    esac
+    off=$(stat -c %s "$w/serial.log")
+    sud "nohup systemctl reboot >/dev/null 2>&1 &" 30 >/dev/null
+    for _ in $(seq 1200); do tail -c +"$off" "$w/serial.log" | grep -aq "BdsDxe: loading" && break; sleep 0.1; done
+    boot && sud "mkdir -p /mnt/host && mount -t 9p -o trans=virtio,version=9p2000.L host /mnt/host" 60 >/dev/null
+    sud "cat /sys/kernel/security/lockdown" 30 | grep -q "\[$LOCKDOWN\]" && ok "kernel lockdown active: [$LOCKDOWN]" || { bad "lockdown not active"; exit 1; }
+fi
 # The dongle as in production: a udev rule gives it /dev/panicor and the systemd device unit
 # the service waits for. Only the USB serial driver differs (QEMU usb-serial is an FTDI
 # adapter, ttyUSB; the ESP32-H2 is ttyACM), so the unit may also open ttyUSB devices.
@@ -148,7 +161,7 @@ if [ "$real" = --coord ]; then
         [ -z "$e" ] && ok "$1: no filesystem errors" || bad "$1: filesystem errors: $e"
         armed_within 60 && ok "$1: panicord armed again after the boot (enabled, record intact)" || bad "$1: not armed after the boot"
     }
-    fs_errors() { sud "dmesg | grep -iE \"EXT4-fs error|BTRFS (error|critical)|I/O error|corruption\" | grep -v journald | head -3" 30; }
+    fs_errors() { sud "dmesg | grep -iE \"EXT4-fs error|BTRFS (error|critical)|I/O error|corruption\" | grep -v journald | head -3" 30 | grep -v "__panicor_\|^\$ "; }
 
     step "C1 armed: plain reboot/power-off requests are refused"
     sud "systemctl start panicord" 60 >/dev/null
@@ -377,7 +390,7 @@ restart() { # power the VM on again after a power-off, unlock, log in
 }
 fs_errors() { # filesystem errors in the kernel log of this boot
     # (journald renaming its unclean journal file after a power loss is expected, not an error)
-    sud "dmesg | grep -iE \"EXT4-fs error|BTRFS (error|critical)|I/O error|corruption\" | grep -v journald | head -3" 30
+    sud "dmesg | grep -iE \"EXT4-fs error|BTRFS (error|critical)|I/O error|corruption\" | grep -v journald | head -3" 30 | grep -v "__panicor_\|^\$ "
 }
 results="$w/trigger-times.txt"
 : >"$results"

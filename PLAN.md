@@ -688,6 +688,17 @@ flowchart LR
       and says so; Debian `purge` removes the records but never key files. VM test: clean
       install, the use cases of C20/C21, removal (no package file left, Ctrl-Alt-Del and the
       hook back to default), reinstall.
+- [x] C23. **Everything again under kernel lockdown** (requested 2026-11-27): `LOCKDOWN=
+      confidentiality` (strictest mode) for `vmtest.sh` (kernel parameter set after the package
+      install, reboot, verified in `/sys/kernel/security/lockdown`) and `ramdump-exp.sh`. Runs:
+      `--load` (real trigger with sysrq o under write load), `--coord`, RAM with the hook and
+      `init_on_free=1` (trigger, hookreboot, hookpoweroff). Debian and Arch.
+      Done 2026-11-27, `lockdown=confidentiality` verified active: `--load` 35/35 on both
+      (wipe done 37-185 ms, power-off issued 46-267 ms after the motion), `--coord` 44/44 on
+      both (power cut 1.1 s after the hook), RAM: root key gone after trigger, hook reboot and
+      hook power-off; plaintext gone after the hook shutdowns (init_on_free=1), still in RAM
+      after the trigger (it powers off at once, the page cache is never freed). Lockdown
+      restricts nothing panicor uses (sysrq, dm ioctls, drop_caches, power-off syscall).
 - [ ] C8. **Tests**:
   - `cargo test --workspace`;
   - `make -C firmware/components/panicor_core/test`;
