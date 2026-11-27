@@ -774,6 +774,16 @@ flowchart LR
       bound with a slow probe), VM (RAM dump after the trigger: clean marker gone).
       Done 2026-11-27: RAM dump after the production trigger with init_on_free=1: root key gone,
       file data already on disk 2000 -> 15-21 copies, data not yet written stays (~2000).
+- [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
+      trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
+      (check-in within an interval while armed, warning, grace period, then coordinated
+      power-off or trigger); signed network messages for trigger / poweroff / reboot / pause
+      (owner keys, the host keeps public keys, expiry and a durable counter against replay);
+      one REST API (HTTPS, JSON, `/v1`, request signatures per RFC 9421 or JWS) for all
+      external communication, served by the host or polled from an owner-run relay; a
+      separate unprivileged process speaks HTTP and hands verified actions to panicord over
+      the control socket. Open: network outage = missed check-in or pause; key revocation and
+      quorum; relay privacy.
 - [ ] C8. **Tests**:
   - `cargo test --workspace`;
   - `make -C firmware/components/panicor_core/test`;

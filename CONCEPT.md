@@ -312,3 +312,52 @@ Decided:
 - Trigger action: wipe disk-encryption keys, then immediate power off, under a hard deadline.
 
 - IMU: BNO085.
+
+## 12. Future: dead man's switch and remote trigger over a REST API (not planned yet)
+
+Noted 2026-11-27 for later. Both reuse what exists: the trigger (wipe, page cache, power-off),
+the coordinated shutdown (panicorctl) and the control socket with its root check.
+
+**Dead man's switch.** While armed, the owner must check in within a configured interval;
+a missed check-in fires a configured action.
+- Check-in sources: a signed message over the network (phone, another machine, a hardware
+  token), or locally (`panicorctl checkin` with a passphrase or FIDO2 touch, never a bare
+  command any local process could run).
+- Escalation: a warning before the deadline (notification over the API, a message on the
+  console), a grace period, then the action: coordinated power-off (data written) or the
+  immediate trigger.
+- Use cases: the machine is taken while running and the owner cannot reach it (detention,
+  border, theft of an unattended running server).
+- To decide: whether a network outage counts as a missed check-in (strict) or pauses the
+  timer; whether the timer runs only while armed; how to avoid triggering during planned
+  absences (pause with a signed message and an end date).
+
+**Signed remote trigger.** A message signed by an owner key makes the host act at once:
+`trigger` (key wipe and power-off), or `poweroff` / `reboot` coordinated like panicorctl.
+- The host keeps only the public keys (`/etc/panicor/remote/*.pub`); the private keys stay on
+  the owner's devices or tokens.
+- Replay protection: host id, action, issue time, short expiry and a counter per key that only
+  grows; the host keeps the last counter durably (like the device record, PLAN.md C17).
+- Same algorithms as the rest: ECDSA P-256 (or Ed25519), SHA-256.
+
+**One standard REST API for all external communication.** HTTPS (TLS 1.3) with JSON bodies,
+versioned under `/v1`, so phones, scripts and relays need nothing panicor-specific.
+- Resources (sketch): `GET /v1/status` (the `panicorctl status --json` document),
+  `POST /v1/checkin`, `POST /v1/actions` (`trigger`, `poweroff`, `reboot`, `pause`),
+  `GET /v1/events` (arming, triggers, check-ins).
+- Commands are authenticated independently of TLS: every request is signed by an owner key
+  (HTTP Message Signatures, RFC 9421, or a JWS body, RFC 7515), so a relay or a TLS
+  terminator can neither forge nor change a command. TLS (optionally with client
+  certificates) protects the transport and the status data.
+- Reachability: a host behind NAT cannot be called. Two modes with the same API: the host
+  serves it (LAN, VPN), or the host polls a relay the owner runs (`GET /v1/hosts/{id}/actions`,
+  long-poll) and posts its status there. The relay only forwards signed messages:
+  compromising it costs availability, never control.
+- Separation: a separate, unprivileged and sandboxed process speaks HTTP and hands verified
+  actions to panicord over the root-only control socket, which checks signature, expiry and
+  counter again itself. panicord stays without network access (`RestrictAddressFamilies=AF_UNIX`).
+- Threats to work through: blocking the network (with a strict dead man's switch that is a
+  trigger, by design), a stolen owner key (revocation list; several keys with a quorum for
+  `trigger`), privacy towards the relay (it sees check-in times), clock skew on the host
+  (counter first, time only as a coarse window).
+
