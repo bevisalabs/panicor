@@ -43,8 +43,13 @@
 #define BOARD_BNO_MISO          GPIO_NUM_0    /* MINI-1 pin 9  <- BNO pin 20 H_SDA/H_MISO      */
 #define BOARD_BNO_CS            GPIO_NUM_4    /* MINI-1 pin 18 -> BNO pin 18 H_CSN             */
 #define BOARD_BNO_INT           GPIO_NUM_10   /* MINI-1 pin 20 <- BNO pin 14 H_INTN (active low) */
-/* BNO pin 11 NRST is on the ESP32's EN net (reset RC): no GPIO, software reset only. */
+/* PCB: BNO pin 11 NRST is on the ESP32's EN net (reset RC): no GPIO, software reset only.
+ * Devkit: optionally a GPIO (CONFIG_PANICOR_DEVKIT_BNO_RST_GPIO, sdkconfig.defaults.devkit). */
+#if defined(CONFIG_PANICOR_DEVKIT_BNO_RST_GPIO) && CONFIG_PANICOR_DEVKIT_BNO_RST_GPIO >= 0
+#define BOARD_BNO_RST           ((gpio_num_t)CONFIG_PANICOR_DEVKIT_BNO_RST_GPIO)
+#else
 #define BOARD_BNO_RST           GPIO_NUM_NC
+#endif
 /* IO23 is UART0 RX: the console takes no input on this board (IO24 TX still logs). */
 #define BOARD_BNO_WAKE          GPIO_NUM_23   /* MINI-1 pin 30 -> BNO pin 6 PS0/WAKE (R8 pull-up) */
 #define BOARD_BNO_BOOTN         GPIO_NUM_NC   /* BNO pin 4 BOOTN only pulled up (no BNO firmware update) */

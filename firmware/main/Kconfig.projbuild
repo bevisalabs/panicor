@@ -50,4 +50,16 @@ menu "panicor"
         range 20 5000
         default 200
 
+    config PANICOR_DEVKIT_BNO_RST_GPIO
+        int "BNO085 NRST GPIO on an ESP32-H2 devkit (-1: none, PCB)"
+        depends on IDF_TARGET_ESP32H2
+        range -1 27
+        default -1
+        help
+            The PCB ties the BNO085 NRST to the ESP32's EN net and keeps PS0 high with a
+            pull-up, so the sensor always starts in SPI mode. Many breakouts pull PS0 down
+            instead: the sensor then powers up in UART mode before the ESP32 drives WAKE.
+            With NRST wired to this GPIO the firmware drives PS0 high and resets the sensor
+            itself (docs/sensor-wiring.md, devkit setup). Use a GPIO that is free on the board.
+
 endmenu

@@ -149,7 +149,7 @@ The breakout must expose these pins:
 | DI / SA0 / MOSI | GPIO5 | |
 | CS | GPIO4 | 10 kΩ to 3V3 if the breakout has none (idle high while the H2 boots) |
 | INT | GPIO10 | |
-| RST | the board's EN/RST pin | or leave it on the breakout's pull-up; the firmware uses no reset GPIO |
+| RST | GPIO11 | devkit only, build with `sdkconfig.defaults.devkit` (see below); the PCB has NRST on EN |
 | P0 / PS0 / WAKE | GPIO23 | add 10 kΩ to 3V3 if the breakout has none |
 | P1 / PS1 | 3V3 | or close the breakout's PS1 solder jumper |
 | BT / BOOTN | not connected | breakouts pull it up |
@@ -162,7 +162,20 @@ stores the tamper flag in NVS for good and refuses every session (STATUS "tamper
 erasing NVS clears it, e.g. `idf.py erase-flash`, which also removes the provisioning. Pulling
 the wire while a session runs tests the detection for real.
 
-These are the same GPIOs as on the PCB (`firmware/main/board.h`). If the Ulegqin board does
+**PS0 pull-down on the breakout:** many breakouts pull PS0 (and PS1) down so they default to
+I2C. The BNO085 samples PS0/PS1 only when it leaves reset, which at power-up happens before
+the ESP32 drives WAKE, so the sensor starts in UART mode and never asserts INT for SPI
+(`sensor: standby: ESP_ERR_TIMEOUT` in the log). An extra pull-up only reaches mid-rail against
+the pull-down. Wire RST to GPIO11 and build with the devkit defaults: the firmware then drives
+PS0 high and pulses NRST itself, and holds NRST low between sessions.
+```
+idf.py -B build-devkit -D SDKCONFIG=build-devkit/sdkconfig \
+       -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.swkey;sdkconfig.defaults.devkit" build
+```
+With the reset line, CS and PS0 need no pull-ups either. This differs from the PCB on purpose
+(PCB: NRST on EN, R8 pull-up on PS0); `board.h` keeps the PCB map unless the option is set.
+
+Apart from RST, these are the same GPIOs as on the PCB (`firmware/main/board.h`). If the Ulegqin board does
 not break out one of them, change `board.h` and `hardware/gen/design.py` together.
 
 Pins kept free on the ESP32-H2:
