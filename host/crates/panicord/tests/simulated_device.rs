@@ -102,16 +102,24 @@ fn start_with(
     extra: &str,
 ) -> Run {
     let pki = TestPki::generate(&tmp(name));
-    launch(name, &pki, store(&pki), quirks, identity, extra)
+    launch(name, &pki, store(&pki), quirks, identity, extra, None)
 }
 
 /// Like start(), without a project CA.
 fn start_no_ca(name: &str, store: impl FnOnce(&TestPki) -> Store) -> Run {
     let pki = TestPki::generate_no_ca(&tmp(name));
-    launch(name, &pki, store(&pki), Quirks::default(), None, "")
+    launch(name, &pki, store(&pki), Quirks::default(), None, "", None)
 }
 
-fn launch(name: &str, pki: &TestPki, store: Store, quirks: Quirks, identity: Option<&str>, extra: &str) -> Run {
+fn launch(
+    name: &str,
+    pki: &TestPki,
+    store: Store,
+    quirks: Quirks,
+    identity: Option<&str>,
+    extra: &str,
+    telemetry_out: Option<Box<dyn std::io::Write + Send>>,
+) -> Run {
     let sim = panicor_sim::spawn(store, quirks).unwrap();
     let cfg = config(pki, &sim.path, identity.unwrap_or(&pki.device_identity), &state_dir(name), extra);
     let (etx, erx) = mpsc::channel();
@@ -130,7 +138,7 @@ fn launch(name: &str, pki: &TestPki, store: Store, quirks: Quirks, identity: Opt
             _ => Err(std::io::Error::other("test: state unknown")),
         }),
         events: Some(etx),
-        telemetry_out: None,
+        telemetry_out,
         queued: Box::new(move || match q.load(Ordering::SeqCst) {
             1 => Some(Kind::Reboot),
             2 => Some(Kind::Poweroff),
@@ -252,7 +260,7 @@ fn motion_during_a_coordinated_shutdown_triggers() {
 #[test]
 fn a_coordinated_shutdown_beyond_the_cap_triggers() {
     let pki = TestPki::generate(&tmp("coord-cap"));
-    let r = launch("coord-cap", &pki, pki.device_store(), Quirks::default(), None, "shutdown_cap_s = 10");
+    let r = launch("coord-cap", &pki, pki.device_store(), Quirks::default(), None, "shutdown_cap_s = 10", None);
     wait_armed(&r);
     announce("coord-cap", &r, "reboot", 1);
     let start = std::time::Instant::now();
@@ -268,6 +276,36 @@ fn stop_during_system_shutdown_triggers() {
 #[test]
 fn stop_with_unknown_shutdown_state_triggers() {
     stop_while("stop-state-unknown", UNKNOWN);
+}
+
+/// CSV sink shared with the test.
+#[derive(Clone, Default)]
+struct SharedBuf(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for SharedBuf {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn telemetry_csv_ends_with_the_triggering_frame() {
+    let name = "csv-trigger";
+    let pki = TestPki::generate(&tmp(name));
+    let buf = SharedBuf::default();
+    let r = launch(name, &pki, pki.device_store(), Quirks::default(), None, "", Some(Box::new(buf.clone())));
+    wait_armed(&r);
+    settle(&r);
+    r.sim.send(Command::Motion);
+    assert_eq!(outcome(r).0.unwrap(), Outcome::Triggered(Reason::Motion));
+    let csv = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    let last = csv.lines().last().expect("csv rows");
+    let state = last.split(',').nth(2).expect("state column");
+    assert_eq!(state, "Motion", "last row: {last}");
 }
 
 #[test]
@@ -367,7 +405,7 @@ fn reset_device_refuses_until_re_enrolled() {
     let pki = TestPki::generate(&tmp("reset-reenrolled"));
     let store = pki.reset_store();
     pki.pin_epoch_of(&store);
-    let r = launch("reset-reenrolled", &pki, store, Quirks::default(), None, "");
+    let r = launch("reset-reenrolled", &pki, store, Quirks::default(), None, "", None);
     wait_armed(&r);
     r.stop.store(true, Ordering::SeqCst);
     assert_eq!(outcome(r).0.unwrap(), Outcome::Stopped);
@@ -508,7 +546,7 @@ fn tamper_marker_refuses() {
 fn accepted_session_updates_the_record() {
     let name = "record-update";
     let pki = TestPki::generate(&tmp(name));
-    let r = launch(name, &pki, pki.device_store(), Quirks::default(), None, "");
+    let r = launch(name, &pki, pki.device_store(), Quirks::default(), None, "", None);
     wait_armed(&r);
     r.stop.store(true, Ordering::SeqCst);
     assert_eq!(outcome(r).0.unwrap(), Outcome::Stopped);

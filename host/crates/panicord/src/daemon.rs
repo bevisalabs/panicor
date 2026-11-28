@@ -443,6 +443,8 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
         if let Err(r) = tracker.check(&t) {
             return fire(r);
         }
+        // Before the state check: the frame that fires is in the CSV too.
+        log_frame(&t);
         match t.state {
             DeviceState::Quiet => {}
             DeviceState::Motion => {
@@ -457,7 +459,6 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
         }
         last_ok = Instant::now();
         monitor.feed();
-        log_frame(&t);
     } };
     let outcome = armed_loop();
     armed.store(false, Ordering::SeqCst);
