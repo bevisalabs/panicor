@@ -146,6 +146,7 @@ fn main() -> ExitCode {
         shutdown: Box::new(shutdown::systemd),
         events: None,
         telemetry_out: args.telemetry.then(|| Box::new(std::io::stdout()) as Box<dyn std::io::Write + Send>),
+        frames: None,
         queued: Box::new(panicord::ctl::systemd_queued),
         ctl_uid: 0,
         power_key: true,

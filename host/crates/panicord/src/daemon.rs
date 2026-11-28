@@ -73,6 +73,9 @@ pub struct Deps {
     pub events: Option<Sender<Event>>,
     /// CSV telemetry log for threshold tuning.
     pub telemetry_out: Option<Box<dyn Write + Send>>,
+    /// Every accepted telemetry frame (also the one that fires), for live tuning
+    /// (`panicorctl control`, PLAN.md C27).
+    pub frames: Option<Sender<Telemetry>>,
     /// Which shutdown systemd has queued (coordinated reboot/power-off, PLAN.md C20).
     pub queued: crate::ctl::QueuedProbe,
     /// Who may announce a shutdown on the control socket (0 = root; tests: their own uid).
@@ -224,9 +227,13 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
     if let Some(out) = csv.as_mut() {
         let _ = writeln!(out, "{CSV_HEADER}");
     }
+    let frames = deps.frames.take();
     let mut log_frame = |t: &Telemetry| {
         if let Some(out) = csv.as_mut() {
             let _ = writeln!(out, "{}", csv_line(t));
+        }
+        if let Some(f) = &frames {
+            let _ = f.send(*t);
         }
         if let Some(ev) = &deps.events {
             let _ = ev.send(Event::Telemetry(t.seq));
@@ -461,6 +468,12 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
         monitor.feed();
     } };
     let outcome = armed_loop();
+    std::mem::drop(armed_loop);
+    if cfg.dry_run && matches!(outcome, Ok(Outcome::Triggered(_))) {
+        // Dry run only (for real the machine is off by now): end the session in order, so the
+        // device stops at once and is ready for the next HELLO (tuning re-arms right away).
+        session.close();
+    }
     armed.store(false, Ordering::SeqCst);
     monitor.stop();
     if let Some(w) = &watchdog {

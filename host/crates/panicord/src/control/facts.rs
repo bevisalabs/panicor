@@ -89,7 +89,7 @@ impl Env {
         fs::read_to_string(self.path(p)).ok()
     }
 
-    fn cmd(&self, args: &[&str]) -> Option<String> {
+    pub fn cmd(&self, args: &[&str]) -> Option<String> {
         if !self.live {
             return None;
         }

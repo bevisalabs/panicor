@@ -36,6 +36,7 @@ pub enum Action {
     KernelParam(&'static str),
     Sysrq(u32),
     Calibrate,
+    Tune,
     Text,
 }
 
@@ -54,7 +55,7 @@ pub struct Step {
     pub danger: Option<String>,
 }
 
-pub const SECTIONS: [&str; 8] = ["Overview", "Device", "Configuration", "Trigger", "Page cache", "Hardening", "Service", "Reference"];
+pub const SECTIONS: [&str; 9] = ["Overview", "Device", "Configuration", "Detection", "Trigger", "Page cache", "Hardening", "Service", "Reference"];
 
 fn step(key: &str, section: &'static str, title: impl Into<String>, state: State, explain: impl Into<String>, command: impl Into<String>, action: Action) -> Step {
     Step { key: key.into(), section, title: title.into(), state, explain: explain.into(), command: command.into(), action, danger: None }
@@ -118,6 +119,19 @@ pub fn build(f: &Facts, env: &Env) -> Vec<Step> {
                 format!("{}\nRange: {}.", s.explain, s.range()), format!("{} in panicor.toml", s.name()), Action::Set(s)));
         }
     }
+
+    // Detection (PLAN.md C27)
+    let tune_state = match &f.config {
+        None => State::Blocked("needs a valid panicor.toml".into()),
+        Some(c) if c.device_identity().is_err() => State::Blocked("enrol the dongle first".into()),
+        Some(_) => State::Info,
+    };
+    v.push(Step {
+        danger: Some(format!("Tuning needs the dongle for itself: if panicord runs, it is stopped meanwhile and started again afterwards, and the machine is NOT protected while you tune. The session is a dry run: moving the machine only shows what would trigger. Thresholds you adopt are written to {}.", env.config.display())),
+        ..step("tune", "Detection", "Tune thresholds (live graph, calibration)", tune_state,
+            "Shows gyro, accel, tilt, orientation and the magnetic change live next to their thresholds, with a 20 s graph of the selected check. Calibrate in phases: r rest (leave the machine alone), d allowed disturbances (close the heavy door, type, bump the desk: a trigger here is a false alarm), t must trigger (lift gently, slide slowly). a proposes thresholds from what was measured (rest x 3, allowed x 1.5, between allowed and must-trigger), Enter writes the selected ones; +/- change a threshold by hand. Every write re-arms the session with the new values at once.",
+            "panicorctl tune --seconds 60 [--margin 3] [--adopt]", Action::Tune)
+    });
 
     // Trigger
     v.push(step("check", "Trigger", "Check the machine (panicord --check)", State::Info,
@@ -310,6 +324,7 @@ pub fn run(s: &Step, env: &Env, f: &Facts, io: &mut Io) -> Result<String, String
             fs::write(env.path("/proc/sys/kernel/sysrq"), v.to_string()).map_err(|e| format!("applying it now: {e}"))?;
             Ok(format!("kernel.sysrq = {v}, active now and after every boot"))
         }
+        Action::Tune => tune(env, io),
         Action::Calibrate => {
             let c = f.config.as_ref().ok_or("needs a valid panicor.toml (record directory)")?;
             let iof = fs::read_to_string(env.path("/proc/cmdline")).unwrap_or_default().contains("init_on_free=1");
@@ -317,6 +332,42 @@ pub fn run(s: &Step, env: &Env, f: &Facts, io: &mut Io) -> Result<String, String
             Ok(format!("{:.0} ms per GB ({})", r.ms_per_gb, r.note))
         }
     }
+}
+
+/// Where tuning sessions keep their armed marker and control socket: never panicord's own, so a
+/// tuning run can neither leave a marker that makes the real daemon trigner nor answer its
+/// socket.
+pub const TUNE_STATE_DIR: &str = "/run/panicor-tune";
+
+/// Stop panicord while tuning (it holds the dongle), start it again afterwards.
+fn tune(env: &Env, io: &mut Io) -> Result<String, String> {
+    let active = env.cmd(&["systemctl", "is-active", "panicord"]).as_deref() == Some("active");
+    if active {
+        if !io.yes("panicord is running and holds the dongle. Stop it while tuning (the machine is NOT protected meanwhile)?").map_err(|e| e.to_string())? {
+            return Ok("not started".into());
+        }
+        run_cmd(io, &["systemctl".into(), "stop".into(), "panicord".into()])?;
+    }
+    let dir = env.path(TUNE_STATE_DIR);
+    let r = fs::create_dir_all(&dir)
+        .and_then(|()| fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)))
+        .map_err(|e| format!("{}: {e}", dir.display()))
+        .and_then(|()| {
+            if super::term::is_tty() {
+                super::tune::screen(&env.config, &dir, super::tune::DEFAULT_MARGIN)
+            } else {
+                let rx = super::tune::input_lines(io::BufReader::new(io::stdin()));
+                super::tune::lines(&env.config, &dir, 60, super::tune::DEFAULT_MARGIN, true, rx, io.out)
+            }
+        });
+    if active {
+        let again = run_cmd(io, &["systemctl".into(), "start".into(), "panicord".into()]);
+        if let Err(e) = again {
+            return Err(format!("{}; starting panicord again failed: {e} — the machine is NOT protected", r.unwrap_or_else(|e| e)));
+        }
+        return r.map(|s| format!("{s}; panicord started again with the new values"));
+    }
+    r.map(|s| if s.starts_with("written") { format!("{s}; panicord applies them at its next start") } else { s })
 }
 
 fn set_value(env: &Env, io: &mut Io, st: &Setting, v: &str) -> Result<bool, String> {

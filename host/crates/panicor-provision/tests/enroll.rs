@@ -45,6 +45,7 @@ fn arm(dir: &Path, rec: &Path, e: &Enrolled, sim: &SimHandle) -> Result<(), Stri
         shutdown: Box::new(|| Ok(false)),
         events: Some(etx),
         telemetry_out: None,
+        frames: None,
         queued: Box::new(|| None),
         ctl_uid: 0,
         power_key: false,

@@ -139,6 +139,7 @@ fn launch(
         }),
         events: Some(etx),
         telemetry_out,
+        frames: None,
         queued: Box::new(move || match q.load(Ordering::SeqCst) {
             1 => Some(Kind::Reboot),
             2 => Some(Kind::Poweroff),
@@ -663,6 +664,7 @@ fn start_with_kept(name: &str, state: &Path) -> Run {
         shutdown: Box::new(|| Ok(false)),
         events: Some(etx),
         telemetry_out: None,
+        frames: None,
         queued: Box::new(|| None),
         ctl_uid: unsafe { libc::geteuid() },
         power_key: false,

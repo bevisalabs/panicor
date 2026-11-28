@@ -445,7 +445,7 @@ mod tests {
         let f = ui.render(120, 40).join("\n");
         assert!(f.contains("Overview") && f.contains("Hardening") && f.contains("»"), "{f}");
         // into Hardening, then the steps
-        for _ in 0..5 {
+        for _ in 0..6 {
             ui.key(Key::Down).unwrap();
         }
         assert_eq!(SECTIONS[ui.sec], "Hardening");

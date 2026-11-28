@@ -774,6 +774,44 @@ flowchart LR
       bound with a slow probe), VM (RAM dump after the trigger: clean marker gone).
       Done 2026-11-27: RAM dump after the production trigger with init_on_free=1: root key gone,
       file data already on disk 2000 -> 15-21 copies, data not yet written stays (~2000).
+- [x] C27a. **Triggering frame in the telemetry CSV** (requested 2026-11-28, found on the H2
+      devkit): the armed loop wrote a frame only after the state check, so the Motion /
+      SensorFault frame that fired was missing. Test `telemetry_csv_ends_with_the_triggering_frame`.
+- [x] C27. **Detection tuning in `panicorctl control`: live line per threshold, adopt
+      thresholds** (requested 2026-11-28 after the first devkit session). Goal: see the
+      detection values live next to their thresholds, and take over thresholds derived from
+      what was measured, without the CSV detour.
+  1. [x] New section "Detection" with a step "Tune thresholds" (root, TTY). It runs a dry-run
+         session in-process with the daemon's own arming code (`daemon::run`, dry run forced,
+         telemetry into the UI, never the power-off route). Needs exclusive access to the
+         dongle: if panicord runs, the step offers to stop it and starts it again afterwards.
+  2. [x] Live screen (layout C), one row per check (gyro, accel, tilt, orientation, magnetic):
+         current value, peak, % of threshold as a bar, threshold; below a braille chart of the
+         selected check over the last 20 s with the threshold line and phase marks; status line with state, frame rate, gaps,
+         time. A dry-run trigger is shown ("would trigger: gyro, accel") and the session
+         re-arms by itself (new baseline), so moving the machine to test does not end the screen.
+  3. [x] Calibration phases (keys): `r` rest, `d` allowed disturbance (door, typing, fan),
+         `t` must trigger (gentle lift, slow slide), marked on the chart. A dry-run trigger in
+         "allowed" counts as a false alarm, a must-trigger phase without a trigger as a gap.
+         Proposal per check: only rest -> rest peak x margin (3, `--margin`), at least a floor;
+         with allowed peaks -> allowed peak x 1.5; with must-trigger peaks too -> geometric mean
+         of both, overlap reported per check (the user decides). Short allowed spikes: hint to
+         raise `debounce_samples` instead.
+         Adopt: `a` shows old -> new per check, select, Enter writes through the existing
+         edit path (`Config::parse` validation, atomic write, comments kept); `+`/`-` change
+         the selected threshold by hand. Thresholds go to the device in CONFIG at session
+         start, so after a write the session re-arms with them at once; panicord (if it was
+         running) gets a restart offer.
+  4. [x] Without a TTY / `--lines`: `panicorctl tune [--seconds N] [--margin M]` prints one
+         line per second and the proposal at the end, `--adopt` writes it after yes/no.
+  5. [x] Tests: unit (proposal from a peak set, floors, rendering of a line into a buffer),
+         simulator (tune session against panicor-sim: re-arm after a Motion frame, adopt
+         writes the proposed values and the next session sends them in CONFIG); devkit by hand.
+         Done 2026-11-28: `control/tune.rs` (recorder, proposal, braille chart, driver),
+         section "Detection" in control, `panicorctl tune` (no root needed: dry run only, own
+         state directory /run/panicor-tune or $XDG_RUNTIME_DIR/panicor-tune). A dry-run trigger
+         now ends the session with a TLS close (the device stops at once, re-arming works).
+         Open: the full screen on the devkit by hand.
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
       (check-in within an interval while armed, warning, grace period, then coordinated
@@ -912,3 +950,7 @@ Answered (2026-11-15):
 - Testing: simulator-based integration tests and host-run firmware unit tests as in steps
   25–27.
 - Host language: Rust confirmed.
+
+Answered (C27, 2026-11-28): graph layout C (rows + one large braille chart of the selected
+check, threshold line, phase marks); a calibration mode with phases rest / allowed / must
+trigger; proposal rules as in C27 step 3.

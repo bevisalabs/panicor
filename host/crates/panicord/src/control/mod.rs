@@ -6,4 +6,5 @@ pub mod facts;
 pub mod settings;
 pub mod steps;
 pub mod term;
+pub mod tune;
 pub mod ui;

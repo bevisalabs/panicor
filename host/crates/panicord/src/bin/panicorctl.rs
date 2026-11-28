@@ -4,6 +4,8 @@
 //!   panicorctl ctrl-alt-del         armed: coordinated power-off; otherwise reboot
 //!   panicorctl status [--json]      what this machine is configured for (read-only)
 //!   panicorctl control [--lines]    overview and adopting the configuration (root)
+//!   panicorctl tune [...]           live detection values, calibration, threshold proposal
+//!                                   (dry run; full screen on a TTY, else one line per second)
 //!   panicorctl shutdown-hook ACTION run by systemd-shutdown (/usr/lib/systemd/system-shutdown/)
 //!
 //! The shutdown hook runs on every systemd shutdown, after all services are stopped, all
@@ -32,6 +34,7 @@ const OTHER_HOOKS_MS: u64 = 1000;
 fn usage() -> ExitCode {
     eprintln!(
         "usage: panicorctl reboot | poweroff | status [--json] [--config PATH] | control [--lines] [--config PATH]\n       \
+         panicorctl tune [--config PATH] [--lines] [--seconds N] [--margin M] [--adopt] [--state-dir DIR]\n       \
          panicorctl ctrl-alt-del | shutdown-hook ACTION   (used by systemd)"
     );
     ExitCode::from(2)
@@ -77,10 +80,73 @@ fn main() -> ExitCode {
                 }
             }
         }
+        ["tune", rest @ ..] => tune(rest),
         ["shutdown-hook", action] => shutdown_hook(action),
         // systemd 262+ passes the action only in the environment
         ["shutdown-hook"] => shutdown_hook(&std::env::var("X_SYSTEMD_SHUTDOWN").unwrap_or_default()),
         _ => usage(),
+    }
+}
+
+fn arg<'a>(args: &[&'a str], name: &str) -> Option<&'a str> {
+    args.windows(2).find(|w| w[0] == name).map(|w| w[1])
+}
+
+/// Dry-run tuning (PLAN.md C27). Needs no root: the session cannot power off or wipe, it only
+/// needs to read the host key and the device record, and to write panicor.toml on --adopt.
+fn tune(args: &[&str]) -> ExitCode {
+    use panicord::control::tune;
+    let config = config_arg(args);
+    let num = |name: &str, default: f64| -> Result<f64, String> {
+        arg(args, name).map_or(Ok(default), |v| v.parse::<f64>().map_err(|_| format!("{name}: not a number: {v}")))
+    };
+    let (seconds, margin) = match (num("--seconds", 60.0), num("--margin", tune::DEFAULT_MARGIN)) {
+        (Ok(s), Ok(m)) if s >= 1.0 && m >= 1.0 => (s as u64, m),
+        (Err(e), _) | (_, Err(e)) => {
+            eprintln!("panicorctl tune: {e}");
+            return ExitCode::from(2);
+        }
+        _ => {
+            eprintln!("panicorctl tune: --seconds and --margin must be at least 1");
+            return ExitCode::from(2);
+        }
+    };
+    if ctl::request(Path::new(STATE_DIR), "status").is_some() {
+        eprintln!("panicorctl tune: panicord is running and holds the dongle; stop it first (panicorctl control → Detection does that for you)");
+        return ExitCode::from(1);
+    }
+    let state_dir: std::path::PathBuf = match arg(args, "--state-dir") {
+        Some(d) => d.into(),
+        None if is_root() => panicord::control::steps::TUNE_STATE_DIR.into(),
+        None => match std::env::var_os("XDG_RUNTIME_DIR") {
+            Some(d) => std::path::PathBuf::from(d).join("panicor-tune"),
+            None => {
+                eprintln!("panicorctl tune: no XDG_RUNTIME_DIR: pass --state-dir DIR");
+                return ExitCode::from(2);
+            }
+        },
+    };
+    if let Err(e) = std::fs::create_dir_all(&state_dir)
+        .and_then(|()| std::fs::set_permissions(&state_dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)))
+    {
+        eprintln!("panicorctl tune: {}: {e}", state_dir.display());
+        return ExitCode::from(1);
+    }
+    let r = if panicord::control::term::is_tty() && !args.contains(&"--lines") {
+        tune::screen(&config, &state_dir, margin)
+    } else {
+        let rx = tune::input_lines(std::io::BufReader::new(std::io::stdin()));
+        tune::lines(&config, &state_dir, seconds, margin, args.contains(&"--adopt"), rx, &mut std::io::stdout())
+    };
+    match r {
+        Ok(s) => {
+            println!("panicorctl tune: {s}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("panicorctl tune: {e}");
+            ExitCode::from(1)
+        }
     }
 }
 

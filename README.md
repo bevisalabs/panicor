@@ -97,6 +97,12 @@ records, never key files).
    panicord --config /etc/panicor/panicor.toml --check
    panicord --config /etc/panicor/panicor.toml --dry-run --telemetry
    ```
+   or tune interactively (live graph, calibration with rest / allowed disturbances / must
+   trigger, threshold proposals; dry run, stops a running panicord first):
+   ```
+   panicorctl control        # section Detection → Tune thresholds
+   panicorctl tune --config /etc/panicor/panicor.toml
+   ```
 5. Install the udev rule (the one `enroll` printed: the ESP32-H2 shares VID/PID `303a:1001`
    with every Espressif dev board, so the rule matches the device's serial number), use
    `device = "/dev/panicor"`, set `dry_run = false`, then `systemctl enable --now panicord`.
