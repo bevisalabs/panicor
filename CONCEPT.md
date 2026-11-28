@@ -328,14 +328,18 @@ a missed check-in fires a configured action.
   immediate trigger.
 - Use cases: the machine is taken while running and the owner cannot reach it (detention,
   border, theft of an unattended running server).
-- To decide: whether a network outage counts as a missed check-in (strict) or pauses the
-  timer; whether the timer runs only while armed; how to avoid triggering during planned
-  absences (pause with a signed message and an end date).
+- Decided 2026-11-28: a network outage does not pause the timer; a check-in that does not
+  arrive is a missed check-in, whatever the reason (an attacker who cuts the network must not
+  stop the switch). Still open: whether the timer runs only while armed; planned absences
+  (pause with a signed message and an end date).
 
 **Signed remote trigger.** A message signed by an owner key makes the host act at once:
 `trigger` (key wipe and power-off), or `poweroff` / `reboot` coordinated like panicorctl.
-- The host keeps only the public keys (`/etc/panicor/remote/*.pub`); the private keys stay on
-  the owner's devices or tokens.
+- Owner keys are certificates issued by an owner CA; the host keeps only the CA certificate
+  (`/etc/panicor/remote/ca.crt`) and accepts every request signed with a valid certificate of
+  that CA. The private keys stay on the owner's devices or tokens. Decided 2026-11-28: no
+  individual revocation for now; if a key must be replaced, the CA is replaced (new CA
+  certificate on every host, new certificates for the remaining owner devices).
 - Replay protection: host id, action, issue time, short expiry and a counter per key that only
   grows; the host keeps the last counter durably (like the device record, PLAN.md C17).
 - Same algorithms as the rest: ECDSA P-256 (or Ed25519), SHA-256.
@@ -351,13 +355,14 @@ versioned under `/v1`, so phones, scripts and relays need nothing panicor-specif
   certificates) protects the transport and the status data.
 - Reachability: a host behind NAT cannot be called. Two modes with the same API: the host
   serves it (LAN, VPN), or the host polls a relay the owner runs (`GET /v1/hosts/{id}/actions`,
-  long-poll) and posts its status there. The relay only forwards signed messages:
-  compromising it costs availability, never control.
+  long-poll) and posts its status there. Decided 2026-11-28: the relay is just a cache and may
+  learn everything that passes through it (status, check-in times, actions); it cannot forge
+  or change a signed message, so compromising it costs availability, never control.
 - Separation: a separate, unprivileged and sandboxed process speaks HTTP and hands verified
   actions to panicord over the root-only control socket, which checks signature, expiry and
   counter again itself. panicord stays without network access (`RestrictAddressFamilies=AF_UNIX`).
-- Threats to work through: blocking the network (with a strict dead man's switch that is a
-  trigger, by design), a stolen owner key (revocation list; several keys with a quorum for
-  `trigger`), privacy towards the relay (it sees check-in times), clock skew on the host
-  (counter first, time only as a coarse window).
+- Threats to work through: blocking the network (with the strict dead man's switch that is a
+  trigger, by design), a stolen owner key (then the CA is replaced; a quorum of several keys
+  for `trigger` stays an option), clock skew on the host (counter first, time only as a coarse
+  window).
 

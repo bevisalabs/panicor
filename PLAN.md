@@ -782,8 +782,10 @@ flowchart LR
       one REST API (HTTPS, JSON, `/v1`, request signatures per RFC 9421 or JWS) for all
       external communication, served by the host or polled from an owner-run relay; a
       separate unprivileged process speaks HTTP and hands verified actions to panicord over
-      the control socket. Open: network outage = missed check-in or pause; key revocation and
-      quorum; relay privacy.
+      the control socket. Decided 2026-11-28: a network outage does not pause the dead man's
+      switch (a missing check-in is missed, whatever the reason); owner keys are certificates
+      of an owner CA, any valid one is accepted, no individual revocation (replacing a key =
+      replacing the CA); the relay is a cache and may learn everything (it cannot forge).
 - [ ] C8. **Tests**:
   - `cargo test --workspace`;
   - `make -C firmware/components/panicor_core/test`;
