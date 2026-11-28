@@ -107,6 +107,10 @@ static void link_task(void *arg)
     (void)arg;
     static pc_frame_t pending;
     bool have_pending = false;
+    /* Initialised here, not in app_main: this task has a higher priority than main and runs
+     * as soon as it is created. */
+    ESP_ERROR_CHECK(usb_link_init(xTaskGetCurrentTaskHandle()));
+    ESP_LOGI(TAG, "ready, committed=%d backend=%u", store_committed(), ks_backend());
     for (;;) {
         const pc_frame_t *f = NULL;
         if (have_pending) {
@@ -155,11 +159,8 @@ void app_main(void)
     /* Before the link starts: a tampered device must never answer a session with OK. */
     tamper_init();
 
-    TaskHandle_t link;
-    BaseType_t ok = xTaskCreate(link_task, "link", 8192, NULL, 5, &link);
+    BaseType_t ok = xTaskCreate(link_task, "link", 8192, NULL, 5, NULL);
     if (ok != pdPASS) {
         esp_restart();
     }
-    ESP_ERROR_CHECK(usb_link_init(link));
-    ESP_LOGI(TAG, "ready, committed=%d backend=%u", store_committed(), ks_backend());
 }

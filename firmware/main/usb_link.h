@@ -26,7 +26,8 @@ typedef enum {
 } usb_link_result_t;
 
 /* Install the USB-Serial-JTAG driver. `consumer` is the task that calls the receive
- * functions. */
+ * functions; it must call this itself, before any other usb_link function except
+ * usb_link_wake() (a no-op until then). */
 esp_err_t usb_link_init(TaskHandle_t consumer);
 
 /* Forget buffered input and any pending hangup/wake; restart frame sync. */

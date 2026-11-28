@@ -17,7 +17,9 @@ static const char *TAG = "usb";
 #define RX_POLL_MS 20
 
 static StreamBufferHandle_t s_rx;
-static TaskHandle_t s_consumer;
+/* NULL until usb_link_init(): wakes before that (e.g. a tamper latch at boot) are dropped;
+ * the consumer resets the link state before its first receive anyway. */
+static _Atomic(TaskHandle_t) s_consumer;
 static atomic_bool s_connected;
 static atomic_bool s_hangup;
 static atomic_bool s_woken;
@@ -47,14 +49,14 @@ static void rx_task(void *arg)
             notify = true;
         }
         if (notify) {
-            xTaskNotifyGive(s_consumer);
+            xTaskNotifyGive(atomic_load(&s_consumer));
         }
     }
 }
 
 esp_err_t usb_link_init(TaskHandle_t consumer)
 {
-    s_consumer = consumer;
+    ESP_RETURN_ON_FALSE(consumer, ESP_ERR_INVALID_ARG, TAG, "consumer");
     s_rx = xStreamBufferCreate(RX_STREAM_SIZE, 1);
     ESP_RETURN_ON_FALSE(s_rx, ESP_ERR_NO_MEM, TAG, "stream buffer");
     pc_link_rx_init(&s_parser);
@@ -62,6 +64,7 @@ esp_err_t usb_link_init(TaskHandle_t consumer)
     usb_serial_jtag_driver_config_t cfg = {.tx_buffer_size = DRIVER_BUF_SIZE, .rx_buffer_size = DRIVER_BUF_SIZE};
     ESP_RETURN_ON_ERROR(usb_serial_jtag_driver_install(&cfg), TAG, "usb_serial_jtag");
     atomic_store(&s_connected, usb_serial_jtag_is_connected());
+    atomic_store(&s_consumer, consumer);
     BaseType_t ok = xTaskCreate(rx_task, "usb_rx", 3072, NULL, 7, NULL);
     ESP_RETURN_ON_FALSE(ok == pdPASS, ESP_ERR_NO_MEM, TAG, "rx task");
     return ESP_OK;
@@ -79,7 +82,10 @@ void usb_link_reset(void)
 void usb_link_wake(void)
 {
     atomic_store(&s_woken, true);
-    xTaskNotifyGive(s_consumer);
+    TaskHandle_t c = atomic_load(&s_consumer);
+    if (c) {
+        xTaskNotifyGive(c);
+    }
 }
 
 bool usb_link_connected(void)
