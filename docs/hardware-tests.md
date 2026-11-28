@@ -117,19 +117,19 @@ intact after the next boot.
 
 | # | Test | Pass criterion | Result |
 |---|---|---|---|
-| 1 | `enroll --burn-ecdsa-key` (PLAN C0b) | key burnt into KEY0..KEY4 (not KEY5), read-protected, purpose ECDSA_KEY; public key in NVS | |
+| 1 | `enroll --burn-ecdsa-key` (PLAN C0b) | key burnt into KEY0..KEY4 (not KEY5), read-protected, purpose ECDSA_KEY; public key in NVS | 2026-11-28 H2FH4 v0.1: **pass**. KEY0 (BLOCK4), purpose ECDSA_KEY, read- and write-protected; also `ECDSA_FORCE_USE_HARDWARE_K` (docs/hardening.md); boot log `device key in eFuse block 4` |
 | 2 | Public-key recovery from two signatures (erase NVS, reboot) | recovered key equals the enrolled one | |
-| 3 | TLS 1.3 server signature with the eFuse key | handshakes succeed | |
+| 3 | TLS 1.3 server signature with the eFuse key | handshakes succeed | 2026-11-28: **pass**, handshakes and dry-run sessions arm (identity, epoch, project CA chain) |
 | 4 | 10 000 handshakes / self-tests (H2 ECDSA erratum, PLAN C0) | no wrong signature; check the H2 errata sheet whether TLS signing is affected | |
 | 5 | GENKEY again | refused, existing key never replaced | |
-| 6 | eFuse budget (`espefuse.py summary`, PLAN C0d) | ECDSA (1) used; Secure Boot digest (1) and flash encryption (1) still free | |
+| 6 | eFuse budget (`espefuse.py summary`, PLAN C0d) | ECDSA (1) used; Secure Boot digest (1) and flash encryption (1) still free | 2026-11-28: **pass**, only KEY0 used; KEY1–KEY5, Secure Boot, flash encryption, download mode untouched |
 
 ## 4. Trust epoch and certificates (PLAN C14, once implemented)
 
 | # | Test | Pass criterion | Result |
 |---|---|---|---|
-| 1 | COMMIT: EK certificate signed by IK through the hardware ECDSA (`mbedtls_x509write_crt` with the eFuse pk context) | certificate verifies with `openssl verify` against the IK certificate | |
-| 2 | Certificate sizes | IK + EK certificates fit the NVS blob limit and the link frame | |
+| 1 | COMMIT: EK certificate signed by IK through the hardware ECDSA (`mbedtls_x509write_crt` with the eFuse pk context) | certificate verifies with `openssl verify` against the IK certificate | 2026-11-28: **pass** with `openssl verify -CAfile ca.crt -untrusted IK EK` (dump: `cargo run --example dump_chain`); fails with `-x509_strict`: no Authority Key Identifier (TODO.md) |
+| 2 | Certificate sizes | IK + EK certificates fit the NVS blob limit and the link frame | 2026-11-28: EK 480 bytes, IK 489 bytes |
 | 3 | Chain without project CA (IK self-issued) and with project CA | both arm; wrong name constraint or pathLen is rejected | |
 | 4 | Erase NVS, re-provision with the old (public) certificates | host refuses: "device was reset since enrolment" | |
 | 5 | Re-enrol | arms again; `enrol_count` incremented | |
@@ -137,6 +137,17 @@ intact after the next boot.
 | 7 | Host reboot with the stick plugged (USB power kept or cut, depends on the machine) | note boot_count behaviour; tune the policy if +1/+2 is normal | |
 | 8 | USB re-enumeration / brownout during a session | note whether boot_count jumps by 2 (false refusals) | |
 | 9 | Tamper with the BLOCK3 marker enabled (release-like build) | BLOCK3 written once and write-protected; survives erase-flash; enrol needs `--accept-tampered` | |
+
+### Findings 2026-11-28 (H2 devkit, first eFuse enrolment)
+
+- After the enrolment with the burn (GENKEY, COMMIT, first session) the dongle stopped
+  answering (link and provisioning timeouts, no USB disconnect) until it was reflashed. Not
+  reproduced in the sessions after the reboot. Open: re-enrol test (4.5) with the USB log
+  build to catch it (`CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG`).
+- One SENSOR_FAULT (sensor-timeout) during the baseline of the first session after
+  `reconfirm`; the next three sessions armed cleanly. Watch whether it recurs.
+- Reflashing the app counts as power-ups: the host refused with "powered up outside this
+  host" until `panicor-provision reconfirm` (as designed).
 
 ## 5. Release hardening (irreversible: production device)
 

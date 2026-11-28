@@ -49,6 +49,12 @@ impl<F: Read + Write + AsRawFd> Session<F> {
         crate::ids::cert_point(self.conn.peer_certificates()?.first()?)
     }
 
+    /// The certificate chain the peer presented (DER, end entity first), for inspection
+    /// tools; verification happened in the handshake.
+    pub fn peer_chain(&self) -> Vec<Vec<u8>> {
+        self.conn.peer_certificates().map(|c| c.iter().map(|d| d.as_ref().to_vec()).collect()).unwrap_or_default()
+    }
+
     pub fn framed(&self) -> &Framed<F> {
         &self.io
     }
