@@ -330,8 +330,10 @@ a missed check-in fires a configured action.
   border, theft of an unattended running server).
 - Decided 2026-11-28: a network outage does not pause the timer; a check-in that does not
   arrive is a missed check-in, whatever the reason (an attacker who cuts the network must not
-  stop the switch). Still open: whether the timer runs only while armed; planned absences
-  (pause with a signed message and an end date).
+  stop the switch). The timer runs only while panicord is armed; arming starts a fresh
+  interval. Planned absences: a signed announcement (e.g. "away until <date>", or a longer
+  interval until then) that the host accepts like any other signed action; it expires by
+  itself, after that the normal interval applies again.
 
 **Signed remote trigger.** A message signed by an owner key makes the host act at once:
 `trigger` (key wipe and power-off), or `poweroff` / `reboot` coordinated like panicorctl.
@@ -361,8 +363,10 @@ versioned under `/v1`, so phones, scripts and relays need nothing panicor-specif
 - Separation: a separate, unprivileged and sandboxed process speaks HTTP and hands verified
   actions to panicord over the root-only control socket, which checks signature, expiry and
   counter again itself. panicord stays without network access (`RestrictAddressFamilies=AF_UNIX`).
+- Quorum: optional, `quorum` = number of different owner certificates whose signatures an
+  action needs, default 1 (one valid signature is enough).
 - Threats to work through: blocking the network (with the strict dead man's switch that is a
-  trigger, by design), a stolen owner key (then the CA is replaced; a quorum of several keys
-  for `trigger` stays an option), clock skew on the host (counter first, time only as a coarse
+  trigger, by design), a stolen owner key (then the CA is replaced; a quorum > 1 limits what a
+  single stolen key can do), clock skew on the host (counter first, time only as a coarse
   window).
 

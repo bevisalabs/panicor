@@ -785,7 +785,9 @@ flowchart LR
       the control socket. Decided 2026-11-28: a network outage does not pause the dead man's
       switch (a missing check-in is missed, whatever the reason); owner keys are certificates
       of an owner CA, any valid one is accepted, no individual revocation (replacing a key =
-      replacing the CA); the relay is a cache and may learn everything (it cannot forge).
+      replacing the CA); the relay is a cache and may learn everything (it cannot forge);
+      the timer runs only while armed; planned absences through a signed announcement that
+      expires by itself; quorum of owner signatures optional, default 1.
 - [ ] C8. **Tests**:
   - `cargo test --workspace`;
   - `make -C firmware/components/panicor_core/test`;
