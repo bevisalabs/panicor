@@ -108,9 +108,22 @@ pub struct Keys {
     buf: Vec<u8>,
 }
 
+/// True when stdin has input within `ms` (poll), so a screen can redraw at its own pace
+/// instead of blocking in the read timeout.
+pub fn input_within(ms: u16) -> bool {
+    let mut p = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+    // SAFETY: one valid pollfd for the duration of the call.
+    unsafe { libc::poll(&mut p, 1, i32::from(ms)) > 0 }
+}
+
 impl Keys {
     pub fn new() -> Self {
         Self { buf: vec![] }
+    }
+
+    /// Bytes of an earlier read not yet decoded.
+    pub fn pending(&self) -> bool {
+        !self.buf.is_empty()
     }
 
     pub fn read(&mut self) -> Key {

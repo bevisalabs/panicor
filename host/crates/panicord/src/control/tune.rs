@@ -31,6 +31,8 @@ pub const WINDOW_MS: u64 = 20_000;
 pub const DEFAULT_MARGIN: f64 = 3.0;
 /// Factor over the peak of the allowed disturbances.
 const ALLOWED_FACTOR: f64 = 1.5;
+/// Screen redraw period.
+const FRAME_MS: u16 = 33;
 /// Hand edits (+/-) are written after this much quiet on the keys.
 const EDIT_SETTLE: Duration = Duration::from_millis(1000);
 
@@ -737,8 +739,11 @@ fn drive(
             r
         });
         let (text, pause) = match r {
-            Ok(Outcome::Triggered(reason)) => (format!("would trigger ({}): arming again", reason.as_str()), 300),
-            Ok(Outcome::Stopped) => ("arming again".to_string(), 100),
+            // the dry-run trigger closed the session in order: the device takes a new HELLO now
+            Ok(Outcome::Triggered(reason)) => (format!("would trigger ({}): arming again", reason.as_str()), 0),
+            Ok(Outcome::Stopped) => ("arming again".to_string(), 0),
+            // still moving: not an error while tuning, take the next baseline at once
+            Err(e) if e.contains("during baseline") => ("moving during the baseline: arming again".to_string(), 0),
             Err(e) => (format!("arming failed: {e}; retrying"), 1500),
         };
         if quit.load(Ordering::SeqCst) {
@@ -783,6 +788,8 @@ fn screen_loop(config: &Path, drv: &Driver, logs: &Receiver<String>, det: &mut D
     let mut rec = Recorder::new();
     rec.mark(0, Phase::Rest.name());
     let mut status = "arming".to_string();
+    // Since when the session is being re-armed (no frames meanwhile).
+    let mut rearm_since: Option<Instant> = Some(Instant::now());
     let mut messages: Vec<String> = vec!["phase REST: leave the machine alone; d = allowed disturbances, t = must trigger".into()];
     let mut written: Vec<String> = vec![];
     let mut pending: [Option<u32>; 5] = [None; 5];
@@ -797,18 +804,27 @@ fn screen_loop(config: &Path, drv: &Driver, logs: &Receiver<String>, det: &mut D
             rec.frame(&t, t0.elapsed().as_millis() as u64, det);
             if t.state == DeviceState::Motion {
                 messages.push(format!("would trigger: {} (phase {})", reason::describe(t.reasons), rec.phase.name()));
+                rearm_since.get_or_insert_with(Instant::now);
             }
         }
         while let Ok(m) = drv.msgs.try_recv() {
             match m {
-                Msg::Armed => status = "ARMED".into(),
+                Msg::Armed => {
+                    status = match rearm_since.take() {
+                        Some(t) => format!("ARMED (arming took {:.1} s)", t.elapsed().as_secs_f64()),
+                        None => "ARMED".into(),
+                    };
+                }
                 Msg::Ended(s) => {
-                    status = "re-arming".into();
+                    rearm_since.get_or_insert_with(Instant::now);
                     if !s.starts_with("arming again") {
                         messages.push(s);
                     }
                 }
             }
+        }
+        if let Some(t) = rearm_since {
+            status = format!("re-arming {:.1} s", t.elapsed().as_secs_f64());
         }
         while let Ok(l) = logs.try_recv() {
             if !l.starts_with("info") {
@@ -833,6 +849,7 @@ fn screen_loop(config: &Path, drv: &Driver, logs: &Receiver<String>, det: &mut D
             }
             *det = Config::load(config)?.detection;
             drv.rearm();
+            rearm_since = Some(Instant::now());
         }
         let (w, h) = term::size().unwrap_or((80, 24));
         let view = View {
@@ -860,7 +877,8 @@ fn screen_loop(config: &Path, drv: &Driver, logs: &Receiver<String>, det: &mut D
         print!("{s}");
         let _ = io::stdout().flush();
 
-        let k = keys.read();
+        // ~30 redraws per second; a key is read only when one is there
+        let k = if keys.pending() || term::input_within(FRAME_MS) { keys.read() } else { Key::None };
         if let Some((p, chosen, cur)) = proposal.as_mut() {
             match k {
                 Key::Up | Key::Char('k') => *cur = cur.saturating_sub(1),
@@ -880,6 +898,7 @@ fn screen_loop(config: &Path, drv: &Driver, logs: &Receiver<String>, det: &mut D
                     }
                     *det = Config::load(config)?.detection;
                     drv.rearm();
+                    rearm_since = Some(Instant::now());
                     messages.push("re-arming with the new thresholds: check them live (new rest phase)".into());
                     rec.set_phase(Phase::Rest, now_ms);
                     proposal = None;
