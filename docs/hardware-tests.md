@@ -152,6 +152,22 @@ intact after the next boot.
 - Reflashing the app counts as power-ups: the host refused with "powered up outside this
   host" until `panicor-provision reconfirm` (as designed).
 
+### Secure Boot + flash encryption, development mode (PLAN.md C29 step 9, 2026-11-29)
+
+H2 devkit 10:51:DB:60:C4:58, `firmware/tools/secure.sh flash-first dev`:
+
+| # | Test | Result |
+|---|---|---|
+| 1 | First secure boot burns | `SECURE_BOOT_EN`, KEY1 = `SECURE_BOOT_DIGEST0` (digest `8bc8d501…` of the project key), KEY2 = `XTS_AES_128_KEY` (read-protected), `SPI_BOOT_CRYPT_CNT` = 1, and `DIS_DIRECT_BOOT` (set by the bootloader together with Secure Boot). KEY3–KEY5, JTAG, download mode, SECURE_VERSION unchanged |
+| 2 | Signed app boots, re-enrolment into the encrypted NVS | pass: same identity, enrol count 4, STATUS flags `secure-boot,efuse-identity`, dry run arms |
+| 3 | Update with an unsigned image | refused after the transfer: image rejected |
+| 4 | Update signed with a foreign RSA-3072 key | refused: image rejected |
+| 5 | Update signed with the project key | pass: 528 KB in 17 s, rebooted, confirmed, record boot +1, arms |
+| 6 | Unconfirmed update (dev layout, before Secure Boot) | rolled back at the next reset (`otadata`: new slot ABORTED, old VALID) |
+
+Open: the first signed update right after two refused ones timed out once (12.7 s, no
+progress); the retry went through. Not reproduced yet.
+
 ## 5. Release hardening (irreversible: production device)
 
 Follow `docs/hardening.md` "Procedure". Then:

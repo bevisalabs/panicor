@@ -883,9 +883,10 @@ flowchart LR
             (2026-11-29: 465 KB in 14 s, confirmed, record boot +1; an unconfirmed image was
             rolled back at the next reset). Found and fixed: task watchdog during a steady
             chunk stream (one tick per 4 KB), USB receive dropped bytes under backpressure;
-         b. signing key, first boot of a `secure-dev` image — **burns** the Secure Boot digest
-            (KEY5), a flash encryption key (KEY1), `SPI_BOOT_CRYPT_CNT` (development: 1 of 3);
-         c. signed update over the link works, an unsigned or foreign-key image is refused;
+         b. [x] signing key, first boot of a `secure-dev` image — **burnt** 2026-11-29: Secure
+            Boot digest (KEY1), flash encryption key (KEY2), `SPI_BOOT_CRYPT_CNT` 1,
+            `DIS_DIRECT_BOOT` (docs/hardware-tests.md);
+         c. [x] signed update over the link works, an unsigned or foreign-key image is refused;
          d. secure_version 0 -> 1 — **burns** one `SECURE_VERSION` bit; a version-0 image is
             then refused (by the device and by the bootloader).
          Results into `docs/hardware-tests.md` sections 3 and 5.
