@@ -976,6 +976,44 @@ flowchart LR
       4. **Answered 2026-11-29: download mode off completely** (`DIS_DOWNLOAD_MODE`), after a
          `release-stage` first boot that keeps it for checking.
 
+- [ ] C30b. **Revised release flow (requested 2026-11-29, waits for confirmation)**: replaces the
+      two-step first boot of C30 and adds the device preparation to `panicorctl control`.
+      Stations: a *preparation host* (development machine or any host with `esptool`, no
+      ESP-IDF) flashes the project's signed release image set into a blank H2 and lets the first
+      boot burn everything; the *target host* (one dongle per host; development hosts may have
+      several) only runs `panicorctl control` and enrols over USB: GENKEY (device key burnt by
+      the firmware), certificate from the host's own CA, COMMIT. No ESP tools on target hosts.
+  1. [ ] One first boot: flash `release` directly (bootloader + partition table + app); the
+         bootloader burns Secure Boot, digests, revocations, flash encryption release, JTAG off
+         and `DIS_DOWNLOAD_MODE` in that one boot. `release-stage` goes away.
+  2. [ ] The read-back moves into the firmware: PROV `INFO` (protocol v7, with C31) reports a
+         security summary read with the eFuse API before enrolment: `SECURE_BOOT_EN`, digest
+         purposes and revocations, `SPI_BOOT_CRYPT_CNT`, `DIS_DOWNLOAD_MANUAL_ENCRYPT`, JTAG
+         bits, `DIS_DOWNLOAD_MODE`, read/write protection of the key blocks, RS error counts per
+         block, secure version, bootloader and app version. Nothing secret.
+  3. [ ] `panicorctl control`, section Device, new step "Prepare a fresh dongle" (only when
+         `esptool` is installed): finds a chip in ROM download mode, reads its eFuses read-only,
+         refuses anything not blank, shows the full burn list, typed `burn`, flashes the signed
+         image set, waits for the first boot, shows the INFO security summary; then the
+         existing steps "Create the host identity" (CA named after the host, role `release`)
+         and "Enrol".
+  4. [ ] CA role: `ca.role` next to the CA, `release` by default, `dev` only with `init --role dev`
+         (this machine's existing CA gets `dev`). Enrolment into a `release` CA requires the
+         release state in INFO; `panicord` with a `release` CA refuses to arm and exits with an
+         error when STATUS lacks it (secure boot, flash encryption release, JTAG disabled,
+         download mode disabled, identity key in eFuse). A `dev` CA arms anything and warns.
+  5. [ ] Tests: simulator (release device enrols/arms; development device refused by a release
+         CA and by panicord; dev CA warns), interop, then the release board (separate H2).
+      Open questions: firmware signing keys (project primary + offline backup, or a key per
+      host); bootloader update (C30c) yes/no.
+- [ ] C30c. **Bootloader update (proposal, not decided).** The H2 has no recovery bootloader and
+      no bootloader anti-rollback in ROM (ESP-IDF 5.5.6 `soc_caps.h`; only ESP32-C5/P4): an
+      update writes a staging partition, checks the signature, then copies over offset 0 - a
+      power loss during that copy (about 0.5 s) bricks a release board for good. If wanted:
+      signed bootloader in the update session, the app refuses an older bootloader version
+      (`esp_bootloader_get_description`), the host reports the running bootloader version and
+      can require a minimum.
+
 - [ ] C31. **Logs only to the host on release boards** (requested 2026-11-29, not started; waits
       for confirmation). Today: ESP-IDF console on UART0 (devkit GPIO24 TX; on the PCB a pin of
       the module), info level in development, warning in release; the ROM and the bootloader
