@@ -1102,7 +1102,26 @@ flowchart LR
         devkit's 5.5.6 bootloader (Secure Boot v2 + flash encryption) - if not, the bootloader
         update (C30c) comes first, signed with the project key; esptool v5 command names in
         secure.sh/prepare; the Linux target.
-  1. [ ] Inventory: build chip and Linux firmware with 6.1.1 unchanged, collect every error.
+      **Rule (user, 2026-11-29): wherever ESP-IDF 6 has a built-in feature, use it; no
+      compatibility modes** (no legacy mbedTLS options, no Picolibc-Newlib compatibility, no
+      FreeRTOS compatibility functions, no sdkconfig.rename fallbacks).
+  1. [x] Inventory (2026-11-29): `set(COMPONENTS main)` in firmware/CMakeLists.txt (only what main
+         needs; ESP-IDF 6.1.1's unused esp-tls does not compile for the H2 with TLS 1.3, upstream
+         bug; 5.5.6 builds unchanged, app 516 -> 448 KB). Then only the crypto files fail:
+         `mbedtls/sha256.h` gone (challenge.c, epoch.c, session.c, update_ota.c),
+         `ecdsa/ecdsa_alt.h` gone (keystore_ecdsa.c). Everything else (USB link, NVS store,
+         sensor, tamper, provisioning framing, update mode) compiles as it is. Unknown symbol:
+         `MBEDTLS_POLY1305_C` (sdkconfig.defaults).
+         Per file: challenge.c (pk_sign with the EK, SHA-256), epoch.c (EK generation,
+         certificate issuance with x509write, SKID/AKID, IK certificate parsing), session.c (TLS
+         1.3 server, chain, SHA-256), keystore_ecdsa.c (eFuse key via esp_ecdsa_set_pk_context:
+         removed; public key recovery from two signatures with mbedtls_mpi/ecp point math),
+         keystore_sw.c (software key, pk parse/write), provision.c (certificate checks),
+         update_ota.c (SHA-256).
+         ESP-IDF 6.1.1 has the eFuse key as a PSA opaque key (`esp_ecdsa_opaque_key_t`
+         {curve, efuse_block}, lifetime `PSA_KEY_LIFETIME_ESP_ECDSA_VOLATILE`, `psa_sign_hash`),
+         and `psa_export_public_key` for it **only where the hardware can
+         (`SOC_ECDSA_SUPPORT_EXPORT_PUBKEY`: ESP32-C5 yes, ESP32-H2 no)**.
   2. [ ] Bootloader/app compatibility across 5.5 -> 6.1 from the source (image format, app
          descriptor, MMU page size, Secure Boot verification).
   3. [ ] Port the crypto to PSA (one module at a time, interop after each): SHA-256, RNG, EK
