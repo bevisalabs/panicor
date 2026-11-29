@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Interop test: firmware link/session/provisioning code (ESP-IDF linux target) against the
-# real host tools. Needs: host/target/release built (cargo build --release in host/) and
+# real host tools. Needs: host/target/release built (cargo build --release --examples in host/) and
 # this project built (idf.py build here).
 #
 # Scenarios: blank INFO, enroll, locked re-provisioning, arm + motion trigger, arm + sensor
@@ -131,6 +131,23 @@ fi
 
 write_config "$work/panicor.toml" "$work/pki"
 
+# 3b. The chain the firmware issued passes a strict RFC 5280 validator (key identifiers, C28)
+strict_chain() { # $1 = config, $2 = trust anchor ("ik" = the device's own IK), $3 = label
+    local d="$work/chain-$3"
+    if ! command -v openssl >/dev/null || [ ! -x "$bin/examples/dump_chain" ]; then
+        echo "SKIP: strict chain ($3): needs openssl and host/target/release/examples/dump_chain"; return
+    fi
+    "$bin/examples/dump_chain" "$1" "$d" >"$d.log" 2>&1 || { bad "chain dump ($3)"; cat "$d.log"; return; }
+    for i in 0 1; do openssl x509 -inform der -in "$d/chain-$i.der" -out "$d/chain-$i.pem"; done
+    local ca="$2"; [ "$ca" = ik ] && ca="$d/chain-1.pem"
+    if openssl verify -x509_strict -CAfile "$ca" -untrusted "$d/chain-1.pem" "$d/chain-0.pem" >"$d.verify" 2>&1; then
+        ok "openssl -x509_strict accepts the chain ($3)"
+    else
+        bad "strict chain ($3)"; cat "$d.verify"
+    fi
+}
+strict_chain "$work/panicor.toml" "$work/pki/ca.crt" "project CA"
+
 # 4. Arm, then motion -> trigger (exit 3)
 rm -f "$PANICOR_SIM_MOTION" "$PANICOR_SIM_STALL"
 if arm "$work/panicor.toml" "$work/d-motion.log"; then
@@ -241,6 +258,7 @@ else
 fi
 sed -n '/^# panicord configuration snippet/,/^# udev rule/p' "$work/enroll-n.txt" | sed '1d;$d' >"$work/snippet.toml"
 write_config "$work/no-ca.toml" "$work/pki-n"
+strict_chain "$work/no-ca.toml" ik "self-issued IK"
 if arm "$work/no-ca.toml" "$work/d-no-ca.log"; then
     kill -TERM "$daemon_pid"
     wait_exit "$daemon_pid" 5

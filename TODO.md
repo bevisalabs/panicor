@@ -12,9 +12,5 @@ step in `PLAN.md`.
   the tuning screen gets no values for ~1.4 s (handshake ~400 ms, BNO085 reset ~250 ms,
   baseline 500 ms, epoch-key check ~250 ms). Host-side; an in-session re-baseline would need a
   protocol message (only in dry-run sessions).
-- **Authority/Subject Key Identifier in the device certificates** (found 2026-11-28 with
-  `openssl verify -x509_strict`): the IK certificate (issued by panicor-pki) and the EK
-  certificate (issued on the device at COMMIT) carry no Authority Key Identifier, the EK no
-  Subject Key Identifier. webpki does not need them; strict RFC 5280 tools reject the chain.
-- **Hang after the first eFuse enrolment** and **one sensor-timeout after reconfirm**: see
-  `docs/hardware-tests.md` "Findings 2026-11-28".
+- **One sensor-timeout after reconfirm** (2026-11-28, not seen again): see
+  `docs/hardware-tests.md` "Findings".

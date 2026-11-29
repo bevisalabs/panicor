@@ -12,6 +12,10 @@ static const char *TAG = "usb";
 
 #define RX_STREAM_SIZE 4096
 #define DRIVER_BUF_SIZE 1024
+/* usb_serial_jtag_write_bytes() queues all or nothing into a byte ring buffer of
+ * DRIVER_BUF_SIZE: a write larger than the ring never fits and fails at once, every time (a
+ * full link frame is 5 + 1024 bytes). Writes are cut to pieces that always fit. */
+#define TX_CHUNK (DRIVER_BUF_SIZE / 2)
 #define RX_CHUNK 256
 /* The RX task polls the connection state at least this often. */
 #define RX_POLL_MS 20
@@ -141,7 +145,8 @@ esp_err_t usb_link_send(uint8_t kind, const uint8_t *payload, size_t len, TickTy
         if ((int32_t)(end - now) <= 0) {
             return ESP_ERR_TIMEOUT;
         }
-        int w = usb_serial_jtag_write_bytes(buf + off, n - off, end - now);
+        size_t c = n - off > TX_CHUNK ? TX_CHUNK : n - off;
+        int w = usb_serial_jtag_write_bytes(buf + off, c, end - now);
         if (w > 0) {
             off += (size_t)w;
         }

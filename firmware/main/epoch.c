@@ -109,6 +109,40 @@ out:
     return err;
 }
 
+/* AKID of a certificate issued by IK: the SKID of the stored IK certificate, copied (it then
+ * matches however the IK certificate was issued: by the project CA or self-issued). 0: set,
+ * 1: the IK certificate has no SKID (nothing set), < 0: error. */
+static int set_akid_from_ik(mbedtls_x509write_cert *crt)
+{
+    static uint8_t der[STORE_CERT_MAX];
+    size_t len = 0;
+    if (store_get_blob(STORE_CERT, der, sizeof(der), &len) != ESP_OK) {
+        return -1;
+    }
+    mbedtls_x509_crt ik;
+    mbedtls_x509_crt_init(&ik);
+    int r = epoch_parse_cert(&ik, der, len);
+    if (r == 0) {
+        const mbedtls_x509_buf *id = &ik.subject_key_id;
+        if (id->len == 0 || id->len > 64) {
+            r = 1;
+        } else {
+            /* AuthorityKeyIdentifier ::= SEQUENCE { keyIdentifier [0] IMPLICIT OCTET STRING } */
+            uint8_t v[4 + 64];
+            v[0] = 0x30;
+            v[1] = (uint8_t)(id->len + 2);
+            v[2] = 0x80;
+            v[3] = (uint8_t)id->len;
+            memcpy(v + 4, id->p, id->len);
+            r = mbedtls_x509write_crt_set_extension(crt, MBEDTLS_OID_AUTHORITY_KEY_IDENTIFIER,
+                                                    MBEDTLS_OID_SIZE(MBEDTLS_OID_AUTHORITY_KEY_IDENTIFIER), 0, v,
+                                                    id->len + 4);
+        }
+    }
+    mbedtls_x509_crt_free(&ik);
+    return r;
+}
+
 static esp_err_t common(mbedtls_x509write_cert *crt, const char *subject, const char *issuer)
 {
     mbedtls_x509write_crt_set_version(crt, MBEDTLS_X509_CRT_VERSION_3);
@@ -147,7 +181,9 @@ esp_err_t epoch_self_issue_identity(void)
         goto out;
     }
     mbedtls_x509write_crt_set_subject_key(&crt, &pub);
-    if (mbedtls_x509write_crt_set_basic_constraints(&crt, 1, 0) != 0 ||
+    /* A CA certificate: SKID (RFC 5280 4.2.1.2), the EK's AKID points to it. */
+    if (mbedtls_x509write_crt_set_subject_key_identifier(&crt) != 0 ||
+        mbedtls_x509write_crt_set_basic_constraints(&crt, 1, 0) != 0 ||
         mbedtls_x509write_crt_set_key_usage(&crt, MBEDTLS_X509_KU_KEY_CERT_SIGN | MBEDTLS_X509_KU_DIGITAL_SIGNATURE) != 0 ||
         mbedtls_x509write_crt_set_extension(&crt, MBEDTLS_OID_NAME_CONSTRAINTS,
                                             MBEDTLS_OID_SIZE(MBEDTLS_OID_NAME_CONSTRAINTS), 1, nc, nc_len) != 0) {
@@ -183,6 +219,14 @@ esp_err_t epoch_create(void)
         goto out;
     }
     mbedtls_x509write_crt_set_subject_key(&crt, &ek);
+    int akid = set_akid_from_ik(&crt);
+    if (akid < 0 || mbedtls_x509write_crt_set_subject_key_identifier(&crt) != 0) {
+        ESP_LOGE(TAG, "key identifiers: %d", akid);
+        goto out;
+    }
+    if (akid == 1) {
+        ESP_LOGW(TAG, "identity certificate without SKID: EK certificate without AKID");
+    }
     mbedtls_asn1_sequence eku = {
         .buf = {.tag = MBEDTLS_ASN1_OID, .len = MBEDTLS_OID_SIZE(MBEDTLS_OID_SERVER_AUTH),
                 .p = (unsigned char *)MBEDTLS_OID_SERVER_AUTH},

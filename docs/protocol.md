@@ -63,6 +63,12 @@ Rules:
   - IK = identity key (eFuse), the device's permanent identity. EK = epoch key, created at
     COMMIT, private key only in (encrypted) NVS: an NVS erase destroys it.
   - `id16` = first 8 bytes in hex of SHA-256 over the IK public key (65-byte point).
+  - Key identifiers (RFC 5280, PLAN.md C28): every CA certificate and the EK carry a Subject
+    Key Identifier; every issued certificate an Authority Key Identifier equal to its issuer's
+    SKID. The device copies the stored IK certificate's SKID into the EK's AKID. The host's
+    verification does not use them (pinning and signatures decide); they let strict
+    validators (`openssl verify -x509_strict`) build the path. Chains from before C28 lack them
+    until the device's next COMMIT and still verify.
   - The host pins IK (`device_identity` = SHA-256 of the IK public key) and EK (in the device
     record, learnt at enrolment), and verifies the chain with webpki: against the project
     CA if configured, otherwise with the pinned IK certificate as the trust anchor. Both

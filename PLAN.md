@@ -812,6 +812,28 @@ flowchart LR
          state directory /run/panicor-tune or $XDG_RUNTIME_DIR/panicor-tune). A dry-run trigger
          now ends the session with a TLS close (the device stops at once, re-arming works).
          Open: the full screen on the devkit by hand.
+- [x] C28. **Key identifiers in the certificate chain (RFC 5280)** (requested 2026-11-29 after
+      `openssl verify -x509_strict` rejected the devkit chain). Goal: every certificate a CA
+      issues carries an Authority Key Identifier equal to its issuer's Subject Key Identifier,
+      every CA certificate and the EK a Subject Key Identifier; the chain passes strict
+      RFC 5280 validators. No change to trust or pinning (webpki does not use them).
+  1. [x] panicor-pki: AKID on IK and CA-issued host certificates (`use_authority_key_identifier_extension`;
+         same key-id method as the CA's SKID); the simulator's software EK gets AKID + SKID too.
+  2. [x] Firmware `epoch.c`: EK gets SKID (from its key) and AKID = the SKID of the stored IK
+         certificate (copied, so it matches however the IK was issued; no AKID if the IK has none);
+         the self-issued IK (no project CA) gets a SKID.
+  3. [x] Tests: unit (AKID equals the issuer's SKID, DER scan), `openssl verify -x509_strict`
+         in the interop test against the firmware's linux build (skipped without openssl);
+         `docs/protocol.md` certificate profile.
+  4. [x] Devkit (the H2 with the burnt key): erase NVS, re-enrol without `--burn-ecdsa-key`
+         (existing eFuse key: also hardware tests 3.2 public-key recovery and 4.5 re-enrol),
+         dump the chain, `openssl verify -x509_strict`. Existing enrolments keep their chain
+         until their next COMMIT; both forms verify.
+         Done 2026-11-29 on the H2 devkit: same identity after the NVS erase (public key
+         recovered), enrol count 2, `openssl verify -x509_strict` OK, sessions arm. Found on
+         the way: `usb_link_send` could never send a full link frame (5 + 1024 bytes > the
+         1024-byte USB-Serial-JTAG ring, all-or-nothing writes): the larger certificate record
+         broke the TLS handshake on hardware; writes are now chunked (512 bytes).
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
       (check-in within an interval while armed, warning, grace period, then coordinated
