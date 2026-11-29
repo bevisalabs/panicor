@@ -178,6 +178,8 @@ the session (HISTORY.md). Fixed in `usb_link.c`; afterwards 6 of 6 updates in a 
 | 1 | v6 -> v7: image sent with the v6 tool, confirmed with the v7 tool within 60 s | pass; no rollback after 75 s (boot unchanged). Shows why the update mode must be frozen: the old tool alone could not have confirmed the new firmware |
 | 2 | Update and confirm through the update mode (HELLO mode 3) | pass: 6 of 6 in a row, 17-18 s each, confirmed with UPDATE_CONFIRM, record boot +1 each |
 | 3 | Security report in INFO on the development devkit | not readable on this board (committed: INFO is locked); covered by interop with the firmware's encoder |
+| 4 | Bootloader update (C30c) with the project-signed bootloader (48 KB, version 1) | pass: written, read back by the device, rebooted with it, reported version 1, record boot +1 |
+| 5 | Bootloader signed with a foreign RSA-3072 key | refused by the device after the transfer ("image rejected"), no reboot, bootloader unchanged |
 
 ## 5. Release hardening (irreversible: production device)
 

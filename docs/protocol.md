@@ -93,10 +93,12 @@ Every type has one fixed length; anything else is a protocol error.
 | `0x10` | CONFIG | host → device | 48 |
 | `0x11` | CHALLENGE | host → device | 32 |
 | `0x12` | UPDATE_BEGIN | host → device | 40 |
+| `0x17` | UPDATE_BEGIN_BOOTLOADER | host → device | 40 |
 | `0x13` | UPDATE_DATA | host → device | 248 |
 | `0x14` | UPDATE_END | host → device | 4 |
 | `0x15` | UPDATE_QUERY | host → device | 4 (update mode) |
 | `0x16` | UPDATE_CONFIRM | host → device | 4 (update mode) |
+| `0x17` | UPDATE_BEGIN_BOOTLOADER | host → device | 40 (update mode) |
 
 UPDATE_* messages are only valid in the update mode (HELLO mode 3, below); a session takes
 CONFIG first.
@@ -211,8 +213,9 @@ and C tests hold them as fixed hex).
   or for another update protocol version (1).
 - TLS 1.3 exactly as for a session: the host checks the device's EK chain and pins, the device
   the host certificate and pin. Only the pinned host can update.
-- Inside, the host sends any number of UPDATE_QUERY / UPDATE_CONFIRM, or one UPDATE_BEGIN,
-  which ends the mode (image written, or refused). An update-mode session is not counted.
+- Inside, the host sends any number of UPDATE_QUERY / UPDATE_CONFIRM, or one UPDATE_BEGIN or
+  UPDATE_BEGIN_BOOTLOADER, which ends the mode (image written, or refused). An update-mode
+  session is not counted.
 
 | Type | Name | Direction | Body |
 |---|---|---|---|
@@ -247,6 +250,15 @@ UPDATE_BEGIN (`0x12`, 40 bytes):
 | 0 | u32 | `size`: image bytes, 1 to the update slot size |
 | 4 | u32 | `secure_version` from the image's app description (anti-rollback) |
 | 8 | 32 | SHA-256 over the image |
+
+UPDATE_BEGIN_BOOTLOADER (`0x17`, 40 bytes, PLAN.md C30c): the same fields, `secure_version`
+being the bootloader version (`esp_bootloader_desc_t.version`, never below the running one).
+The device refuses it (1) while the running app is still pending (the passive app slot is the
+staging area), checks the image as a bootloader there (with Secure Boot: its signature
+against the burnt digests), then copies it over offset 0 and reads it back before it answers
+UPDATE_END; then it reboots. No UPDATE_CONFIRM: the host checks the reported
+`bootloader_version` and boot +1 in UPDATE_STATE. A power loss during the copy bricks the
+device (no recovery bootloader on the H2).
 
 UPDATE_DATA (`0x13`, 248 bytes): `offset u32` (bytes before this chunk), `len u16` (1–240),
 `u16` 0, `data u8×240` (zero padding after `len`). Chunks are sent in order without gaps; the

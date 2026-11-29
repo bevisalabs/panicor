@@ -14,6 +14,12 @@ usage:
   panicor-provision init   --dir DIR [--host-name NAME] [--ca-name NAME] [--role release|dev] [--no-ca]
       create the host identity in DIR: a project CA plus a CA-issued host certificate, or
       with --no-ca a self-signed host certificate (devices are then trusted by pinning only)
+  panicor-provision update-bootloader --dir DIR --port TTY --image FILE [--backup FILE]
+                                      [--signed] [--identity HEX] [--yes]
+      replace the dongle's bootloader (update mode): FILE is signed with this host's key (and
+      the backup key), or sent as it is with --signed. It must carry as many signatures as the
+      dongle trusts keys and not be older than the one this host installed. RISK: a power loss
+      while the dongle copies it (about 0.5 s) bricks the dongle for good
   panicor-provision signing-key --dir DIR --backup FILE
       create this host's Secure Boot signing key in DIR and a backup key at FILE (another
       medium, kept offline): every dongle this host prepares trusts exactly these two keys
@@ -60,6 +66,7 @@ struct Args {
     accept_tampered: bool,
     image: Option<PathBuf>,
     images: Option<PathBuf>,
+    signed: bool,
     backup: Option<PathBuf>,
     yes: bool,
 }
@@ -81,6 +88,7 @@ fn parse() -> Result<Args, String> {
         accept_tampered: false,
         image: None,
         images: None,
+        signed: false,
         backup: None,
         yes: false,
     };
@@ -98,6 +106,7 @@ fn parse() -> Result<Args, String> {
             "--accept-tampered" => a.accept_tampered = true,
             "--image" => a.image = Some(it.next().ok_or("--image needs a path")?.into()),
             "--images" => a.images = Some(it.next().ok_or("--images needs a path")?.into()),
+            "--signed" => a.signed = true,
             "--backup" => a.backup = Some(it.next().ok_or("--backup needs a path")?.into()),
             "--yes" => a.yes = true,
             other => return Err(format!("unknown argument: {other}")),
@@ -222,6 +231,63 @@ fn run(a: Args) -> Result<(), String> {
                 }
             };
             println!("firmware {} confirmed by the device; record: boot {}", info.version, r.boot_count);
+            Ok(())
+        }
+        "update-bootloader" => {
+            let dir = need(&a.dir, "--dir")?;
+            let port = need(&a.port, "--port")?;
+            let path = need(&a.image, "--image")?;
+            let identity = match &a.identity {
+                Some(h) => panicor_link::parse_fingerprint(h).ok_or("--identity must be 64 hex digits")?,
+                None => single_identity(&a.record_dir)?,
+            };
+            let img = if a.signed {
+                std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?
+            } else {
+                prepare::sign_bootloader(&dir, a.backup.as_deref(), &path, &dir.join("bootloader-signed.bin"))?
+            };
+            let need_sigs = prepare::trusted_keys(&dir);
+            let info = panicor_provision::bootloader_info(&img)?;
+            println!(
+                "bootloader version {} ({} bytes, {} signature(s), {need_sigs} needed) for device {}",
+                info.version,
+                info.size,
+                info.signatures,
+                label(&identity)
+            );
+            println!(
+                "WARNING: the dongle copies it over its bootloader. A power loss during that copy (about half a \
+                 second) leaves it unbootable FOR GOOD: there is no recovery bootloader on the ESP32-H2."
+            );
+            if !a.yes {
+                eprint!("Type 'bootloader' to send it (panicord must be stopped): ");
+                let mut l = String::new();
+                std::io::stdin().read_line(&mut l).map_err(|e| e.to_string())?;
+                if l.trim() != "bootloader" {
+                    return Err("not sent".into());
+                }
+            }
+            let mut last = 0;
+            panicor_provision::send_bootloader(&dir, &a.record_dir, &identity, open(&port)?, &img, need_sigs, &mut |at, size| {
+                let pct = u64::from(at) * 100 / u64::from(size.max(1));
+                if pct >= last + 25 || at == size {
+                    eprintln!("  {pct:>3} % ({at} of {size} bytes)");
+                    last = pct;
+                }
+            })?;
+            println!("written by the device; waiting for its reboot");
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let r = loop {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                match open(&port).and_then(|io| panicor_provision::confirm_bootloader(&dir, &a.record_dir, &identity, io, info.version)) {
+                    Ok(r) => break r,
+                    Err(e) if e.contains("not explained") || e.contains("reports bootloader") => return Err(e),
+                    Err(e) if std::time::Instant::now() >= end => return Err(e),
+                    Err(_) => continue,
+                }
+            };
+            println!("bootloader {} running; record: boot {}", info.version, r.boot_count);
             Ok(())
         }
         "signing-key" => {

@@ -165,6 +165,27 @@ What stays possible: signed updates over the authenticated session (with the hos
 backup key), the INFO security report before enrolment, the STATUS flags. What is gone:
 esptool/espefuse, JTAG, plaintext or manually encrypted flashing, a third signing key.
 
+## Bootloader update (PLAN.md C30c)
+
+The bootloader can be replaced over the link (update mode, `UPDATE_BEGIN_BOOTLOADER`), from
+`panicorctl control` (Device -> "Update the dongle's bootloader") or
+`panicor-provision update-bootloader`. What protects it:
+
+- only a bootloader signed with a key whose digest is burnt runs (the ROM checks it at every
+  boot; the dongle checks it before copying);
+- the host signs it with its key **and** the backup key and refuses images with fewer
+  signatures than the dongle trusts keys (`secure_boot_digests.txt`): after a revocation of
+  slot 0 the bootloader still verifies with the backup key;
+- never older: the dongle refuses a version below the running one, the host one below the
+  version it installed (device record `bootloader_version`);
+- only while the running app is confirmed (the passive app slot is the staging area; the
+  previous app image is gone afterwards).
+
+Risk, accepted: the H2 has no recovery bootloader in ROM and no bootloader anti-rollback
+(ESP-IDF 5.5.6 `soc_caps.h`). A power loss during the copy (about 0.5 s) leaves a release
+board unbootable for good; a development board can be reflashed over USB. The ESP32-C5 has a
+recovery bootloader (relevant for TODO.md "C6 instead of the H2").
+
 ## Host side
 
 - Run `panicord --check` and fix its warnings: memory encryption (SME/TME), `init_on_free=1`,

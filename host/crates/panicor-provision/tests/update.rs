@@ -150,3 +150,59 @@ fn confirm_refuses_another_version() {
     assert!(err.contains("rolled back") && err.contains("1.2.3"), "{err}");
     assert!(sim.store.lock().unwrap().pending_verify, "not confirmed");
 }
+
+/// A bootloader-shaped image (C30c): magic 0xE9, description 0x50 with `version` at 36, then
+/// `sigs` Secure Boot v2 signature blocks (magic 0xE7, version 2) in the sector after it.
+fn bootloader(version: u32, sigs: usize) -> Vec<u8> {
+    let mut v = vec![0u8; 8192];
+    v[0] = 0xE9;
+    v[32] = 0x50;
+    v[36..40].copy_from_slice(&version.to_le_bytes());
+    for i in 0..sigs {
+        v[4096 + i * 1216] = 0xE7;
+        v[4096 + i * 1216 + 1] = 0x02;
+    }
+    v
+}
+
+#[test]
+fn bootloader_update_installs_records_and_never_goes_back() {
+    use panicor_provision::{bootloader_info, confirm_bootloader, send_bootloader};
+    let (dir, rec, sim, e) = setup("bootloader");
+    let id = e.record.identity;
+    let i = bootloader_info(&bootloader(2, 2)).unwrap();
+    assert_eq!((i.version, i.signatures), (2, 2));
+    assert!(bootloader_info(&image(1, "panicor", 4096)).is_err(), "an app is not a bootloader");
+
+    // fewer signatures than the dongle trusts keys: refused before anything is sent
+    let err = send_bootloader(&dir, &rec, &id, open(&sim.path), &bootloader(2, 1), 2, &mut |_, _| {}).unwrap_err();
+    assert!(err.contains("1 signature"), "{err}");
+    assert!(sim.store.lock().unwrap().bootloader_image.is_none());
+
+    send_bootloader(&dir, &rec, &id, open(&sim.path), &bootloader(2, 2), 2, &mut |_, _| {}).unwrap();
+    assert_eq!(sim.store.lock().unwrap().bootloader_image.as_deref(), Some(&bootloader(2, 2)[..]));
+    let r = confirm_bootloader(&dir, &rec, &id, open(&sim.path), 2).unwrap();
+    assert_eq!((r.bootloader_version, r.boot_count), (2, e.record.boot_count + 1));
+
+    // older than what this host installed: refused by the host, and by the dongle as well
+    let err = send_bootloader(&dir, &rec, &id, open(&sim.path), &bootloader(1, 2), 2, &mut |_, _| {}).unwrap_err();
+    assert!(err.contains("older than the 2 this host installed"), "{err}");
+    let mut r = panicor_link::record::Record::load(&rec, &id).unwrap();
+    r.bootloader_version = 0; // a host that forgot it: the dongle still refuses
+    r.store(&rec).unwrap();
+    let err = send_bootloader(&dir, &rec, &id, open(&sim.path), &bootloader(1, 2), 2, &mut |_, _| {}).unwrap_err();
+    assert!(err.contains("runs bootloader 2"), "{err}");
+}
+
+#[test]
+fn bootloader_update_waits_for_a_confirmed_firmware() {
+    use panicor_provision::send_bootloader;
+    let (dir, rec, sim, e) = setup("bootloader-pending");
+    let id = e.record.identity;
+    send_update(&dir, &rec, &id, open(&sim.path), &image(1, "panicor", 3000), &mut |_, _| {}).unwrap();
+    // the new firmware is pending: its staging slot would be the rollback target
+    let err = send_bootloader(&dir, &rec, &id, open(&sim.path), &bootloader(2, 1), 1, &mut |_, _| {}).unwrap_err();
+    assert!(err.contains("unconfirmed firmware update"), "{err}");
+    confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3").unwrap();
+    send_bootloader(&dir, &rec, &id, open(&sim.path), &bootloader(2, 1), 1, &mut |_, _| {}).unwrap();
+}

@@ -1047,8 +1047,17 @@ flowchart LR
       the host signs before flashing or updating. Consequence: a dongle is updatable by its own
       host only; preparation and enrolment happen on (or with the key of) that host.
       Open: bootloader update (C30c).
-- [ ] C30c. **Bootloader update (decided 2026-11-29: yes, triggered from `panicorctl control`,
-      the risk of a power loss during the copy accepted).** The H2 has no recovery bootloader and
+- [x] C30c. **Bootloader update (decided 2026-11-29: yes, triggered from `panicorctl control`,
+      the risk of a power loss during the copy accepted).** Done 2026-11-29: UPDATE_BEGIN_BOOTLOADER
+      (0x17) in the frozen update mode; the device stages it in the passive app slot (only with a
+      confirmed app), `esp_ota_end` checks it as a bootloader incl. the Secure Boot signature,
+      version >= the running one, copy over offset 0 with read-back (a second attempt on a
+      mismatch); host: `update-bootloader` (signs with host + backup key, needs as many
+      signatures as trusted keys, never below the recorded version), record
+      `bootloader_version`, control step "Update the dongle's bootloader (risky)", `secure.sh
+      update-bootloader dev`. Tests: simulator (install, record, older refused by host and by
+      device, too few signatures, pending firmware), interop 46/46, golden vector, H2 devkit
+      (installed and booted; foreign-signed refused). Firmware version 1.0.0 from here on. The H2 has no recovery bootloader and
       no bootloader anti-rollback in ROM (ESP-IDF 5.5.6 `soc_caps.h`; only ESP32-C5/P4): an
       update writes a staging partition, checks the signature, then copies over offset 0 - a
       power loss during that copy (about 0.5 s) bricks a release board for good. If wanted:

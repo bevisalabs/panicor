@@ -10,6 +10,9 @@
 #   secure.sh efuse-check            read-only eFuse summary (then the chip is reset into the app)
 #   secure.sh flash-first dev        erase + flash the signed images; the first boot burns
 #   secure.sh update MODE            signed app over the authenticated link (panicor-provision)
+#   secure.sh update-bootloader dev  the signed bootloader over the link (RISK: power loss
+#                                    during the device's copy bricks it; a dev board can be
+#                                    reflashed over USB, a release board not)
 #   secure.sh export release DIR     the unsigned release image set + flash.txt for
 #                                    `panicor-provision prepare` (each host signs with its own keys)
 #
@@ -166,6 +169,16 @@ update)
     check_port
     "${PANICOR_PROVISION:-$here/../host/target/release/panicor-provision}" update --dir "$PANICOR_DIR" \
         --record-dir "$PANICOR_RECORD_DIR" --port "$PANICOR_PORT" --image "$b/signed/panicor.bin"
+    ;;
+update-bootloader)
+    m=$(mode_of "${1:-}")
+    [ "$m" = dev ] || { echo "release boards: panicorctl control (their host signs with its own keys)"; exit 2; }
+    b=$(build_dir "$m")
+    [ -f "$b/signed/bootloader.bin" ] || { echo "missing $b/signed/bootloader.bin (build, then sign)"; exit 1; }
+    : "${PANICOR_DIR:?set PANICOR_DIR (panicor-provision --dir) in secure.env}" "${PANICOR_RECORD_DIR:?}"
+    check_port
+    "${PANICOR_PROVISION:-$here/../host/target/release/panicor-provision}" update-bootloader --dir "$PANICOR_DIR" \
+        --record-dir "$PANICOR_RECORD_DIR" --port "$PANICOR_PORT" --image "$b/signed/bootloader.bin" --signed
     ;;
 export)
     m=$(mode_of "${1:-}")

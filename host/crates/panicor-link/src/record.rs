@@ -43,6 +43,8 @@ pub struct Record {
     pub chain: [u8; 32],
     /// Nonces of sessions started since then, oldest first (written before each HELLO).
     pub pending: Vec<[u8; 16]>,
+    /// The bootloader version this host installed last (0: none); never installs an older one.
+    pub bootloader_version: u32,
 }
 
 /// Why a reported device state is not accepted.
@@ -120,6 +122,7 @@ impl Record {
             enrol_count,
             chain: [0; 32],
             pending: vec![],
+            bootloader_version: 0,
         }
     }
 
@@ -157,6 +160,7 @@ impl Record {
                 "session_count" => r.session_count = num()?,
                 "tamper_count" => r.tamper_count = num()?,
                 "enrol_count" => r.enrol_count = num()?,
+                "bootloader_version" => r.bootloader_version = num()?,
                 "tamper_marker_accepted" => r.tamper_marker_accepted = v == "true",
                 "chain" => r.chain = hex()?,
                 "pending" => {
@@ -190,7 +194,7 @@ impl Record {
         format!(
             "# panicor device record: written by panicor-provision and panicord, do not edit\n\
              identity = {}\nepoch = {}\nboot_count = {}\nsession_count = {}\ntamper_count = {}\n\
-             tamper_marker_accepted = {}\nenrol_count = {}\nchain = {}\npending = {}\n",
+             tamper_marker_accepted = {}\nenrol_count = {}\nchain = {}\npending = {}\nbootloader_version = {}\n",
             panicor_proto::to_hex(&self.identity),
             panicor_proto::to_hex(&self.epoch),
             self.boot_count,
@@ -200,6 +204,7 @@ impl Record {
             self.enrol_count,
             panicor_proto::to_hex(&self.chain),
             pending.join(","),
+            self.bootloader_version,
         )
     }
 

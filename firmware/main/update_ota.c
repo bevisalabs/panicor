@@ -6,6 +6,9 @@
 #include "esp_bootloader_desc.h"
 #include "esp_efuse.h"
 #include "esp_efuse_table.h"
+#include "esp_flash_partitions.h"
+#include "spi_flash_mmap.h"
+#include "esp_partition.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
@@ -22,10 +25,32 @@ static struct {
     bool open;
     uint32_t size;
     uint32_t written;
-    uint32_t secure_version;
+    uint32_t secure_version; /* bootloader update: the bootloader version */
+    bool bootloader;
+    const esp_partition_t *primary; /* bootloader update: the bootloader at offset 0 */
     uint8_t sha256[32];
     mbedtls_sha256_context sha;
 } s;
+
+/* The bootloader region (offset 0 up to the partition table) as a partition. */
+static const esp_partition_t *primary_bootloader(void)
+{
+    const esp_partition_t *p =
+        esp_partition_find_first(ESP_PARTITION_TYPE_BOOTLOADER, ESP_PARTITION_SUBTYPE_BOOTLOADER_PRIMARY, NULL);
+    if (p == NULL &&
+        esp_partition_register_external(NULL, ESP_PRIMARY_BOOTLOADER_OFFSET, ESP_BOOTLOADER_SIZE, "PrimaryBTLDR",
+                                        ESP_PARTITION_TYPE_BOOTLOADER, ESP_PARTITION_SUBTYPE_BOOTLOADER_PRIMARY,
+                                        &p) != ESP_OK) {
+        return NULL;
+    }
+    return p;
+}
+
+static uint32_t running_bootloader_version(void)
+{
+    const esp_bootloader_desc_t *d = esp_bootloader_get_description();
+    return d ? d->version : 0;
+}
 
 static esp_timer_handle_t s_verify_timer;
 
@@ -51,20 +76,41 @@ void update_abort(void)
     mbedtls_platform_zeroize(&s, sizeof(s));
 }
 
-uint8_t update_begin(const pc_update_begin_t *b)
+static uint8_t begin(const pc_update_begin_t *b, bool bootloader)
 {
     update_abort();
     const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
     if (part == NULL) {
         return PC_UPDATE_NO_SLOT;
     }
-    if (b->size == 0 || b->size > part->size) {
-        return PC_UPDATE_TOO_LARGE;
-    }
-    uint32_t min = min_secure_version();
-    if (b->secure_version < min) {
-        ESP_LOGW(TAG, "refused: secure version %lu < %lu", (unsigned long)b->secure_version, (unsigned long)min);
-        return PC_UPDATE_OLDER_VERSION;
+    const esp_partition_t *primary = NULL;
+    if (bootloader) {
+        /* The passive app slot is the staging area: only while the running app is
+         * confirmed (it is the only one needed from now on). */
+        if (update_pending()) {
+            return PC_UPDATE_NOT_NOW;
+        }
+        primary = primary_bootloader();
+        if (primary == NULL) {
+            return PC_UPDATE_NO_SLOT;
+        }
+        if (b->size == 0 || b->size > primary->size) {
+            return PC_UPDATE_TOO_LARGE;
+        }
+        if (b->secure_version < running_bootloader_version()) {
+            ESP_LOGW(TAG, "refused: bootloader version %lu < %lu", (unsigned long)b->secure_version,
+                     (unsigned long)running_bootloader_version());
+            return PC_UPDATE_OLDER_VERSION;
+        }
+    } else {
+        if (b->size == 0 || b->size > part->size) {
+            return PC_UPDATE_TOO_LARGE;
+        }
+        uint32_t min = min_secure_version();
+        if (b->secure_version < min) {
+            ESP_LOGW(TAG, "refused: secure version %lu < %lu", (unsigned long)b->secure_version, (unsigned long)min);
+            return PC_UPDATE_OLDER_VERSION;
+        }
     }
     /* Sequential writes: the slot is erased sector by sector while the image arrives, so
      * BEGIN answers at once. */
@@ -72,6 +118,14 @@ uint8_t update_begin(const pc_update_begin_t *b)
         return PC_UPDATE_FLASH_ERROR;
     }
     s.open = true;
+    /* A bootloader is verified as one (with Secure Boot: its signature) in the staging slot
+     * and copied over offset 0 only after that. */
+    if (bootloader && esp_ota_set_final_partition(s.h, primary, false) != ESP_OK) {
+        update_abort();
+        return PC_UPDATE_FLASH_ERROR;
+    }
+    s.bootloader = bootloader;
+    s.primary = primary;
     s.part = part;
     s.size = b->size;
     s.secure_version = b->secure_version;
@@ -81,9 +135,60 @@ uint8_t update_begin(const pc_update_begin_t *b)
         update_abort();
         return PC_UPDATE_FLASH_ERROR;
     }
-    ESP_LOGI(TAG, "update: %lu bytes into %s, secure version %lu", (unsigned long)b->size, part->label,
-             (unsigned long)b->secure_version);
+    ESP_LOGI(TAG, "update (%s): %lu bytes into %s, version %lu", bootloader ? "bootloader" : "app",
+             (unsigned long)b->size, part->label, (unsigned long)b->secure_version);
     return PC_UPDATE_OK;
+}
+
+uint8_t update_begin(const pc_update_begin_t *b)
+{
+    return begin(b, false);
+}
+
+uint8_t update_begin_bootloader(const pc_update_begin_t *b)
+{
+    return begin(b, true);
+}
+
+/* SHA-256 over the first `len` bytes of `p` (decrypted reads with flash encryption). */
+static bool region_matches(const esp_partition_t *p, uint32_t len, const uint8_t want[32])
+{
+    static uint8_t buf[512];
+    uint8_t got[32];
+    mbedtls_sha256_context c;
+    mbedtls_sha256_init(&c);
+    bool ok = mbedtls_sha256_starts(&c, 0) == 0;
+    for (uint32_t at = 0; ok && at < len; at += sizeof(buf)) {
+        uint32_t n = len - at < sizeof(buf) ? len - at : sizeof(buf);
+        ok = esp_partition_read(p, at, buf, n) == ESP_OK && mbedtls_sha256_update(&c, buf, n) == 0;
+    }
+    ok = ok && mbedtls_sha256_finish(&c, got) == 0 && memcmp(got, want, 32) == 0;
+    mbedtls_sha256_free(&c);
+    return ok;
+}
+
+/* The checked bootloader in the staging slot goes over offset 0. A power loss during the
+ * copy (about half a second) leaves no bootable bootloader: the H2 has no recovery
+ * bootloader in ROM (PLAN.md C30c, risk accepted). Read back and copied a second time once if
+ * the read-back differs. */
+static uint8_t install_bootloader(void)
+{
+    esp_bootloader_desc_t desc;
+    if (esp_ota_get_bootloader_description(s.part, &desc) != ESP_OK || desc.magic_byte != ESP_BOOTLOADER_DESC_MAGIC_BYTE ||
+        desc.version != s.secure_version || desc.version < running_bootloader_version()) {
+        ESP_LOGW(TAG, "bootloader rejected: version does not match UPDATE_BEGIN_BOOTLOADER");
+        return PC_UPDATE_IMAGE_REJECTED;
+    }
+    uint32_t len = (s.size + SPI_FLASH_SEC_SIZE - 1) / SPI_FLASH_SEC_SIZE * SPI_FLASH_SEC_SIZE;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        ESP_LOGW(TAG, "writing the bootloader (version %lu): keep the power on", (unsigned long)desc.version);
+        if (esp_partition_copy(s.primary, 0, s.part, 0, len) == ESP_OK && region_matches(s.primary, s.size, s.sha256)) {
+            ESP_LOGW(TAG, "bootloader %lu installed", (unsigned long)desc.version);
+            return PC_UPDATE_OK;
+        }
+        ESP_LOGE(TAG, "bootloader copy failed or differs, attempt %d", attempt + 1);
+    }
+    return PC_UPDATE_FLASH_ERROR;
 }
 
 uint8_t update_write(uint32_t offset, const uint8_t *data, size_t len)
@@ -127,6 +232,11 @@ uint8_t update_finish(void)
         ESP_LOGW(TAG, "image rejected: %s", esp_err_to_name(err));
         update_abort();
         return err == ESP_ERR_OTA_VALIDATE_FAILED ? PC_UPDATE_IMAGE_REJECTED : PC_UPDATE_FLASH_ERROR;
+    }
+    if (s.bootloader) {
+        uint8_t st = install_bootloader();
+        mbedtls_sha256_free(&s.sha);
+        return st;
     }
     esp_app_desc_t desc;
     if (esp_ota_get_partition_description(s.part, &desc) != ESP_OK || desc.secure_version != s.secure_version ||

@@ -27,6 +27,7 @@ export PANICOR_SIM_STALL="$work/stall"
 export PANICOR_SIM_TAMPER="$work/tamper"
 export PANICOR_SIM_TAMPER_MARKER="$work/tamper-marker"
 export PANICOR_SIM_UPDATE_OUT="$work/fw-written.bin"
+export PANICOR_SIM_BOOTLOADER_OUT="$work/bootloader-out.bin"
 
 dev_pid=""
 start_device() {
@@ -397,6 +398,33 @@ start_device   # no PANICOR_SIM_PENDING: the previous image is running
 wait_exit "$upd_pid" 40
 [ "$rc" != 0 ] && grep -q "rolled back" "$work/update-rb.txt" && ! grep -q "confirmed by the device" "$work/update-rb.txt" \
     && ok "update: a rolled-back update is not reported as confirmed" || { bad "rolled-back update (rc=$rc)"; cat "$work/update-rb.txt"; }
+# 10c. Bootloader update (PLAN.md C30c) through the firmware's update mode: written, the
+#      device "reboots" and reports the new version, the record keeps it; an older one refused.
+python3 -I - "$work/bl-v2.bin" 2 "$work/bl-v1.bin" 1 <<'PY'
+import struct, sys
+for path, ver in ((sys.argv[1], int(sys.argv[2])), (sys.argv[3], int(sys.argv[4]))):
+    img = bytearray(8192)
+    img[0] = 0xE9
+    img[32] = 0x50
+    img[36:40] = struct.pack("<I", ver)
+    img[4096:4098] = b"\xe7\x02"                # one Secure Boot v2 signature block
+    open(path, "wb").write(img)
+PY
+"$bin/panicor-provision" update-bootloader --dir "$work/pki-p" --record-dir "$work/records" --identity "$identity" \
+    --port "$PANICOR_PTY_LINK" --image "$work/bl-v2.bin" --signed --yes >"$work/bl.txt" 2>&1 &
+bl_pid=$!
+wait_exit "$dev_pid" 20
+dev_pid=""
+cmp -s "$work/bl-v2.bin" "$PANICOR_SIM_BOOTLOADER_OUT" && ok "bootloader: written byte for byte" || bad "bootloader image differs"
+export PANICOR_SIM_BOOTLOADER_VERSION=2
+start_device
+wait_exit "$bl_pid" 40
+[ "$rc" = 0 ] && grep -q "bootloader 2 running" "$work/bl.txt" && grep -q "^bootloader_version = 2" "$work/records/"*.rec \
+    && ok "bootloader: installed, reported, recorded" || { bad "bootloader update (rc=$rc)"; cat "$work/bl.txt"; }
+"$bin/panicor-provision" update-bootloader --dir "$work/pki-p" --record-dir "$work/records" --identity "$identity" \
+    --port "$PANICOR_PTY_LINK" --image "$work/bl-v1.bin" --signed --yes >"$work/bl1.txt" 2>&1 \
+    && bad "older bootloader accepted" \
+    || { grep -q "older than the 2" "$work/bl1.txt" && ok "bootloader: older version refused" || { bad "older bootloader refusal"; cat "$work/bl1.txt"; }; }
 unset PANICOR_SIM_SECURE_VERSION
 if arm "$work/p.toml" "$work/d-p5.log"; then
     touch "$PANICOR_SIM_TAMPER"

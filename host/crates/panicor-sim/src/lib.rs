@@ -28,7 +28,7 @@ use panicor_proto::link::{ack, HelloAck, Kind};
 use panicor_proto::prov::{self, efuse, DeviceProvState, Info, KeyBackend, SecurityReport};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
-pub const FIRMWARE: [u8; 3] = [0, 1, 0];
+pub const FIRMWARE: [u8; 3] = [1, 0, 0];
 pub const SERIAL: [u8; 6] = [0x5a, 0x11, 0x00, 0x00, 0x00, 0x01];
 
 /// Faults and events the test injects into a running session.
@@ -112,6 +112,9 @@ pub struct Store {
     /// value plays a dongle of another firmware generation. The update mode (frozen, version
     /// 1) works whatever it is.
     pub protocol_version: u8,
+    /// The bootloader version (0 reads as 1, the first one) and the last installed image.
+    pub bootloader_version: u32,
+    pub bootloader_image: Option<Vec<u8>>,
     /// The running firmware's version string (UPDATE_STATE); an accepted update sets it from
     /// the image's app description.
     pub running_version: String,
@@ -566,13 +569,20 @@ impl Device {
 
     /// An update session, like the firmware's `serve_update` (size, secure version, SHA-256,
     /// image and app-description magic). Success "reboots": boot count +1, new secure version.
-    fn serve_update(&mut self, s: &mut Session<File>, size: u32, secure_version: u32, sha256: [u8; 32]) -> Result<(), LinkError> {
+    /// `bootloader`: a bootloader update (C30c), `secure_version` is then its version.
+    fn serve_update(&mut self, s: &mut Session<File>, size: u32, secure_version: u32, sha256: [u8; 32], bootloader: bool) -> Result<(), LinkError> {
         use panicor_proto::app::update as u;
         let ack = |s: &mut Session<File>, stage, status, offset| s.send(&Message::UpdateAck { stage, status, offset });
-        let current = self.store.lock().unwrap().secure_version;
+        let (current, pending) = {
+            let st = self.store.lock().unwrap();
+            (if bootloader { st.bootloader_version.max(1) } else { st.secure_version }, st.pending_verify)
+        };
+        let limit = if bootloader { 0x10000 } else { SLOT_SIZE };
         let status = if self.quirks.tampered {
             u::TAMPERED
-        } else if size == 0 || size > SLOT_SIZE {
+        } else if bootloader && pending {
+            u::NOT_NOW
+        } else if size == 0 || size > limit {
             u::TOO_LARGE
         } else if secure_version < current {
             u::OLDER_VERSION
@@ -605,7 +615,9 @@ impl Device {
                         u::BAD_OFFSET
                     } else if digest.as_ref() != sha256 {
                         u::HASH_MISMATCH
-                    } else if img[0] != 0xE9 || le32(32) != Some(0xABCD_5432) || le32(36) != Some(secure_version) {
+                    } else if bootloader && (img[0] != 0xE9 || img.get(32) != Some(&0x50) || le32(36) != Some(secure_version)) {
+                        u::IMAGE_REJECTED
+                    } else if !bootloader && (img[0] != 0xE9 || le32(32) != Some(0xABCD_5432) || le32(36) != Some(secure_version)) {
                         u::IMAGE_REJECTED
                     } else {
                         u::OK
@@ -613,6 +625,16 @@ impl Device {
                     ack(s, u::STAGE_END, status, img.len() as u32)?;
                     if status != u::OK {
                         let _ = s.recv(Instant::now() + Duration::from_secs(5));
+                        return Ok(());
+                    }
+                    if bootloader {
+                        let mut st = self.store.lock().unwrap();
+                        st.bootloader_version = secure_version;
+                        st.bootloader_image = Some(img);
+                        st.counters.boot_count += 1; // the reboot with the new bootloader
+                        drop(st);
+                        self.emit(Event::Updated(size, secure_version));
+                        s.close();
                         return Ok(());
                     }
                     {
@@ -652,7 +674,7 @@ impl Device {
                             project: "panicor".into(),
                             app_secure_version: st.secure_version,
                             efuse_secure_version: st.secure_version,
-                            bootloader_version: 1,
+                            bootloader_version: st.bootloader_version.max(1),
                             pending: st.pending_verify,
                             self_check_ok: true,
                             flags: c.flags,
@@ -671,7 +693,8 @@ impl Device {
                     };
                     s.send(&Message::UpdateAck { stage: u::STAGE_CONFIRM, status, offset: 0 })?;
                 }
-                Message::UpdateBegin { size, secure_version, sha256 } => return self.serve_update(s, size, secure_version, sha256),
+                Message::UpdateBegin { size, secure_version, sha256 } => return self.serve_update(s, size, secure_version, sha256, false),
+                Message::UpdateBeginBootloader { size, version, sha256 } => return self.serve_update(s, size, version, sha256, true),
                 _ => return Err(LinkError::Unexpected("update mode: expected UPDATE_QUERY, UPDATE_CONFIRM or UPDATE_BEGIN")),
             }
         }

@@ -22,6 +22,8 @@ enum {
     PC_MSG_UPDATE_END = 0x14,
     PC_MSG_UPDATE_QUERY = 0x15,   /* update mode (frozen) */
     PC_MSG_UPDATE_CONFIRM = 0x16, /* update mode (frozen) */
+    PC_MSG_UPDATE_BEGIN_BOOTLOADER = 0x17, /* update mode (frozen): like UPDATE_BEGIN, the
+                                            * version field is the bootloader version */
 };
 
 #define PC_NONCE_LEN 16
@@ -185,6 +187,7 @@ typedef enum {
     PC_MSG_RX_UPDATE_END = 5,
     PC_MSG_RX_UPDATE_QUERY = 6,
     PC_MSG_RX_UPDATE_CONFIRM = 7,
+    PC_MSG_RX_UPDATE_BEGIN_BOOTLOADER = 8,
     PC_MSG_RX_ERROR = -1,
 } pc_msg_rx_result_t;
 
@@ -203,7 +206,7 @@ typedef struct {
 typedef struct {
     pc_config_t config;                    /* PC_MSG_RX_CONFIG */
     uint8_t challenge[PC_CHALLENGE_LEN];   /* PC_MSG_RX_CHALLENGE */
-    pc_update_begin_t begin;               /* PC_MSG_RX_UPDATE_BEGIN */
+    pc_update_begin_t begin;               /* PC_MSG_RX_UPDATE_BEGIN, _BEGIN_BOOTLOADER */
     pc_update_data_t data;                 /* PC_MSG_RX_UPDATE_DATA */
 } pc_host_msg_t;
 

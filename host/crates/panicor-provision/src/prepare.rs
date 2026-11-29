@@ -89,6 +89,39 @@ pub fn create_signing_keys(dir: &Path, backup: &Path) -> Result<(String, String)
     Ok((digests[0].clone(), digests[1].clone()))
 }
 
+/// Sign a bootloader for this host's dongles: with the host key and, if given, the backup
+/// key (both digests are burnt on its dongles, so both must sign: C30c). Returns the signed
+/// image.
+pub fn sign_bootloader(dir: &Path, backup: Option<&Path>, unsigned: &Path, out: &Path) -> Result<Vec<u8>, String> {
+    let espsecure = need_tool("espsecure")?;
+    let key = dir.join(SIGNING_KEY);
+    if !key.exists() {
+        return Err(format!("no signing key {}", key.display()));
+    }
+    let mut args = vec!["sign_data".to_string(), "--version".into(), "2".into(), "--keyfile".into(), key.display().to_string()];
+    if let Some(b) = backup {
+        if !b.exists() {
+            return Err(format!("backup key {} not there: plug in its medium", b.display()));
+        }
+        args.push(b.display().to_string());
+    }
+    let _ = fs::remove_file(out);
+    args.extend(["--output".into(), out.display().to_string(), unsigned.display().to_string()]);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run(&espsecure, &refs)?;
+    run(&espsecure, &["verify_signature", "--version", "2", "--keyfile", &key.display().to_string(), &out.display().to_string()])?;
+    fs::read(out).map_err(|e| format!("{}: {e}", out.display()))
+}
+
+/// How many Secure Boot keys this host's dongles trust (digests recorded by `signing-key`):
+/// every bootloader it sends must carry that many signatures. 1 without the record (a
+/// development host signing with one key).
+pub fn trusted_keys(dir: &Path) -> usize {
+    fs::read_to_string(dir.join(SIGNING_DIGESTS))
+        .map(|t| t.lines().filter(|l| l.starts_with("host ") || l.starts_with("backup ")).count().max(1))
+        .unwrap_or(1)
+}
+
 /// The image set to flash: (offset, file) from `flash.txt`, checked.
 pub fn manifest(images: &Path) -> Result<Vec<(u32, PathBuf)>, String> {
     let m = images.join(MANIFEST);

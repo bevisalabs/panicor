@@ -144,6 +144,7 @@ const FROZEN: &[(&str, &str)] = &[
     ("msg_update_data", "13f8d002000025000000303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f50515253540000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"),
     ("msg_update_end", "140400000000"),
     ("msg_update_ack", "040802000000f5020000"),
+    ("msg_update_begin_bootloader", "172800b0000002000000a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf"),
 ];
 
 #[test]
@@ -183,6 +184,9 @@ fn update_mode_is_frozen() {
     };
     assert_eq!(msg("msg_update_state"), Message::UpdateState(want.clone()));
     assert_eq!(Message::UpdateState(want).encode(), parse_hex(FROZEN.iter().find(|(n, _)| *n == "msg_update_state").unwrap().1).unwrap());
+    let bl = Message::UpdateBeginBootloader { size: 45056, version: 2, sha256: std::array::from_fn(|i| 0xA0 + i as u8) };
+    assert_eq!(msg("msg_update_begin_bootloader"), bl);
+    assert_eq!(bl.encode(), vector("msg_update_begin_bootloader"));
     assert_eq!(Message::UpdateQuery.encode(), parse_hex(FROZEN[2].1).unwrap());
     assert_eq!(Message::UpdateConfirm.encode(), parse_hex(FROZEN[3].1).unwrap());
 }

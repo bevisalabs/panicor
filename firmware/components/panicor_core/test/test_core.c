@@ -284,6 +284,7 @@ static void test_update_mode_frozen(void)
         {"msg_update_data", "13f8d002000025000000303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f50515253540000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"},
         {"msg_update_end", "140400000000"},
         {"msg_update_ack", "040802000000f5020000"},
+        {"msg_update_begin_bootloader", "172800b0000002000000a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf"},
     };
     uint8_t g[300], v[300];
     for (size_t i = 0; i < sizeof(golden) / sizeof(golden[0]); i++) {
@@ -315,6 +316,10 @@ static void test_update_mode_frozen(void)
     n = load_vector("msg_update_confirm", v, sizeof(v));
     pc_msg_rx_init(&rx);
     CHECK(pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_UPDATE_CONFIRM);
+    n = load_vector("msg_update_begin_bootloader", v, sizeof(v));
+    pc_msg_rx_init(&rx);
+    CHECK(pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_UPDATE_BEGIN_BOOTLOADER);
+    CHECK(hm.begin.size == 45056 && hm.begin.secure_version == 2 && hm.begin.sha256[0] == 0xA0);
 
     /* STATE and the confirm ACK, byte for byte */
     pc_update_state_t st = {.app_secure_version = 2, .efuse_secure_version = 1, .bootloader_version = 1,

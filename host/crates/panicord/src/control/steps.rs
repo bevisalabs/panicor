@@ -30,6 +30,7 @@ pub enum Action {
     Init,
     SigningKey,
     Prepare,
+    UpdateBootloader,
     Enroll,
     Reconfirm,
     CreateConfig,
@@ -104,6 +105,13 @@ pub fn build(f: &Facts, env: &Env) -> Vec<Step> {
         ..step("enroll", "Device", "Enrol the dongle", if enrolled { State::Done } else if ok("pki") { State::Open } else { State::Blocked("host identity first".into()) },
             "Pins the dongle (identity and epoch), writes the device record, takes the printed configuration into panicor.toml and installs the printed udev rule (/dev/panicor).",
             format!("panicor-provision enroll --dir {dir} --port PORT"), Action::Enroll)
+    });
+    v.push(Step {
+        danger: Some("A power loss while the dongle copies the new bootloader (about half a second) leaves it unbootable FOR GOOD: the ESP32-H2 has no recovery bootloader. Keep the machine on mains power and the dongle plugged in.".into()),
+        ..step("update_bootloader", "Device", "Update the dongle's bootloader (risky)",
+            if enrolled && have_key { State::Info } else { State::Blocked("enrolled dongle and signing keys first".into()) },
+            "Only when a release fixes the bootloader: signed with this host's key and the backup key (both trusted by the dongle), sent in the update mode, checked as a bootloader by the dongle, then copied over its old one. Never older than the one this host installed.",
+            format!("panicor-provision update-bootloader --dir {dir} --port PORT --image /usr/share/panicor/firmware/bootloader.bin --backup /media/STICK/panicor-backup-key.pem"), Action::UpdateBootloader)
     });
     let refused = f.config.as_ref().and_then(|c| {
         let id = c.device_identity().ok()?;
@@ -328,6 +336,18 @@ pub fn run(s: &Step, env: &Env, f: &Facts, io: &mut Io) -> Result<String, String
             let mut a = vec!["panicor-provision".to_string(), "prepare".into(), "--dir".into(), "/etc/panicor".into(), "--port".into(), port, "--backup".into(), backup];
             if !images.is_empty() {
                 a.extend(["--images".into(), images]);
+            }
+            run_cmd(io, &a)
+        }
+        Action::UpdateBootloader => {
+            let port = io.ask("Dongle port [/dev/panicor]: ").map_err(|e| e.to_string())?;
+            let port = if port.is_empty() { "/dev/panicor".to_string() } else { port };
+            let image = io.ask("Bootloader image [/usr/share/panicor/firmware/bootloader.bin]: ").map_err(|e| e.to_string())?;
+            let image = if image.is_empty() { "/usr/share/panicor/firmware/bootloader.bin".to_string() } else { image };
+            let backup = io.ask("Backup key file (its medium plugged in): ").map_err(|e| e.to_string())?;
+            let mut a = vec!["panicor-provision".to_string(), "update-bootloader".into(), "--dir".into(), "/etc/panicor".into(), "--port".into(), port, "--image".into(), image];
+            if !backup.is_empty() {
+                a.extend(["--backup".into(), backup]);
             }
             run_cmd(io, &a)
         }

@@ -5,7 +5,10 @@
  * restarts the device with the same emulated flash ($PANICOR_SIM_FLASH).
  *   PANICOR_SIM_SLOT_SIZE        update slot size (default 0x1C0000)
  *   PANICOR_SIM_SECURE_VERSION   secure version of the "running" image (default 0)
- *   PANICOR_SIM_PENDING          set: this boot is a freshly updated image */
+ *   PANICOR_SIM_PENDING          set: this boot is a freshly updated image
+ *   PANICOR_SIM_BOOTLOADER_VERSION  version of the "running" bootloader (default 1)
+ *   PANICOR_SIM_BOOTLOADER_OUT   a bootloader update is written there (and checked like on the
+ *                                chip: magic 0xE9, bootloader description 0x50 + version) */
 #include "update.h"
 
 #include <stdio.h>
@@ -20,6 +23,8 @@ static const char *TAG = "update-sim";
 
 static uint8_t *s_img;
 static uint32_t s_size, s_written, s_secver;
+static bool s_bootloader;
+static bool s_pending;
 static uint8_t s_sha[32];
 
 static uint32_t env_u32(const char *name, uint32_t def)
@@ -40,13 +45,34 @@ void update_abort(void)
     s_size = s_written = 0;
 }
 
+static uint8_t begin(const pc_update_begin_t *b, bool bootloader);
+
 uint8_t update_begin(const pc_update_begin_t *b)
+{
+    return begin(b, false);
+}
+
+uint8_t update_begin_bootloader(const pc_update_begin_t *b)
+{
+    if (s_pending) {
+        return PC_UPDATE_NOT_NOW;
+    }
+    if (b->size == 0 || b->size > 0x10000) {
+        return PC_UPDATE_TOO_LARGE;
+    }
+    if (b->secure_version < env_u32("PANICOR_SIM_BOOTLOADER_VERSION", 1)) {
+        return PC_UPDATE_OLDER_VERSION;
+    }
+    return begin(b, true);
+}
+
+static uint8_t begin(const pc_update_begin_t *b, bool bootloader)
 {
     update_abort();
     if (b->size == 0 || b->size > env_u32("PANICOR_SIM_SLOT_SIZE", 0x1C0000)) {
         return PC_UPDATE_TOO_LARGE;
     }
-    if (b->secure_version < env_u32("PANICOR_SIM_SECURE_VERSION", 0)) {
+    if (!bootloader && b->secure_version < env_u32("PANICOR_SIM_SECURE_VERSION", 0)) {
         return PC_UPDATE_OLDER_VERSION;
     }
     s_img = malloc(b->size);
@@ -55,6 +81,7 @@ uint8_t update_begin(const pc_update_begin_t *b)
     }
     s_size = b->size;
     s_secver = b->secure_version;
+    s_bootloader = bootloader;
     memcpy(s_sha, b->sha256, sizeof(s_sha));
     ESP_LOGI(TAG, "update: %u bytes, secure version %u", (unsigned)s_size, (unsigned)s_secver);
     return PC_UPDATE_OK;
@@ -93,6 +120,26 @@ uint8_t update_finish(void)
     }
     /* esp_image_header_t magic 0xE9, first segment header (8 bytes), esp_app_desc_t at 32:
      * magic 0xABCD5432, secure_version. */
+    if (s_bootloader) {
+        /* esp_bootloader_desc_t at 32: magic byte 0x50, version at 36 */
+        if (s_size < 40 || s_img[0] != 0xE9 || s_img[32] != 0x50 || le32(s_img + 36) != s_secver) {
+            ESP_LOGW(TAG, "bootloader rejected (format or version)");
+            update_abort();
+            return PC_UPDATE_IMAGE_REJECTED;
+        }
+        const char *bo = getenv("PANICOR_SIM_BOOTLOADER_OUT");
+        FILE *f = bo ? fopen(bo, "wb") : NULL;
+        if (!f || fwrite(s_img, 1, s_size, f) != s_size) {
+            if (f) {
+                fclose(f);
+            }
+            update_abort();
+            return PC_UPDATE_FLASH_ERROR;
+        }
+        fclose(f);
+        ESP_LOGW(TAG, "bootloader %u installed", (unsigned)s_secver);
+        return PC_UPDATE_OK;
+    }
     if (s_size < 40 || s_img[0] != 0xE9 || le32(s_img + 32) != 0xABCD5432u || le32(s_img + 36) != s_secver) {
         ESP_LOGW(TAG, "image rejected (format or secure version)");
         update_abort();
@@ -121,7 +168,6 @@ void update_reboot(void)
     _exit(0);
 }
 
-static bool s_pending;
 
 static bool s_self_check_ok;
 
@@ -157,7 +203,7 @@ void update_fill_state(pc_update_state_t *s)
     strncpy(s->project, "panicor", sizeof(s->project) - 1);
     s->app_secure_version = env_u32("PANICOR_SIM_SECURE_VERSION", 0);
     s->efuse_secure_version = env_u32("PANICOR_SIM_SECURE_VERSION", 0);
-    s->bootloader_version = 1;
+    s->bootloader_version = env_u32("PANICOR_SIM_BOOTLOADER_VERSION", 1);
     s->pending = s_pending;
     s->self_check_ok = s_self_check_ok;
 }

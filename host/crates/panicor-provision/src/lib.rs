@@ -521,7 +521,6 @@ pub fn send_update<F: Read + Write + AsRawFd>(
     img: &[u8],
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<ImageInfo, String> {
-    use panicor_proto::app::update as u;
     let info = image_info(img)?;
     if info.project != "panicor" {
         return Err(format!("image is for project {:?}, not panicor", info.project));
@@ -533,8 +532,23 @@ pub fn send_update<F: Read + Write + AsRawFd>(
     let mut s = Session::connect_update(io, tls, Instant::now() + TIMEOUT).map_err(|e| e.to_string())?;
     let state = query_state(&mut s)?;
     if state.project != "panicor" {
+        s.close();
         return Err(format!("the dongle runs project {:?}", state.project));
     }
+    let begin = Message::UpdateBegin { size: info.size, secure_version: info.secure_version, sha256: info.sha256 };
+    transfer(&mut s, begin, img, progress)?;
+    Ok(info)
+}
+
+/// UPDATE_BEGIN(_BOOTLOADER), the windowed chunks, UPDATE_END; then the session is closed.
+fn transfer<F: Read + Write + AsRawFd>(
+    s: &mut Session<F>,
+    begin: Message,
+    img: &[u8],
+    progress: &mut dyn FnMut(u32, u32),
+) -> Result<(), String> {
+    use panicor_proto::app::update as u;
+    let size = img.len() as u32;
     let ack = |s: &mut Session<F>, stage: u8, wait: Duration| -> Result<u32, String> {
         match s.recv(Instant::now() + wait).map_err(|e| e.to_string())? {
             Message::UpdateAck { stage: st, status, offset } if st == stage => {
@@ -547,9 +561,8 @@ pub fn send_update<F: Read + Write + AsRawFd>(
             other => Err(format!("unexpected answer: {other:?}")),
         }
     };
-    s.send(&Message::UpdateBegin { size: info.size, secure_version: info.secure_version, sha256: info.sha256 })
-        .map_err(|e| e.to_string())?;
-    ack(&mut s, u::STAGE_BEGIN, TIMEOUT)?;
+    s.send(&begin).map_err(|e| e.to_string())?;
+    ack(s, u::STAGE_BEGIN, TIMEOUT)?;
     let chunks: Vec<&[u8]> = img.chunks(u::CHUNK).collect();
     let (mut sent, mut acked) = (0usize, 0usize);
     while acked < chunks.len() {
@@ -558,19 +571,141 @@ pub fn send_update<F: Read + Write + AsRawFd>(
             s.send(&Message::UpdateData { offset, data: chunks[sent].to_vec() }).map_err(|e| e.to_string())?;
             sent += 1;
         }
-        let at = ack(&mut s, u::STAGE_DATA, TIMEOUT)?;
+        let at = ack(s, u::STAGE_DATA, TIMEOUT)?;
         acked += 1;
         let want = (acked * u::CHUNK).min(img.len()) as u32;
         if at != want {
             return Err(format!("device is at offset {at}, expected {want}"));
         }
-        progress(at, info.size);
+        progress(at, size);
     }
     s.send(&Message::UpdateEnd).map_err(|e| e.to_string())?;
-    // the device checks the hash and the image (with Secure Boot: the signature) now
-    ack(&mut s, u::STAGE_END, Duration::from_secs(30))?;
+    // the device checks the hash and the image (with Secure Boot: the signature) now; a
+    // bootloader is also copied over offset 0 before the answer
+    ack(s, u::STAGE_END, Duration::from_secs(30))?;
     s.close();
+    Ok(())
+}
+
+/// A bootloader image (PLAN.md C30c): ESP image magic, `esp_bootloader_desc_t` (magic 0x50)
+/// at offset 32 with its version at 36, at most the bootloader region (64 KB), and the
+/// number of Secure Boot v2 signature blocks at its end.
+#[derive(Debug, Clone)]
+pub struct BootloaderInfo {
+    pub size: u32,
+    pub version: u32,
+    pub signatures: usize,
+    pub sha256: [u8; 32],
+}
+
+pub const BOOTLOADER_MAX: usize = 0x10000;
+
+pub fn bootloader_info(img: &[u8]) -> Result<BootloaderInfo, String> {
+    if img.len() < 40 + 80 || img[0] != 0xE9 || img[32] != 0x50 {
+        return Err("not an ESP-IDF bootloader image (magic 0xE9, description 0x50)".into());
+    }
+    if img.len() > BOOTLOADER_MAX {
+        return Err(format!("bootloader of {} bytes does not fit the 64 KB region", img.len()));
+    }
+    // Secure Boot v2: up to 3 signature blocks of 1216 bytes (magic 0xE7, version 0x02) in
+    // the sector after the 4 KB-aligned image
+    let mut signatures = 0;
+    let start = img.len().saturating_sub(4096) / 4096 * 4096;
+    for i in 0..3 {
+        let o = start + i * 1216;
+        if o + 2 <= img.len() && img[o] == 0xE7 && img[o + 1] == 0x02 {
+            signatures += 1;
+        } else {
+            break;
+        }
+    }
+    Ok(BootloaderInfo {
+        size: img.len() as u32,
+        version: u32::from_le_bytes(img[36..40].try_into().expect("4")),
+        signatures,
+        sha256: ring::digest::digest(&ring::digest::SHA256, img).as_ref().try_into().expect("32"),
+    })
+}
+
+/// Send a bootloader in the update mode. `min_signatures`: refuse an image with fewer
+/// Secure Boot signatures (a host with a backup key signs with both, so slot 0 can be revoked
+/// later without leaving the bootloader unverifiable). Returns once the device has written it
+/// over offset 0 (it reboots).
+pub fn send_bootloader<F: Read + Write + AsRawFd>(
+    dir: &Path,
+    record_dir: &Path,
+    identity: &[u8; 32],
+    io: Framed<F>,
+    img: &[u8],
+    min_signatures: usize,
+    progress: &mut dyn FnMut(u32, u32),
+) -> Result<BootloaderInfo, String> {
+    let info = bootloader_info(img)?;
+    if info.signatures < min_signatures {
+        return Err(format!("the bootloader carries {} signature(s), this host needs {min_signatures}", info.signatures));
+    }
+    let host = host_identity(dir)?;
+    let record = Record::load(record_dir, identity)?;
+    if record.bootloader_version > info.version {
+        return Err(format!(
+            "bootloader version {} is older than the {} this host installed on the dongle",
+            info.version, record.bootloader_version
+        ));
+    }
+    let tls = client_config(&host, *identity, EpochPin::Expect(record.epoch)).map_err(|e| e.to_string())?;
+    let mut s = Session::connect_update(io, tls, Instant::now() + TIMEOUT).map_err(|e| e.to_string())?;
+    let state = query_state(&mut s)?;
+    let refusal = if state.pending {
+        Some("the dongle runs an unconfirmed firmware update: confirm it first".to_string())
+    } else if state.bootloader_version > info.version {
+        Some(format!("the dongle runs bootloader {}, newer than {}", state.bootloader_version, info.version))
+    } else {
+        None
+    };
+    if let Some(r) = refusal {
+        s.close();
+        return Err(r);
+    }
+    let begin = Message::UpdateBeginBootloader { size: info.size, version: info.version, sha256: info.sha256 };
+    transfer(&mut s, begin, img, progress)?;
     Ok(info)
+}
+
+/// After the reboot with the new bootloader: the dongle must report it, with the boot of the
+/// update (+1) and nothing else changed. The version is recorded: this host never installs an
+/// older one afterwards.
+pub fn confirm_bootloader<F: Read + Write + AsRawFd>(
+    dir: &Path,
+    record_dir: &Path,
+    identity: &[u8; 32],
+    io: Framed<F>,
+    version: u32,
+) -> Result<Record, String> {
+    let host = host_identity(dir)?;
+    let mut record = Record::load(record_dir, identity)?;
+    let tls = client_config(&host, *identity, EpochPin::Expect(record.epoch)).map_err(|e| e.to_string())?;
+    let mut s = Session::connect_update(io, tls, Instant::now() + TIMEOUT).map_err(|e| e.to_string())?;
+    let st = query_state(&mut s)?;
+    s.close();
+    let expected_boot = record.boot_count + 1;
+    if st.boot_count != expected_boot || st.tamper_count != record.tamper_count || st.chain != record.chain {
+        return Err(format!(
+            "device state after the bootloader update is not explained by it (boot {} expected {}, tamper {} recorded {}): \
+             check the device, then `panicor-provision reconfirm`",
+            st.boot_count, expected_boot, st.tamper_count, record.tamper_count
+        ));
+    }
+    let counters = DeviceCounters { boot_count: st.boot_count, session_count: st.session_count, tamper_count: st.tamper_count, flags: st.flags };
+    let chain = record.chain;
+    record.accept(&counters, chain);
+    if st.bootloader_version != version {
+        record.store(record_dir)?;
+        return Err(format!("the dongle reports bootloader {}, not {version}", st.bootloader_version));
+    }
+    record.bootloader_version = version;
+    record.store(record_dir)?;
+    record.log(record_dir, &format!("bootloader {version} installed: boot {}", record.boot_count));
+    Ok(record)
 }
 
 /// UPDATE_QUERY -> UPDATE_STATE in an update-mode session.
