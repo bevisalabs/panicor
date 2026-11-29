@@ -27,8 +27,9 @@ CONFIG_NVS_SEC_KEY_PROTECT_USING_FLASH_ENC=y
 
 # Anti-rollback (TODO-SEC 7): an image runs only if its secure version is at least the
 # eFuse value; confirming an image with a higher version burns it (16 raises on the H2).
+# 1 since 2026-11-29 (the H2 devkit has SECURE_VERSION 1 burnt): raise it only for security fixes.
 CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=y
-CONFIG_BOOTLOADER_APP_SECURE_VERSION=0
+CONFIG_BOOTLOADER_APP_SECURE_VERSION=1
 
 # Larger bootloader with Secure Boot and flash encryption.
 CONFIG_PARTITION_TABLE_OFFSET=0x10000
