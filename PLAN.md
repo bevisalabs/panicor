@@ -890,6 +890,72 @@ flowchart LR
          d. [x] secure_version 0 -> 1 — **burnt** 2026-11-29; a version-0 image is then refused
             by the device (bootloader-side refusal not tested).
          Results into `docs/hardware-tests.md` sections 3 and 5.
+- [ ] C30. **Release lockdown of the H2** (requested 2026-11-29). Goal: close the paths by which
+      someone with USB access and time alone with the dongle can run their own code with the
+      device key: their own Secure Boot digest in a free key block, code loaded into RAM over
+      ROM download mode, JTAG, manually encrypted flash writes, switching flash encryption off.
+      After it, firmware arrives only as a signed update over the session; the only thing that
+      remains is hardware attacks (fault injection), the job of the tamper mesh and eFuse marker.
+      Two paths, each tested on its own board (three H2 devkits): A. this devkit (already Secure
+      Boot + flash encryption development) is moved to release; B. a blank devkit gets release on
+      its first boot. The third stays in development mode for debugging.
+      Facts from ESP-IDF 5.5.6 (read 2026-11-29):
+      - the bootloader burns the secure features (secure download mode, JTAG, aggressive revoke,
+        `DIS_DIRECT_BOOT`) only when it *enables* Secure Boot, so not again on board A;
+      - the app at start-up does **not** switch flash encryption from development to release: it
+        only logs "Device is not secure". `esp_flash_encryption_set_release_mode()` exists
+        (`CRYPT_CNT` -> 0b111, `DIS_DOWNLOAD_MANUAL_ENCRYPT`, `WR_DIS_CRYPT_CNT`, secure download
+        mode) but nothing calls it;
+      - the app at start-up revokes unused digest slots and write-protects the key purposes,
+        unless `SECURE_BOOT_ALLOW_UNUSED_DIGEST_SLOTS`; so a signed update with the release config
+        burns that on board A without a separate step. It has to be listed and confirmed like a
+        manual burn.
+  1. [ ] Release configuration: drop `SECURE_BOOT_ENABLE_AGGRESSIVE_KEY_REVOKE` (one signing key:
+         one failed check would brick the board), `BOOTLOADER_APP_SECURE_VERSION=1`, log level
+         decided (question 2), tamper eFuse marker on. `secure.sh build release` regenerates
+         `sdkconfig` like `dev`.
+  2. [ ] Optional backup signing key (question 1): second RSA-3072 key, kept offline; its digest goes
+         into KEY3 as `SECURE_BOOT_DIGEST1` *before* the unused slots are revoked, so losing the
+         primary key does not end updates.
+  3. [ ] Firmware: `secinfo_flags()` checked against the release eFuses (flags 2-4 really set after
+         the lockdown; JTAG flag = hard and soft disable). Host: `panicord` warns at every arm
+         when the release flags are missing (decided 2026-11-29: a warning, not a refusal).
+  4. [ ] `secure.sh lockdown` for board A: read-only eFuse summary, the exact list of fields to
+         burn, typed `burn`, then in this order:
+         a. while manual encryption is still allowed: write the signed release bootloader
+            (`--encrypt`, it cannot be updated later) and a signed release app;
+         b. (step 2) backup digest into KEY3;
+         c. revoke the unused digest slot(s), write-protect the key purposes;
+         d. JTAG: `DIS_PAD_JTAG`, `DIS_USB_JTAG`, `SOFT_DIS_JTAG` (or the HMAC variant, question 3);
+         e. flash encryption release: `SPI_BOOT_CRYPT_CNT` 0b111, `DIS_DOWNLOAD_MANUAL_ENCRYPT`,
+            `WR_DIS_CRYPT_CNT`;
+         f. last: `ENABLE_SECURITY_DOWNLOAD` (question 4); after it espefuse may only partly work,
+            so the summary afterwards comes from the device's STATUS flags.
+  5. [ ] Board A, each burn confirmed separately: run step 4; then a signed update works, an
+         unsigned/foreign one is refused, the dry run arms, STATUS shows secure boot, flash
+         encryption (release), JTAG disabled, secure download; `esptool load_ram`, flash read and
+         a plaintext write are refused; JTAG does not connect (OpenOCD, needs the libusb udev
+         rule). Bootloader-side anti-rollback: an old signed image in the other slot is refused at
+         boot.
+  6. [ ] Board B: `secure.sh flash-first release` on a blank devkit, first boot burns everything
+         (signing-key digest, XTS key, release, secure download, JTAG, revocations) - one
+         confirmation for the whole list; then the tests of step 5 and enrolment with the
+         `panicor-hw` PKI.
+  7. [ ] Docs: `docs/hardening.md` (board states, order, what cannot be undone, recovery = signed
+         update only), `docs/hardware-tests.md`, HISTORY, TODO-SEC.
+      Open questions:
+      1. A backup signing-key digest in KEY3 (recommended), or only the one key and both unused
+         slots revoked?
+      2. Logs in release: warning level (current release file) or info? Logs over USB-serial give
+         nothing an attacker can use beyond timing; they help when a locked board misbehaves.
+      3. JTAG: hard off (recommended for production), or soft-disabled with an HMAC key in KEY3/4
+         (`esp_hmac_jtag_enable`): our signed firmware can then open JTAG until the next reset when
+         given a token from the HMAC key. That is a debug door: whoever has the token gets the
+         device key's use. Only for board A, if at all.
+      4. Secure download mode (recovery of a bricked app partition via plaintext write is not
+         possible anyway in release) or download mode off completely (`DIS_DOWNLOAD_MODE`)?
+         Secure download keeps `esptool chip_id`/`get_security_info`.
+
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
       (check-in within an interval while armed, warning, grace period, then coordinated
