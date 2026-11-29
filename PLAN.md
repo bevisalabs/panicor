@@ -1081,6 +1081,39 @@ flowchart LR
   3. [ ] Host: minimum firmware and bootloader version per dongle in the device record;
          `panicord` refuses to arm below it (policy only: the versions are self-reported).
 
+- [ ] C32. **Port to ESP-IDF 6.1.1** (requested 2026-11-29; before the ESP32-C5 move, TODO.md).
+      Goal: the firmware (chip and Linux build) on ESP-IDF v6.1.1 (latest, 2026-11-16), with
+      the devkit already in use updated over the frozen update mode, nothing in its NVS or
+      eFuses lost. v6.1.1 is installed next to 5.5.6 (`~/esp/esp-idf-v6.1.1`, targets h2, c5, c6);
+      5.5.6 stays until the port is verified.
+      Impact from the migration guides (6.0, 6.1; read 2026-11-29):
+      - **mbedTLS 4, PSA Crypto first**: legacy hash APIs gone (`mbedtls_sha256` -> PSA),
+        `psa_crypto_init()` before any crypto, X.509 write and SSL APIs take the PSA RNG (new
+        prototypes), `esp_ecdsa_set_pk_context()` and friends removed: the eFuse ECDSA key
+        becomes a PSA opaque key (`esp_ecdsa_opaque_key_t`, `psa_import_key`). Touches
+        keystore_ecdsa.c, epoch.c (EK issuance, SKID/AKID), session.c (TLS server, chain), challenge.c
+        (EK signatures), provision.c (certificate checks), update_ota.c (SHA-256).
+      - NVS: HMAC-based NVS encryption becomes the default with flash encryption on the H2;
+        keep `CONFIG_NVS_SEC_KEY_PROTECT_USING_FLASH_ENC=y` (the devkit's keys are in nvs_keys).
+      - Build: warnings are errors by default, orphan sections are link errors, GCC 15,
+        Picolibc instead of Newlib, `driver` no longer pulls esp_driver_* in, driver headers no
+        longer include FreeRTOS, FreeRTOS compatibility functions removed.
+      - Not in the guides, to check in the v6.1.1 source: whether a 6.1 app boots under the
+        devkit's 5.5.6 bootloader (Secure Boot v2 + flash encryption) - if not, the bootloader
+        update (C30c) comes first, signed with the project key; esptool v5 command names in
+        secure.sh/prepare; the Linux target.
+  1. [ ] Inventory: build chip and Linux firmware with 6.1.1 unchanged, collect every error.
+  2. [ ] Bootloader/app compatibility across 5.5 -> 6.1 from the source (image format, app
+         descriptor, MMU page size, Secure Boot verification).
+  3. [ ] Port the crypto to PSA (one module at a time, interop after each): SHA-256, RNG, EK
+         issuance, TLS server, eFuse key as opaque key. The wire format stays byte-for-byte (the
+         golden vectors and interop prove it).
+  4. [ ] The rest of the build errors; `secure.sh`, `prepare` for esptool v5.
+  5. [ ] Tests: C core, interop (Linux build on 6.1.1), then the devkit: app update over the update
+         mode from the 5.5.6 firmware (bootloader first if step 2 says so); dry run arms; the old
+         NVS (identity, epoch, chain) still accepted by the host without re-enrolment.
+      Open question: keep 5.5.6 as a fallback build for a while, or switch at once?
+
 - [ ] C31. **Logs only to the host on release boards** (requested 2026-11-29, not started; waits
       for confirmation). Today: ESP-IDF console on UART0 (devkit GPIO24 TX; on the PCB a pin of
       the module), info level in development, warning in release; the ROM and the bootloader

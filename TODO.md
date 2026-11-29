@@ -3,6 +3,13 @@
 Open points that are not security findings (those are in `TODO-SEC.md`) and not yet a plan
 step in `PLAN.md`.
 
+- **ESP32-C5 will most probably replace the H2** (noted 2026-11-29, user): it has features we
+  want; ESP-IDF 5.5.6 `soc_caps.h` already shows a recovery bootloader in ROM
+  (`SOC_RECOVERY_BOOTLOADER_SUPPORTED`: a failed bootloader update no longer bricks it) and
+  bootloader anti-rollback (`SOC_BOOTLOADER_ANTI_ROLLBACK_SUPPORTED`); it is also in the list of
+  chips with the ECDSA peripheral. To check on ESP-IDF 6.1 before the move: ECDSA with eFuse keys
+  (P-256), USB-Serial-JTAG, Secure Boot schemes, flash encryption, eFuse layout (key blocks,
+  SECURE_VERSION width), current draw, module size. Comes after the ESP-IDF 6.x port (PLAN.md C32).
 - **ESP32-C6 instead of the H2: is there a benefit?** (noted 2026-11-28, later) Compare on the
   devkits: TLS handshake and arming time (H2: 1.4 s, of which ~400 ms TLS), telemetry CPU
   headroom at 100 Hz, current draw, key storage (the C6 has no ECDSA peripheral: software key
