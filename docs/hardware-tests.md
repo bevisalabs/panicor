@@ -163,6 +163,7 @@ H2 devkit 10:51:DB:60:C4:58, `firmware/tools/secure.sh flash-first dev`:
 | 3 | Update with an unsigned image | refused after the transfer: image rejected |
 | 4 | Update signed with a foreign RSA-3072 key | refused: image rejected |
 | 5 | Update signed with the project key | pass: 528 KB in 17 s, rebooted, confirmed, record boot +1, arms |
+| 7 | Anti-rollback: signed image with secure version 1, confirmed | SECURE_VERSION 0 -> 1 burnt; a signed version-0 image then refused in UPDATE_BEGIN ("older security version"); dry run arms. Bootloader-side refusal (a version-0 image flashed over USB) not tested |
 | 6 | Unconfirmed update (dev layout, before Secure Boot) | rolled back at the next reset (`otadata`: new slot ABORTED, old VALID) |
 
 Open: the first signed update right after two refused ones timed out once (12.7 s, no

@@ -2,6 +2,21 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2026-11-29 — Signed firmware updates and anti-rollback; Secure Boot tested (PLAN C29, TODO-SEC 7)
+
+**Before:** a released dongle could never be updated (no update path), so a security fix
+meant a new dongle; Secure Boot would have accepted any older image signed with the project
+key (TODO-SEC 7). The Secure Boot / flash encryption procedure was documented but never run.
+
+**Now:** updates only inside an authenticated session with the pinned host
+(`panicor-provision update`, protocol v6); the device checks size, SHA-256, the image and, with
+Secure Boot, its signature against the burnt digest; images below the running or eFuse secure
+version are refused (`BOOTLOADER_APP_ANTI_ROLLBACK`). A new image is kept only after an
+accepted session within 60 s, otherwise rolled back. The host accepts exactly the update's
+power-up, nothing more. Verified on the H2 devkit in development mode: unsigned and
+foreign-key images refused, a signed one accepted, SECURE_VERSION 0 -> 1 burnt and a version-0
+image refused. Partition table: two OTA slots instead of the factory slot.
+
 ## 2026-11-27 — Coordinated reboot/power-off; every orderly shutdown ends with the key wipe (PLAN C20-C22)
 
 **Before:** a planned reboot while armed had to be preceded by `systemctl stop panicord`

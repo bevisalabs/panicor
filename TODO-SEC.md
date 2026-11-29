@@ -92,12 +92,15 @@ not wipe the dm-crypt key.
 - A failed arming leaves the machine unprotected: needs a loud notification, not only a log
   line.
 
-## 7. Firmware rollback — open
+## 7. Firmware rollback — done (PLAN C29, 2026-11-29)
 
 **Attack.** Secure Boot accepts every image signed with our key, including old versions
 with known bugs.
 
 **Fix.** `CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK` with the secure-version eFuse.
+
+**Done.** Secure configurations enable it; the device also refuses an older image in
+UPDATE_BEGIN. Verified on the H2 devkit: SECURE_VERSION 0 -> 1, a version-0 image refused.
 
 ## Accepted / out of scope
 

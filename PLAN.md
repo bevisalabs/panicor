@@ -834,7 +834,7 @@ flowchart LR
          the way: `usb_link_send` could never send a full link frame (5 + 1024 bytes > the
          1024-byte USB-Serial-JTAG ring, all-or-nothing writes): the larger certificate record
          broke the TLS handshake on hardware; writes are now chunked (512 bytes).
-- [ ] C29. **Signed firmware updates, anti-rollback, release script, then Secure Boot and
+- [x] C29. **Signed firmware updates, anti-rollback, release script, then Secure Boot and
       flash encryption on the H2 devkit in development mode** (requested 2026-11-29). Goal: a
       dongle with Secure Boot v2 and flash encryption can still be updated, only with images
       signed by the project key, never back to an older security version; the irreversible
@@ -878,7 +878,7 @@ flowchart LR
   8. [x] Tests: unit (update state machine, image header parsing), simulator (update accepted,
          wrong hash / too large / older version / while armed refused), interop (update over the
          pty into the stub slot), host test of the record handling across the update boot.
-  9. [ ] H2 devkit, in this order, each burn confirmed separately:
+  9. [x] H2 devkit, in this order, each burn confirmed separately:
          a. [x] erase-flash, OTA layout, re-enrol (no burn): OTA update with an unsigned dev image
             (2026-11-29: 465 KB in 14 s, confirmed, record boot +1; an unconfirmed image was
             rolled back at the next reset). Found and fixed: task watchdog during a steady
@@ -887,8 +887,8 @@ flowchart LR
             Boot digest (KEY1), flash encryption key (KEY2), `SPI_BOOT_CRYPT_CNT` 1,
             `DIS_DIRECT_BOOT` (docs/hardware-tests.md);
          c. [x] signed update over the link works, an unsigned or foreign-key image is refused;
-         d. secure_version 0 -> 1 — **burns** one `SECURE_VERSION` bit; a version-0 image is
-            then refused (by the device and by the bootloader).
+         d. [x] secure_version 0 -> 1 — **burnt** 2026-11-29; a version-0 image is then refused
+            by the device (bootloader-side refusal not tested).
          Results into `docs/hardware-tests.md` sections 3 and 5.
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
