@@ -896,9 +896,11 @@ flowchart LR
       ROM download mode, JTAG, manually encrypted flash writes, switching flash encryption off.
       After it, firmware arrives only as a signed update over the session; the only thing that
       remains is hardware attacks (fault injection), the job of the tamper mesh and eFuse marker.
-      Two paths, each tested on its own board (three H2 devkits): A. this devkit (already Secure
-      Boot + flash encryption development) is moved to release; B. a blank devkit gets release on
-      its first boot. The third stays in development mode for debugging.
+      Decided 2026-11-29: the current devkit (Secure Boot + flash encryption development) stays
+      in development mode; release is done on another, blank H2 devkit on its first boot (path
+      B). Moving a development board to release (path A, steps 4-5) only if needed later. The
+      release board must stay updatable forever: no aggressive revoke, a backup signing key
+      (question 1), secure-version raises only for security fixes (16 in total).
       Facts from ESP-IDF 5.5.6 (read 2026-11-29):
       - the bootloader burns the secure features (secure download mode, JTAG, aggressive revoke,
         `DIS_DIRECT_BOOT`) only when it *enables* Secure Boot, so not again on board A;
@@ -948,10 +950,10 @@ flowchart LR
          slots revoked?
       2. Logs in release: warning level (current release file) or info? Logs over USB-serial give
          nothing an attacker can use beyond timing; they help when a locked board misbehaves.
-      3. JTAG: hard off (recommended for production), or soft-disabled with an HMAC key in KEY3/4
+      3. **Answered 2026-11-29: JTAG hard off.** (Was: or soft-disabled with an HMAC key in KEY3/4
          (`esp_hmac_jtag_enable`): our signed firmware can then open JTAG until the next reset when
          given a token from the HMAC key. That is a debug door: whoever has the token gets the
-         device key's use. Only for board A, if at all.
+         device key's use.)
       4. Secure download mode (recovery of a bricked app partition via plaintext write is not
          possible anyway in release) or download mode off completely (`DIS_DOWNLOAD_MODE`)?
          Secure download keeps `esptool chip_id`/`get_security_info`.
