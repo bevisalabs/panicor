@@ -943,14 +943,23 @@ flowchart LR
          (signing-key digest, XTS key, release, secure download, JTAG, revocations) - one
          confirmation for the whole list; then the tests of step 5 and enrolment with the
          `panicor-hw` PKI.
-  7. [ ] Docs: `docs/hardening.md` (board states, order, what cannot be undone, recovery = signed
+  7. [ ] CA split (decided 2026-11-29): a board that can be debugged must never be trusted by a
+         production host. The existing CA in `~/.local/share/panicor-hw` becomes the
+         **development CA** (this devkit stays enrolled there, no re-enrolment). Production CAs
+         are created per host and named after it: `panicor-provision init` takes `--ca-name`
+         (default: the hostname), CN `panicor CA <name>`, and writes the role (`dev` |
+         `release`) next to the CA. Enrolment into a `release` CA requires the release flags in
+         STATUS (secure boot, flash encryption release, JTAG disabled, download mode restricted);
+         a `dev` CA enrols anything and its host config says so (`panicord` warns at every arm).
+  8. [ ] Docs: `docs/hardening.md` (board states, order, what cannot be undone, recovery = signed
          update only), `docs/hardware-tests.md`, HISTORY, TODO-SEC.
       Open questions:
       1. A backup signing-key digest in KEY3 (recommended), or only the one key and both unused
          slots revoked?
       2. Logs in release: warning level (current release file) or info? Logs over USB-serial give
          nothing an attacker can use beyond timing; they help when a locked board misbehaves.
-      3. **Answered 2026-11-29: JTAG hard off.** (Was: or soft-disabled with an HMAC key in KEY3/4
+      3. **Answered 2026-11-29: JTAG hard off on the release variant** (development boards keep it,
+         they are only trusted by the development CA). (Was: or soft-disabled with an HMAC key in KEY3/4
          (`esp_hmac_jtag_enable`): our signed firmware can then open JTAG until the next reset when
          given a token from the HMAC key. That is a debug door: whoever has the token gets the
          device key's use.)
