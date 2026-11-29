@@ -912,13 +912,20 @@ flowchart LR
         unless `SECURE_BOOT_ALLOW_UNUSED_DIGEST_SLOTS`; so a signed update with the release config
         burns that on board A without a separate step. It has to be listed and confirmed like a
         manual burn.
-  1. [ ] Release configuration: drop `SECURE_BOOT_ENABLE_AGGRESSIVE_KEY_REVOKE` (one signing key:
-         one failed check would brick the board), `BOOTLOADER_APP_SECURE_VERSION=1`, log level
-         decided (question 2), tamper eFuse marker on. `secure.sh build release` regenerates
-         `sdkconfig` like `dev`.
-  2. [ ] Optional backup signing key (question 1): second RSA-3072 key, kept offline; its digest goes
-         into KEY3 as `SECURE_BOOT_DIGEST1` *before* the unused slots are revoked, so losing the
-         primary key does not end updates.
+  1. [x] Release configuration (2026-11-29): no aggressive revoke, `SECURE_DISABLE_ROM_DL_MODE`,
+         JTAG off (default), secure version 1, tamper eFuse marker on except on devkits
+         (`sdkconfig.defaults.devkit` now comes last: a loose GPIO13-14 wire would otherwise mark
+         a devkit for good). `sdkconfig.defaults.release-stage` keeps the download mode for the
+         first boot only, so its burns can be read back; the first `update release` burns
+         `DIS_DOWNLOAD_MODE` at app start-up. `secure.sh`: modes `release-stage`/`release`,
+         `PANICOR_ENV` (one settings file per board), `keygen backup`, bootloader signed with
+         both keys, flash-first refuses a one-key release bootloader unless
+         `PANICOR_NO_BACKUP_KEY=1`, `update release` asks before the download-mode burn. Both
+         release builds verified (config diff = download mode only, two bootloader signatures);
+         nothing flashed yet. `docs/hardening.md` "Release procedure for a blank board".
+  2. [x] Backup signing key support (question 1 still to decide): second RSA-3072 key, kept
+         offline; the bootloader carries its signature, so the first boot burns it as
+         `SECURE_BOOT_DIGEST1` before revoking the unused slot.
   3. [ ] Firmware: `secinfo_flags()` checked against the release eFuses (flags 2-4 really set after
          the lockdown; JTAG flag = hard and soft disable). Host: `panicord` warns at every arm
          when the release flags are missing (decided 2026-11-29: a warning, not a refusal).
@@ -948,7 +955,11 @@ flowchart LR
          **development CA** (this devkit stays enrolled there, no re-enrolment). Production CAs
          are created per host and named after it: `panicor-provision init` takes `--ca-name`
          (default: the hostname), CN `panicor CA <name>`, and writes the role (`dev` |
-         `release`) next to the CA. Enrolment into a `release` CA requires the release flags in
+         `release`) next to the CA.
+         [x] the name: `init --ca-name` (default hostname), `ca.name` next to the CA (absent:
+         "panicor CA", the CAs from before), asked in `panicorctl control` (Device -> Create the
+         host identity, default the hostname); tests: named CA enrols and arms, mutation-checked.
+         [ ] the role: enrolment into a `release` CA requires the release flags in
          STATUS (secure boot, flash encryption release, JTAG disabled, download mode restricted);
          a `dev` CA enrols anything and its host config says so (`panicord` warns at every arm).
   8. [ ] Docs: `docs/hardening.md` (board states, order, what cannot be undone, recovery = signed
@@ -956,16 +967,35 @@ flowchart LR
       Open questions:
       1. A backup signing-key digest in KEY3 (recommended), or only the one key and both unused
          slots revoked?
-      2. Logs in release: warning level (current release file) or info? Logs over USB-serial give
-         nothing an attacker can use beyond timing; they help when a locked board misbehaves.
+      2. Logs in release: moved to C31 (logs only to the host).
       3. **Answered 2026-11-29: JTAG hard off on the release variant** (development boards keep it,
          they are only trusted by the development CA). (Was: or soft-disabled with an HMAC key in KEY3/4
          (`esp_hmac_jtag_enable`): our signed firmware can then open JTAG until the next reset when
          given a token from the HMAC key. That is a debug door: whoever has the token gets the
          device key's use.)
-      4. Secure download mode (recovery of a bricked app partition via plaintext write is not
-         possible anyway in release) or download mode off completely (`DIS_DOWNLOAD_MODE`)?
-         Secure download keeps `esptool chip_id`/`get_security_info`.
+      4. **Answered 2026-11-29: download mode off completely** (`DIS_DOWNLOAD_MODE`), after a
+         `release-stage` first boot that keeps it for checking.
+
+- [ ] C31. **Logs only to the host on release boards** (requested 2026-11-29, not started; waits
+      for confirmation). Today: ESP-IDF console on UART0 (devkit GPIO24 TX; on the PCB a pin of
+      the module), info level in development, warning in release; the ROM and the bootloader
+      also print on USB-Serial-JTAG before the firmware (the host skips it). Goal: development
+      boards log as today, level adjustable; release boards print nothing anywhere and hand
+      their log only to the authenticated host.
+  1. [ ] Release: `ESP_CONSOLE_NONE`, bootloader log none, panic silent (as now). ROM prints off:
+         `BOOT_ROM_LOG_ALWAYS_OFF` (burns `UART_PRINT_CONTROL`) and
+         `DIS_USB_SERIAL_JTAG_ROM_PRINT` - two more irreversible bits, listed in the first-boot
+         burn list.
+  2. [ ] Firmware: `esp_log_set_vprintf` into a RAM ring buffer (also ESP-IDF's own messages),
+         level from Kconfig; nothing written to flash. Reset reason and the last panic reason
+         (RTC memory) kept for the next session.
+  3. [ ] Protocol v7: device -> host `LOG` message inside the TLS session (after STATUS, then
+         when there is something new, rate-limited behind telemetry); the host writes it to its
+         journal with the device id. Development builds keep the console in addition.
+  4. [ ] Tests: unit (ring buffer, truncation), simulator + interop (LOG reaches the journal,
+         never before the handshake), devkit: release-stage board prints nothing on UART/USB.
+      Open question: should the host also be able to raise the log level of a release board
+      for one session (a CONFIG field), or is the build level fixed?
 
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
