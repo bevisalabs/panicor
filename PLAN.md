@@ -1010,13 +1010,29 @@ flowchart LR
       the host signs before flashing or updating. Consequence: a dongle is updatable by its own
       host only; preparation and enrolment happen on (or with the key of) that host.
       Open: bootloader update (C30c).
-- [ ] C30c. **Bootloader update (proposal, not decided).** The H2 has no recovery bootloader and
+- [ ] C30c. **Bootloader update (decided 2026-11-29: yes, triggered from `panicorctl control`,
+      the risk of a power loss during the copy accepted).** The H2 has no recovery bootloader and
       no bootloader anti-rollback in ROM (ESP-IDF 5.5.6 `soc_caps.h`; only ESP32-C5/P4): an
       update writes a staging partition, checks the signature, then copies over offset 0 - a
       power loss during that copy (about 0.5 s) bricks a release board for good. If wanted:
       signed bootloader in the update session, the app refuses an older bootloader version
       (`esp_bootloader_get_description`), the host reports the running bootloader version and
-      can require a minimum.
+      can require a minimum. `control` only signs and sends a bootloader whose version is not
+      below the one this host deployed to the dongle (recorded in the device record).
+- [ ] C30d. **More anti-rollback steps and less downgrade material (proposal, not decided).**
+  1. [ ] Our own counter in the free key block KEY4 (purpose USER, 256 bits, never read- or
+         write-protected): the secure version is the number of set bits. Checked by *our
+         bootloader* (ESP-IDF `bootloader_components` hook, before the app is loaded: app
+         `secure_version` below the counter -> not booted, the other slot is tried) and by the
+         update path; burnt by the app when an update is confirmed. 256 steps; rooted in Secure
+         Boot because only a signed bootloader runs. ESP-IDF's 16-bit `SECURE_VERSION` stays as
+         a second check for the first 16 steps or is retired (to decide).
+  2. [ ] After a confirmed update, erase the inactive OTA slot: no older signed image left on
+         the chip that a flash-level attacker could select. `otadata` is plaintext in
+         `partitions.csv` (check whether ESP-IDF allows it encrypted); with the slot erased a
+         switch only leads to "no valid image".
+  3. [ ] Host: minimum firmware and bootloader version per dongle in the device record;
+         `panicord` refuses to arm below it (policy only: the versions are self-reported).
 
 - [ ] C31. **Logs only to the host on release boards** (requested 2026-11-29, not started; waits
       for confirmation). Today: ESP-IDF console on UART0 (devkit GPIO24 TX; on the PCB a pin of
