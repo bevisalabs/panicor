@@ -1004,8 +1004,12 @@ flowchart LR
          download mode disabled, identity key in eFuse). A `dev` CA arms anything and warns.
   5. [ ] Tests: simulator (release device enrols/arms; development device refused by a release
          CA and by panicord; dev CA warns), interop, then the release board (separate H2).
-      Open questions: firmware signing keys (project primary + offline backup, or a key per
-      host); bootloader update (C30c) yes/no.
+      **Answered 2026-11-29: a Secure Boot signing key per host** (1b), created by `control` next
+      to the CA, plus an offline backup key of that host; the bootloader carries both
+      signatures (DIGEST0 host, DIGEST1 backup, slot 2 revoked). The project ships images that
+      the host signs before flashing or updating. Consequence: a dongle is updatable by its own
+      host only; preparation and enrolment happen on (or with the key of) that host.
+      Open: bootloader update (C30c).
 - [ ] C30c. **Bootloader update (proposal, not decided).** The H2 has no recovery bootloader and
       no bootloader anti-rollback in ROM (ESP-IDF 5.5.6 `soc_caps.h`; only ESP32-C5/P4): an
       update writes a staging partition, checks the signature, then copies over offset 0 - a
