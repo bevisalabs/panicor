@@ -204,6 +204,7 @@ pub mod state_flag {
     /// Flash encryption in release mode.
     pub const FLASH_ENCRYPTION: u16 = 1 << 2;
     pub const JTAG_DISABLED: u16 = 1 << 3;
+    /// ROM download mode restricted (secure download) or disabled.
     pub const SECURE_DOWNLOAD: u16 = 1 << 4;
     /// The identity key is in an eFuse key block (not a development software key).
     pub const EFUSE_IDENTITY: u16 = 1 << 5;
@@ -220,6 +221,14 @@ pub mod state_flag {
         "efuse-identity",
         "update-pending",
     ];
+
+    /// The release state (PLAN.md C30b): a production host arms only a device with all of these.
+    pub const RELEASE: u16 = SECURE_BOOT | FLASH_ENCRYPTION | JTAG_DISABLED | SECURE_DOWNLOAD | EFUSE_IDENTITY;
+
+    /// Names of the release flags missing in `bits` (empty: release state).
+    pub fn release_missing(bits: u16) -> Vec<&'static str> {
+        (1..6).filter(|i| RELEASE & (1 << i) != 0 && bits & (1 << i) == 0).map(|i| NAMES[i]).collect()
+    }
 
     pub fn describe(bits: u16) -> String {
         let v: Vec<&str> = (0..NAMES.len()).filter(|i| bits & (1 << i) != 0).map(|i| NAMES[i]).collect();
@@ -314,6 +323,14 @@ pub mod reason {
         "tamper",
         "magnetic",
     ];
+
+    /// The release state (PLAN.md C30b): a production host arms only a device with all of these.
+    pub const RELEASE: u16 = SECURE_BOOT | FLASH_ENCRYPTION | JTAG_DISABLED | SECURE_DOWNLOAD | EFUSE_IDENTITY;
+
+    /// Names of the release flags missing in `bits` (empty: release state).
+    pub fn release_missing(bits: u16) -> Vec<&'static str> {
+        (1..6).filter(|i| RELEASE & (1 << i) != 0 && bits & (1 << i) == 0).map(|i| NAMES[i]).collect()
+    }
 
     pub fn describe(bits: u16) -> String {
         let v: Vec<&str> = (0..NAMES.len()).filter(|i| bits & (1 << i) != 0).map(|i| NAMES[i]).collect();

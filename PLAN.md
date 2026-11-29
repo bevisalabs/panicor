@@ -1004,6 +1004,24 @@ flowchart LR
          download mode disabled, identity key in eFuse). A `dev` CA arms anything and warns.
   5. [ ] Tests: simulator (release device enrols/arms; development device refused by a release
          CA and by panicord; dev CA warns), interop, then the release board (separate H2).
+  6. [ ] **Updates always installable from firmware 1.0 on, whatever the protocol version**
+         (requirement 2026-11-29). Today the update runs inside a session of the current
+         protocol version, and the new image is confirmed by a normal session (CONFIG ->
+         STATUS): a host and a device of different versions can neither update nor confirm.
+         Change: a separate *update mode*, frozen at 1.0 and never changed afterwards:
+         - HELLO `mode 3` (update) with `version` = update protocol version 1, accepted by every
+           firmware >= 1.0 independent of the main protocol version (HELLO_ACK the same way);
+         - TLS 1.3 with the device's EK chain and the host certificate as today (the parts the
+           update needs are frozen too: cipher suite, chain checks);
+         - inside: `UPDATE_QUERY` -> `UPDATE_STATE` (app version string, secure version, update
+           pending, boot/session/tamper count, session chain, bootloader version), the existing
+           `UPDATE_BEGIN/DATA/END/ACK`, and `UPDATE_CONFIRM` (the host confirms a pending image
+           after checking the state; the device's own self-check must have passed);
+         - not counted as a session; the host checks boot +1, tamper and chain as now;
+         - bootloader updates (C30c) use the same mode.
+         The firmware version becomes 1.0.0 with this. Golden test vectors for update mode
+         that must never change (a test fails if they do), and an interop test where the update
+         path is driven with a different main protocol version on each side.
       **Answered 2026-11-29: a Secure Boot signing key per host** (1b), created by `control` next
       to the CA, plus an offline backup key of that host; the bootloader carries both
       signatures (DIGEST0 host, DIGEST1 backup, slot 2 revoked). The project ships images that

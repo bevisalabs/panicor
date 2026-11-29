@@ -84,10 +84,191 @@ pub struct Info {
     pub state: DeviceProvState,
     pub backend: KeyBackend,
     pub serial: [u8; 6],
+    pub security: SecurityReport,
+}
+
+/// The security eFuses as the device reads them (docs/protocol.md "Security report", PLAN.md
+/// C30b): reported before enrolment, so the host can check the release state without esptool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SecurityReport {
+    /// `app::state_flag` bits, as in STATUS.
+    pub flags: u16,
+    /// `efuse::*` bits.
+    pub efuse: u16,
+    /// Set bits of `SPI_BOOT_CRYPT_CNT` (3 = release).
+    pub crypt_cnt: u8,
+    /// Set bits of the `SECURE_VERSION` eFuse (anti-rollback).
+    pub secure_version: u8,
+    /// `KEY_PURPOSE_0..5`.
+    pub key_purpose: [u8; 6],
+    /// `RD_DIS` (bit n: BLOCK4+n not readable by software).
+    pub rd_dis: u8,
+    /// Secure version of the running app.
+    pub app_secure_version: u16,
+    /// `EFUSE_RD_RS_ERR0/1`: 4 bits per block from BLOCK1 (3 bits error count, bit 3 fail).
+    pub rs_err: [u32; 2],
+    pub bootloader_version: u32,
+}
+
+pub mod efuse {
+    pub const SECURE_BOOT_EN: u16 = 1 << 0;
+    pub const DIS_DIRECT_BOOT: u16 = 1 << 1;
+    pub const DIS_DOWNLOAD_MODE: u16 = 1 << 2;
+    pub const ENABLE_SECURITY_DOWNLOAD: u16 = 1 << 3;
+    pub const DIS_DOWNLOAD_MANUAL_ENCRYPT: u16 = 1 << 4;
+    pub const DIS_PAD_JTAG: u16 = 1 << 5;
+    pub const DIS_USB_JTAG: u16 = 1 << 6;
+    pub const SOFT_DIS_JTAG: u16 = 1 << 7;
+    pub const REVOKE0: u16 = 1 << 8;
+    pub const REVOKE1: u16 = 1 << 9;
+    pub const REVOKE2: u16 = 1 << 10;
+    pub const AGGRESSIVE_REVOKE: u16 = 1 << 11;
+    pub const WR_DIS_CRYPT_CNT: u16 = 1 << 12;
+    pub const ECDSA_FORCE_HARDWARE_K: u16 = 1 << 13;
+    pub const DIS_USB_SERIAL_JTAG_ROM_PRINT: u16 = 1 << 14;
+
+    pub const NAMES: [&str; 15] = [
+        "SECURE_BOOT_EN",
+        "DIS_DIRECT_BOOT",
+        "DIS_DOWNLOAD_MODE",
+        "ENABLE_SECURITY_DOWNLOAD",
+        "DIS_DOWNLOAD_MANUAL_ENCRYPT",
+        "DIS_PAD_JTAG",
+        "DIS_USB_JTAG",
+        "SOFT_DIS_JTAG",
+        "SECURE_BOOT_KEY_REVOKE0",
+        "SECURE_BOOT_KEY_REVOKE1",
+        "SECURE_BOOT_KEY_REVOKE2",
+        "SECURE_BOOT_AGGRESSIVE_REVOKE",
+        "WR_DIS.SPI_BOOT_CRYPT_CNT",
+        "ECDSA_FORCE_USE_HARDWARE_K",
+        "DIS_USB_SERIAL_JTAG_ROM_PRINT",
+    ];
+
+    /// The eFuse key purposes (ESP32-H2).
+    pub fn purpose_name(p: u8) -> &'static str {
+        match p {
+            0 => "USER",
+            1 => "ECDSA_KEY",
+            4 => "XTS_AES_128_KEY",
+            5 => "HMAC_DOWN_ALL",
+            6 => "HMAC_DOWN_JTAG",
+            7 => "HMAC_DOWN_DIGITAL_SIGNATURE",
+            8 => "HMAC_UP",
+            9 => "SECURE_BOOT_DIGEST0",
+            10 => "SECURE_BOOT_DIGEST1",
+            11 => "SECURE_BOOT_DIGEST2",
+            _ => "RESERVED",
+        }
+    }
+}
+
+impl SecurityReport {
+    pub const LEN: usize = 32;
+
+    pub fn decode(b: &[u8]) -> Result<Self, ProtoError> {
+        if b.len() != Self::LEN {
+            return Err(ProtoError::BadLength { what: "security report", expected: Self::LEN, actual: b.len() });
+        }
+        if b[13] != 0 || b[28..32].iter().any(|&x| x != 0) {
+            return Err(ProtoError::BadValue("security report padding"));
+        }
+        let u16_at = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+        let u32_at = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+        let mut key_purpose = [0u8; 6];
+        key_purpose.copy_from_slice(&b[6..12]);
+        Ok(Self {
+            flags: u16_at(0),
+            efuse: u16_at(2),
+            crypt_cnt: b[4],
+            secure_version: b[5],
+            key_purpose,
+            rd_dis: b[12],
+            app_secure_version: u16_at(14),
+            rs_err: [u32_at(16), u32_at(20)],
+            bootloader_version: u32_at(24),
+        })
+    }
+
+    pub fn encode(&self) -> [u8; Self::LEN] {
+        let mut b = [0u8; Self::LEN];
+        b[0..2].copy_from_slice(&self.flags.to_le_bytes());
+        b[2..4].copy_from_slice(&self.efuse.to_le_bytes());
+        b[4] = self.crypt_cnt;
+        b[5] = self.secure_version;
+        b[6..12].copy_from_slice(&self.key_purpose);
+        b[12] = self.rd_dis;
+        b[14..16].copy_from_slice(&self.app_secure_version.to_le_bytes());
+        b[16..20].copy_from_slice(&self.rs_err[0].to_le_bytes());
+        b[20..24].copy_from_slice(&self.rs_err[1].to_le_bytes());
+        b[24..28].copy_from_slice(&self.bootloader_version.to_le_bytes());
+        b
+    }
+
+    /// Error count and fail bit of an eFuse block (BLOCK1..BLOCK10); `None` for others.
+    pub fn rs_errors(&self, block: usize) -> Option<(u8, bool)> {
+        if !(1..=10).contains(&block) {
+            return None;
+        }
+        let i = block - 1;
+        let nibble = (self.rs_err[i / 8] >> (4 * (i % 8))) & 0xF;
+        Some(((nibble & 7) as u8, nibble & 8 != 0))
+    }
+
+    /// What is missing for the release state (PLAN.md C30): empty when the chip is locked
+    /// down. `rd_dis` and the digests are checked per key purpose.
+    pub fn release_gaps(&self) -> Vec<String> {
+        let mut gaps = vec![];
+        let need = [
+            (efuse::SECURE_BOOT_EN, "Secure Boot"),
+            (efuse::DIS_DOWNLOAD_MODE, "ROM download mode disabled"),
+            (efuse::DIS_DOWNLOAD_MANUAL_ENCRYPT, "manual flash encryption disabled"),
+            (efuse::DIS_PAD_JTAG, "pad JTAG disabled"),
+            (efuse::DIS_USB_JTAG, "USB JTAG disabled"),
+            (efuse::SOFT_DIS_JTAG, "soft JTAG disabled"),
+            (efuse::WR_DIS_CRYPT_CNT, "flash encryption counter write-protected"),
+        ];
+        for (bit, what) in need {
+            if self.efuse & bit == 0 {
+                gaps.push(what.to_string());
+            }
+        }
+        if self.efuse & efuse::AGGRESSIVE_REVOKE != 0 {
+            gaps.push("aggressive key revocation is on (one failed check revokes a key)".into());
+        }
+        if self.crypt_cnt != 3 {
+            gaps.push(format!("flash encryption release (counter {} of 3)", self.crypt_cnt));
+        }
+        let digests: Vec<usize> = (0..6).filter(|&k| (9..=11).contains(&self.key_purpose[k])).collect();
+        if digests.is_empty() {
+            gaps.push("no Secure Boot key digest".into());
+        }
+        let revoke = [efuse::REVOKE0, efuse::REVOKE1, efuse::REVOKE2];
+        for (slot, bit) in revoke.iter().enumerate() {
+            let used = self.key_purpose.contains(&(9 + slot as u8));
+            if !used && self.efuse & bit == 0 {
+                gaps.push(format!("unused Secure Boot digest slot {slot} not revoked"));
+            }
+        }
+        for k in 0..6 {
+            if matches!(self.key_purpose[k], 1 | 4) && self.rd_dis & (1 << k) == 0 {
+                gaps.push(format!("KEY{k} ({}) readable", efuse::purpose_name(self.key_purpose[k])));
+            }
+        }
+        if !self.key_purpose.contains(&4) {
+            gaps.push("no flash encryption key".into());
+        }
+        for block in 1..=10 {
+            if let Some((_, true)) = self.rs_errors(block) {
+                gaps.push(format!("BLOCK{block}: uncorrectable eFuse error"));
+            }
+        }
+        gaps
+    }
 }
 
 impl Info {
-    pub const LEN: usize = 11;
+    pub const LEN: usize = 11 + SecurityReport::LEN;
 
     pub fn decode(b: &[u8]) -> Result<Self, ProtoError> {
         if b.len() != Self::LEN {
@@ -107,7 +288,8 @@ impl Info {
         };
         let mut serial = [0u8; 6];
         serial.copy_from_slice(&b[5..11]);
-        Ok(Self { firmware: [b[0], b[1], b[2]], state, backend, serial })
+        let security = SecurityReport::decode(&b[11..])?;
+        Ok(Self { firmware: [b[0], b[1], b[2]], state, backend, serial, security })
     }
 
     pub fn encode(&self) -> [u8; Self::LEN] {
@@ -123,7 +305,8 @@ impl Info {
             KeyBackend::Atecc608b => 2,
             KeyBackend::EfuseEcdsa => 3,
         };
-        b[5..].copy_from_slice(&self.serial);
+        b[5..11].copy_from_slice(&self.serial);
+        b[11..].copy_from_slice(&self.security.encode());
         b
     }
 
@@ -160,12 +343,55 @@ mod tests {
     #[test]
     fn info_backend_codes() {
         for (backend, code) in [(KeyBackend::Software, 1), (KeyBackend::Atecc608b, 2), (KeyBackend::EfuseEcdsa, 3)] {
-            let i = Info { firmware: [1, 2, 3], state: DeviceProvState::Empty, backend, serial: [0; 6] };
+            let i = Info { firmware: [1, 2, 3], state: DeviceProvState::Empty, backend, serial: [0; 6], security: SecurityReport::default() };
             let b = i.encode();
             assert_eq!(b[4], code);
             assert_eq!(Info::decode(&b), Ok(i));
         }
         assert!(KeyBackend::EfuseEcdsa.generation_is_irreversible());
         assert!(!KeyBackend::Software.generation_is_irreversible());
+    }
+
+    #[test]
+    fn security_report_and_release_gaps() {
+        let mut r = SecurityReport {
+            flags: 0,
+            efuse: efuse::SECURE_BOOT_EN
+                | efuse::DIS_DIRECT_BOOT
+                | efuse::DIS_DOWNLOAD_MODE
+                | efuse::DIS_DOWNLOAD_MANUAL_ENCRYPT
+                | efuse::DIS_PAD_JTAG
+                | efuse::DIS_USB_JTAG
+                | efuse::SOFT_DIS_JTAG
+                | efuse::REVOKE2
+                | efuse::WR_DIS_CRYPT_CNT,
+            crypt_cnt: 3,
+            secure_version: 1,
+            key_purpose: [9, 10, 4, 1, 0, 0],
+            rd_dis: 0b1100,
+            app_secure_version: 1,
+            rs_err: [0, 0],
+            bootloader_version: 1,
+        };
+        assert_eq!(SecurityReport::decode(&r.encode()), Ok(r));
+        assert!(r.release_gaps().is_empty(), "{:?}", r.release_gaps());
+        // the development devkit of 2026-11-29: KEY2 with one corrected error
+        let mut dev = r;
+        dev.efuse = efuse::SECURE_BOOT_EN | efuse::DIS_DIRECT_BOOT;
+        dev.crypt_cnt = 1;
+        dev.key_purpose = [1, 9, 4, 0, 0, 0];
+        dev.rd_dis = 0b101;
+        dev.rs_err = [0x0010_0000, 0];
+        assert_eq!(dev.rs_errors(6), Some((1, false)));
+        let g = dev.release_gaps().join("; ");
+        for want in ["ROM download mode", "pad JTAG", "release (counter 1 of 3)", "slot 1 not revoked", "slot 2 not revoked"] {
+            assert!(g.contains(want), "{want}: {g}");
+        }
+        assert!(!g.contains("slot 0"), "{g}");
+        r.rs_err = [0x0008_0000, 0]; // BLOCK5 failed
+        assert!(r.release_gaps().join(";").contains("BLOCK5: uncorrectable"));
+        let mut b = r.encode();
+        b[30] = 1;
+        assert!(SecurityReport::decode(&b).is_err());
     }
 }

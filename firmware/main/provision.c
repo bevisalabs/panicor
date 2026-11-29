@@ -6,6 +6,7 @@
 #include "esp_log.h"
 #include "keystore.h"
 #include "mbedtls/x509_crt.h"
+#include "secinfo.h"
 #include "store.h"
 #include "version.h"
 
@@ -94,7 +95,8 @@ static uint8_t dispatch(uint8_t cmd, const uint8_t *d, size_t n, uint8_t *out, s
         out[3] = state();
         out[4] = ks_backend();
         ks_serial(out + 5);
-        *out_len = 5 + KS_SERIAL_LEN;
+        secinfo_report(out + 5 + KS_SERIAL_LEN);
+        *out_len = 5 + KS_SERIAL_LEN + SECINFO_REPORT_LEN;
         return PROV_OK;
     }
     if (store_committed()) {

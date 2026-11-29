@@ -9,7 +9,7 @@ pub mod prov;
 use std::fmt;
 
 /// Protocol version carried in HELLO / HELLO_ACK.
-pub const PROTOCOL_VERSION: u8 = 6;
+pub const PROTOCOL_VERSION: u8 = 7;
 
 /// Errors while decoding or validating protocol data.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -2,7 +2,7 @@ set(srcs "app_main.c" "usb_link.c" "session.c" "challenge.c" "provision.c" "sens
          "secinfo.c" "update_ota.c")
 # Requirements are resolved before Kconfig values exist, so they do not depend on CONFIG_*.
 set(priv_requires panicor_core bno08x esp_driver_gpio esp_driver_usb_serial_jtag esp_timer nvs_flash mbedtls
-                  bootloader_support efuse app_update esp_app_format)
+                  bootloader_support efuse app_update esp_app_format esp_bootloader_format)
 
 if(CONFIG_PANICOR_KEYSTORE_EFUSE_ECDSA)
     list(APPEND srcs "keystore_ecdsa.c")
