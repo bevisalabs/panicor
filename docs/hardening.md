@@ -60,9 +60,9 @@ Remaining risks:
 
 | Use | Blocks | Note |
 |---|---|---|
-| Secure Boot v2 digest (RSA-3072 signing key) | 1 (up to 3 for key rotation) | put it in **KEY5**: KEY5 (BLOCK9) cannot hold XTS-AES or ECDSA keys on the H2 (hardware quirk, `SOC_EFUSE_BLOCK9_KEY_PURPOSE_QUIRK`) |
-| Flash encryption, XTS-AES-128 | 1 | generated on the chip at the first release boot |
-| Device key, purpose `ECDSA_KEY` | 1 | burnt by the firmware at enrolment, never KEY5 |
+| Device key, purpose `ECDSA_KEY` | 1 | burnt by the firmware at enrolment into the first free block (devkit: KEY0); never KEY5 |
+| Secure Boot v2 digest (RSA-3072 signing key) | 1 (up to 3 for key rotation) | the bootloader takes the first free block at the first secure boot (after an enrolment: KEY1). KEY5 (BLOCK9) is the only block that can *only* take a digest (`SOC_EFUSE_BLOCK9_KEY_PURPOSE_QUIRK`) |
+| Flash encryption, XTS-AES-128 | 1 | generated on the chip at the first secure boot, next free block (devkit: KEY2) |
 | NVS encryption | 0 | keys in the `nvs_keys` partition, protected by flash encryption (`NVS_SEC_KEY_PROTECT_USING_FLASH_ENC`) |
 
 That uses 3 of 6 blocks and leaves room for two more Secure Boot digests.
@@ -105,8 +105,26 @@ the eFuse key (`PLAN.md` C0b) before re-enrolment.
 | `ESP_SYSTEM_PANIC_SILENT_REBOOT`, log level WARN | less information on the UART pins |
 
 After the release image is flashed and booted once, the firmware can no longer be replaced
-with plaintext images. Updates would need signed images *and* pre-encrypted flashing, which
-this project does not implement: treat a released dongle as final.
+with plaintext images. Updates go over the authenticated panicor link instead
+(`panicor-provision update`, PLAN.md C29): the image must be signed with the project key
+(checked by `esp_ota_end` against the burnt digest), its secure version must not be below the
+running one or the eFuse (anti-rollback), and it is written through the flash encryption by
+the device itself. A new image boots "pending verify" and stays only after an accepted
+session within 60 s; a reset before that rolls back (verified on the devkit 2026-11-29).
+
+## Secure configurations and `firmware/tools/secure.sh`
+
+| File | For |
+|---|---|
+| `sdkconfig.defaults.secure-dev` | development mode: Secure Boot v2, flash encryption *development*, NVS encryption, anti-rollback; JTAG, unused digest slots and plaintext ROM download (with encrypted writes) kept; eFuse tamper marker off |
+| `sdkconfig.defaults.release` | release: as above, but flash encryption release, secure download mode, digest slots revoked, JTAG off, tamper marker on |
+
+`firmware/tools/secure.sh` (settings in the gitignored `firmware/secure.env`, template
+`secure.env.example`): `keygen`, `build dev|release`, `sign dev|release`, `efuse-check`
+(read-only, then resets the chip into the app: `espefuse.py` alone leaves it in the ROM
+download mode), `flash-first dev|release` (checks that the chip is still unsecured, refuses a
+chip with another serial, lists what the first boot burns and needs the typed word `burn`,
+then shows the eFuses before/after), `update dev|release` (signed image over the link).
 
 ## Procedure (not executed by any script)
 

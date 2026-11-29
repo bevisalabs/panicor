@@ -17,6 +17,8 @@ static const char *TAG = "usb";
  * full link frame is 5 + 1024 bytes). Writes are cut to pieces that always fit. */
 #define TX_CHUNK (DRIVER_BUF_SIZE / 2)
 #define RX_CHUNK 256
+/* Longest the RX task waits for room in the stream buffer before declaring an overflow. */
+#define RX_STALL_MS 500
 /* The RX task polls the connection state at least this often. */
 #define RX_POLL_MS 20
 
@@ -41,8 +43,11 @@ static void rx_task(void *arg)
         int n = usb_serial_jtag_read_bytes(buf, sizeof(buf), pdMS_TO_TICKS(RX_POLL_MS));
         bool notify = false;
         if (n > 0) {
-            if (xStreamBufferSend(s_rx, buf, (size_t)n, 0) != (size_t)n) {
-                /* The consumer is far behind: the byte stream is no longer trustworthy. */
+            /* Wait for room instead of dropping: meanwhile the USB FIFO fills and the
+             * hardware NAKs the host, so a busy consumer (a flash erase during an update)
+             * slows the host down without losing bytes. Only a consumer stuck for longer
+             * makes the byte stream untrustworthy. */
+            if (xStreamBufferSend(s_rx, buf, (size_t)n, pdMS_TO_TICKS(RX_STALL_MS)) != (size_t)n) {
                 atomic_store(&s_overflow, true);
             }
             notify = true;

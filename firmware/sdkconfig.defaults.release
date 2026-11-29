@@ -28,6 +28,11 @@ CONFIG_NVS_SEC_KEY_PROTECT_USING_FLASH_ENC=y
 # ROM download mode: only the restricted "secure download mode" remains.
 CONFIG_SECURE_ENABLE_SECURE_ROM_DL_MODE=y
 
+# Anti-rollback (TODO-SEC 7): raise BOOTLOADER_APP_SECURE_VERSION for security fixes; each
+# confirmed raise burns one more SECURE_VERSION eFuse bit (16 on the H2).
+CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=y
+CONFIG_BOOTLOADER_APP_SECURE_VERSION=0
+
 # Larger bootloader with Secure Boot and flash encryption.
 CONFIG_PARTITION_TABLE_OFFSET=0x10000
 

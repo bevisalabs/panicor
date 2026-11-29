@@ -1,0 +1,37 @@
+# Secure Boot v2 + flash encryption in DEVELOPMENT mode, layered on sdkconfig.defaults
+# (PLAN.md C29, docs/hardening.md). The first boot of such an image burns eFuses
+# irreversibly: run it only through `firmware/tools/secure.sh flash-first dev`.
+#
+# Burnt at the first boot: SECURE_BOOT_EN, a Secure Boot v2 key digest (first free key
+# block), a flash encryption key (next free key block, read-protected), SPI_BOOT_CRYPT_CNT = 1.
+# Kept on purpose (development): JTAG, the unused digest slots (key rotation stays possible),
+# plaintext ROM download mode with encrypted writes (esptool --encrypt), the eFuse tamper
+# marker OFF. Release: sdkconfig.defaults.release.
+
+CONFIG_SECURE_BOOT=y
+CONFIG_SECURE_BOOT_V2_ENABLED=y
+CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME=y
+# Images are signed by secure.sh with espsecure.py; the key is not part of the build.
+CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES=n
+
+CONFIG_SECURE_FLASH_ENC_ENABLED=y
+CONFIG_SECURE_FLASH_ENCRYPTION_MODE_DEVELOPMENT=y
+CONFIG_SECURE_FLASH_UART_BOOTLOADER_ALLOW_ENC=y
+
+CONFIG_SECURE_BOOT_INSECURE=y
+CONFIG_SECURE_BOOT_ALLOW_JTAG=y
+CONFIG_SECURE_BOOT_ALLOW_UNUSED_DIGEST_SLOTS=y
+
+CONFIG_NVS_ENCRYPTION=y
+CONFIG_NVS_SEC_KEY_PROTECT_USING_FLASH_ENC=y
+
+# Anti-rollback (TODO-SEC 7): an image runs only if its secure version is at least the
+# eFuse value; confirming an image with a higher version burns it (16 raises on the H2).
+CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=y
+CONFIG_BOOTLOADER_APP_SECURE_VERSION=0
+
+# Larger bootloader with Secure Boot and flash encryption.
+CONFIG_PARTITION_TABLE_OFFSET=0x10000
+
+# The eFuse tamper marker stays off here; enable it with a later signed update.
+CONFIG_PANICOR_TAMPER_EFUSE_MARKER=n

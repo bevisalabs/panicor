@@ -333,8 +333,14 @@ static int serve_update(tls_t *t, const pc_update_begin_t *begin)
                 continue;
             }
             if (res == PC_MSG_RX_UPDATE_DATA) {
+                uint32_t sector = update_written() / 4096;
                 st = update_write(m.data.offset, m.data.data, m.data.len);
                 r = send_update_ack(t, PC_UPDATE_STAGE_DATA, st);
+                if (update_written() / 4096 != sector) {
+                    /* A steady stream of chunks plus the sector erases would keep the idle task
+                     * from running until the task watchdog fires: one tick per 4 KB. */
+                    vTaskDelay(1);
+                }
             } else if (res == PC_MSG_RX_UPDATE_END && n == 0) {
                 st = update_finish();
                 r = send_update_ack(t, PC_UPDATE_STAGE_END, st);
