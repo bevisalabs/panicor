@@ -86,6 +86,18 @@ pub fn ca_name(dir: &Path) -> Result<String, String> {
     }
 }
 
+/// IK public keys from this host's device records (option B candidates, PLAN.md C32).
+fn known_ik_publics(record_dir: &Path) -> Vec<Vec<u8>> {
+    let Ok(rd) = fs::read_dir(record_dir) else { return vec![] };
+    rd.flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "rec"))
+        .filter_map(|e| fs::read_to_string(e.path()).ok())
+        .filter_map(|t| {
+            t.lines().find_map(|l| l.strip_prefix("ik_public = ").and_then(|h| panicor_proto::parse_hex(h.trim())))
+        })
+        .collect()
+}
+
 /// The INFO security report, one line per item, then the release verdict.
 pub fn describe_security(r: &prov::SecurityReport) -> String {
     use prov::efuse;
@@ -185,6 +197,12 @@ impl<F: Read + Write + AsRawFd> Client<F> {
         self.call(prov::CMD_SET_HOST_PIN, pin).map(drop)
     }
 
+    /// Hand the device the public key of its burnt eFuse key (ESP32-H2 after an NVS erase);
+    /// the device keeps it only if a fresh signature verifies with it.
+    pub fn set_pubkey(&mut self, pubkey: &[u8]) -> Result<(), String> {
+        self.call(prov::CMD_SET_PUBKEY, pubkey).map(drop)
+    }
+
     pub fn commit(&mut self) -> Result<(), String> {
         self.call(prov::CMD_COMMIT, &[]).map(drop)
     }
@@ -215,6 +233,9 @@ pub struct EnrollOptions {
     pub burn_confirmed: bool,
     /// Accept a device that carries the eFuse tamper marker.
     pub accept_tampered: bool,
+    /// The IK public key, for an ESP32-H2 whose NVS was erased and that this host has no record
+    /// with the key for (from its IK certificate). The records' keys are tried anyway.
+    pub ik_public: Option<Vec<u8>>,
 }
 
 fn host_identity(dir: &Path) -> Result<Identity, String> {
@@ -323,13 +344,33 @@ pub fn enroll<F: Read + Write + AsRawFd>(
         }
     }
     let serial = info.serial_hex();
-    let pubkey = c.genkey(opts.burn_confirmed).map_err(|e| {
+    let refused = |e: String| {
         if e.ends_with(prov::status::describe(prov::status::CONFIRM_REQUIRED)) {
             BURN_REFUSED.to_string()
         } else {
             e
         }
-    })?;
+    };
+    let pubkey = match c.genkey(opts.burn_confirmed) {
+        Ok(k) => k,
+        Err(e) if e.ends_with(prov::status::describe(prov::status::PUBKEY_UNKNOWN)) => {
+            // PLAN.md C32 option B (ESP32-H2): offer the public keys this host knows; the
+            // device adopts only the one its eFuse key signs for.
+            let mut candidates: Vec<Vec<u8>> = opts.ik_public.iter().cloned().collect();
+            candidates.extend(known_ik_publics(record_dir));
+            let adopted = candidates.iter().any(|k| c.set_pubkey(k).is_ok());
+            if !adopted {
+                return Err(format!(
+                    "the dongle's eFuse key is burnt but its public key was lost (NVS erased), and none of the {} \
+                     key(s) this host knows belongs to it: enrol it on the host that enrolled it, or pass its \
+                     public key with --ik-public (from its IK certificate)",
+                    candidates.len()
+                ));
+            }
+            c.genkey(opts.burn_confirmed).map_err(refused)?
+        }
+        Err(e) => return Err(refused(e)),
+    };
     let identity = key_id(&pubkey);
     if let Some((issuer, ca_der)) = &ca {
         let ik = issuer.issue_identity(&pubkey).map_err(|e| e.to_string())?;
@@ -354,6 +395,7 @@ pub fn enroll<F: Read + Write + AsRawFd>(
             .into());
     }
     let previous = Record::load(record_dir, &identity).ok();
+    let ik_public = Some(pubkey.clone());
     let mut record = Record::new(
         identity,
         epoch,
@@ -361,6 +403,8 @@ pub fn enroll<F: Read + Write + AsRawFd>(
         opts.accept_tampered,
     );
     record.accept(&state, chain);
+    record.ik_public = ik_public;
+    record.bootloader_version = previous.as_ref().map(|r| r.bootloader_version).unwrap_or(0);
     record.store(record_dir)?;
     record.log(
         record_dir,

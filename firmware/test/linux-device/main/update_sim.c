@@ -17,7 +17,7 @@
 #include <unistd.h>
 
 #include "esp_log.h"
-#include "mbedtls/sha256.h"
+#include "pcrypto.h"
 
 static const char *TAG = "update-sim";
 
@@ -114,7 +114,7 @@ uint8_t update_finish(void)
         return PC_UPDATE_BAD_OFFSET;
     }
     uint8_t got[32];
-    if (mbedtls_sha256(s_img, s_size, got, 0) != 0 || memcmp(got, s_sha, sizeof(got)) != 0) {
+    if (pc_sha256(s_img, s_size, got) != ESP_OK || memcmp(got, s_sha, sizeof(got)) != 0) {
         update_abort();
         return PC_UPDATE_HASH_MISMATCH;
     }

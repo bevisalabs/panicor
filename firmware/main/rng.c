@@ -16,8 +16,7 @@ esp_err_t rng_init(void)
     return ESP_OK;
 }
 
-int rng_mbedtls(void *ctx, unsigned char *out, size_t len)
+esp_err_t rng_fill(uint8_t *out, size_t len)
 {
-    (void)ctx;
-    return psa_generate_random(out, len) == PSA_SUCCESS ? 0 : -1;
+    return psa_generate_random(out, len) == PSA_SUCCESS ? ESP_OK : ESP_FAIL;
 }

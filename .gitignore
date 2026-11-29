@@ -10,6 +10,7 @@
 /firmware/build-*/
 /firmware/components/panicor_core/test/build/
 /firmware/test/linux-device/build/
+/firmware/test/linux-device/build-*/
 /firmware/test/linux-device/sdkconfig
 /firmware/test/linux-device/sdkconfig.old
 /firmware/test/linux-device/dependencies.lock

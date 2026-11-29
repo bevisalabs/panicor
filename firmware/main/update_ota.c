@@ -14,7 +14,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "mbedtls/platform_util.h"
-#include "mbedtls/sha256.h"
+#include "psa/crypto.h"
 #include "sdkconfig.h"
 
 static const char *TAG = "update";
@@ -29,7 +29,7 @@ static struct {
     bool bootloader;
     const esp_partition_t *primary; /* bootloader update: the bootloader at offset 0 */
     uint8_t sha256[32];
-    mbedtls_sha256_context sha;
+    psa_hash_operation_t sha;
 } s;
 
 /* The bootloader region (offset 0 up to the partition table) as a partition. */
@@ -72,7 +72,7 @@ void update_abort(void)
     if (s.open) {
         esp_ota_abort(s.h);
     }
-    mbedtls_sha256_free(&s.sha);
+    psa_hash_abort(&s.sha);
     mbedtls_platform_zeroize(&s, sizeof(s));
 }
 
@@ -130,8 +130,8 @@ static uint8_t begin(const pc_update_begin_t *b, bool bootloader)
     s.size = b->size;
     s.secure_version = b->secure_version;
     memcpy(s.sha256, b->sha256, sizeof(s.sha256));
-    mbedtls_sha256_init(&s.sha);
-    if (mbedtls_sha256_starts(&s.sha, 0) != 0) {
+    s.sha = psa_hash_operation_init();
+    if (psa_hash_setup(&s.sha, PSA_ALG_SHA_256) != PSA_SUCCESS) {
         update_abort();
         return PC_UPDATE_FLASH_ERROR;
     }
@@ -155,15 +155,15 @@ static bool region_matches(const esp_partition_t *p, uint32_t len, const uint8_t
 {
     static uint8_t buf[512];
     uint8_t got[32];
-    mbedtls_sha256_context c;
-    mbedtls_sha256_init(&c);
-    bool ok = mbedtls_sha256_starts(&c, 0) == 0;
+    size_t glen = 0;
+    psa_hash_operation_t c = PSA_HASH_OPERATION_INIT;
+    bool ok = psa_hash_setup(&c, PSA_ALG_SHA_256) == PSA_SUCCESS;
     for (uint32_t at = 0; ok && at < len; at += sizeof(buf)) {
         uint32_t n = len - at < sizeof(buf) ? len - at : sizeof(buf);
-        ok = esp_partition_read(p, at, buf, n) == ESP_OK && mbedtls_sha256_update(&c, buf, n) == 0;
+        ok = esp_partition_read(p, at, buf, n) == ESP_OK && psa_hash_update(&c, buf, n) == PSA_SUCCESS;
     }
-    ok = ok && mbedtls_sha256_finish(&c, got) == 0 && memcmp(got, want, 32) == 0;
-    mbedtls_sha256_free(&c);
+    ok = ok && psa_hash_finish(&c, got, sizeof(got), &glen) == PSA_SUCCESS && memcmp(got, want, 32) == 0;
+    psa_hash_abort(&c);
     return ok;
 }
 
@@ -199,7 +199,7 @@ uint8_t update_write(uint32_t offset, const uint8_t *data, size_t len)
     if (offset != s.written || len == 0 || len > s.size - s.written) {
         return PC_UPDATE_BAD_OFFSET;
     }
-    if (mbedtls_sha256_update(&s.sha, data, len) != 0 || esp_ota_write(s.h, data, len) != ESP_OK) {
+    if (psa_hash_update(&s.sha, data, len) != PSA_SUCCESS || esp_ota_write(s.h, data, len) != ESP_OK) {
         return PC_UPDATE_FLASH_ERROR;
     }
     s.written += (uint32_t)len;
@@ -220,7 +220,8 @@ uint8_t update_finish(void)
         return PC_UPDATE_BAD_OFFSET;
     }
     uint8_t got[32];
-    if (mbedtls_sha256_finish(&s.sha, got) != 0 || memcmp(got, s.sha256, sizeof(got)) != 0) {
+    size_t glen = 0;
+    if (psa_hash_finish(&s.sha, got, sizeof(got), &glen) != PSA_SUCCESS || memcmp(got, s.sha256, sizeof(got)) != 0) {
         update_abort();
         return PC_UPDATE_HASH_MISMATCH;
     }
@@ -235,7 +236,6 @@ uint8_t update_finish(void)
     }
     if (s.bootloader) {
         uint8_t st = install_bootloader();
-        mbedtls_sha256_free(&s.sha);
         return st;
     }
     esp_app_desc_t desc;
@@ -250,7 +250,6 @@ uint8_t update_finish(void)
         return PC_UPDATE_FLASH_ERROR;
     }
     ESP_LOGI(TAG, "update %s %s ready in %s", desc.project_name, desc.version, s.part->label);
-    mbedtls_sha256_free(&s.sha);
     return PC_UPDATE_OK;
 }
 

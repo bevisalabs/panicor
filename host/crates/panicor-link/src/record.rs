@@ -45,6 +45,9 @@ pub struct Record {
     pub pending: Vec<[u8; 16]>,
     /// The bootloader version this host installed last (0: none); never installs an older one.
     pub bootloader_version: u32,
+    /// The IK public key (65 bytes), so this host can hand it back to an ESP32-H2 whose NVS was
+    /// erased (PLAN.md C32 option B). None in records from before.
+    pub ik_public: Option<Vec<u8>>,
 }
 
 /// Why a reported device state is not accepted.
@@ -123,6 +126,7 @@ impl Record {
             chain: [0; 32],
             pending: vec![],
             bootloader_version: 0,
+            ik_public: None,
         }
     }
 
@@ -161,6 +165,13 @@ impl Record {
                 "tamper_count" => r.tamper_count = num()?,
                 "enrol_count" => r.enrol_count = num()?,
                 "bootloader_version" => r.bootloader_version = num()?,
+                "ik_public" => {
+                    let b = panicor_proto::parse_hex(v).ok_or("ik_public: bad hex")?;
+                    if b.len() != 65 || b[0] != 0x04 {
+                        return Err("ik_public: expected a 65-byte uncompressed point".into());
+                    }
+                    r.ik_public = Some(b);
+                }
                 "tamper_marker_accepted" => r.tamper_marker_accepted = v == "true",
                 "chain" => r.chain = hex()?,
                 "pending" => {
@@ -194,7 +205,7 @@ impl Record {
         format!(
             "# panicor device record: written by panicor-provision and panicord, do not edit\n\
              identity = {}\nepoch = {}\nboot_count = {}\nsession_count = {}\ntamper_count = {}\n\
-             tamper_marker_accepted = {}\nenrol_count = {}\nchain = {}\npending = {}\nbootloader_version = {}\n",
+             tamper_marker_accepted = {}\nenrol_count = {}\nchain = {}\npending = {}\nbootloader_version = {}\n{}",
             panicor_proto::to_hex(&self.identity),
             panicor_proto::to_hex(&self.epoch),
             self.boot_count,
@@ -205,6 +216,7 @@ impl Record {
             panicor_proto::to_hex(&self.chain),
             pending.join(","),
             self.bootloader_version,
+            self.ik_public.as_ref().map(|k| format!("ik_public = {}\n", panicor_proto::to_hex(k))).unwrap_or_default(),
         )
     }
 

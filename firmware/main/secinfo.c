@@ -27,7 +27,7 @@ uint16_t secinfo_flags(void)
     if (esp_secure_boot_enabled()) {
         f |= PC_STATE_FLAG_SECURE_BOOT;
     }
-    if (esp_flash_encryption_enabled() && esp_get_flash_encryption_mode() == ESP_FLASH_ENC_MODE_RELEASE) {
+    if (esp_efuse_is_flash_encryption_enabled() && esp_get_flash_encryption_mode() == ESP_FLASH_ENC_MODE_RELEASE) {
         f |= PC_STATE_FLAG_FLASH_ENCRYPTION;
     }
     if (esp_efuse_read_field_bit(ESP_EFUSE_DIS_PAD_JTAG) && esp_efuse_read_field_bit(ESP_EFUSE_DIS_USB_JTAG)) {

@@ -1122,9 +1122,30 @@ flowchart LR
          {curve, efuse_block}, lifetime `PSA_KEY_LIFETIME_ESP_ECDSA_VOLATILE`, `psa_sign_hash`),
          and `psa_export_public_key` for it **only where the hardware can
          (`SOC_ECDSA_SUPPORT_EXPORT_PUBKEY`: ESP32-C5 yes, ESP32-H2 no)**.
+      **Decided 2026-11-29: option B** for the H2's lost public key (the host hands it back, the
+      device checks it with a signature); marked TO BE REPLACED on the ESP32-C5
+      (`psa_export_public_key`, `SOC_ECDSA_SUPPORT_EXPORT_PUBKEY`). The ESP32-C6 does not help
+      here: it has no ECDSA peripheral.
   2. [ ] Bootloader/app compatibility across 5.5 -> 6.1 from the source (image format, app
          descriptor, MMU page size, Secure Boot verification).
-  3. [ ] Port the crypto to PSA (one module at a time, interop after each): SHA-256, RNG, EK
+  3. [x] Port the crypto to PSA (2026-11-29): `pcrypto.c` (SHA-256, P-256 verify, raw->DER),
+         `rng_fill`; keystore_ecdsa.c: eFuse key as PSA opaque key (`esp_ecdsa_opaque_key_t`),
+         burn with psa_generate_key/export, self-test by a signature, option B
+         (`ks_adopt_public_key`, PROV SET_PUBKEY 0x07, status 6); keystore_sw.c / keystore_sim.c:
+         PSA keys from the stored scalar; epoch.c: EK by psa_generate_key, stored in the same
+         DER as before (the devkit keeps its epoch); certificates written by mbedTLS with a
+         throwaway issuer key, the TBS signed by IK through ks_sign_hash and reassembled (the H2's
+         opaque key cannot back mbedTLS's pk issuer: pk_wrap_psa exports the public key) and
+         verified before storing; challenge.c, session.c, update_ota.c: PSA hashing,
+         mbedtls_pk_sign / TLS without RNG callbacks. Config: `MBEDTLS_X509_CREATE_C` (off by
+         default in 6.1), POLY1305 option gone (CHACHAPOLY_C); Linux target: `idf.py --preview`,
+         `MBEDTLS_CUSTOM_MEM_ALLOC` (C library allocator). Host: record `ik_public`,
+         `enroll --ik-public`, the records' keys offered automatically. Tests on 6.1.1: chip
+         build clean (no warnings), C core 1658, host 149, interop 47/47 on the 6.1.1 Linux
+         firmware (incl. openssl -x509_strict on the new IK signatures, option B with refusal of
+         a foreign key).
+  3a. [ ] (was part of 3) The wire format and stored formats unchanged: proven by the golden
+         vectors and interop; on the devkit by the update without re-enrolment (step 5).: SHA-256, RNG, EK
          issuance, TLS server, eFuse key as opaque key. The wire format stays byte-for-byte (the
          golden vectors and interop prove it).
   4. [ ] The rest of the build errors; `secure.sh`, `prepare` for esptool v5.

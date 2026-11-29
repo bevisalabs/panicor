@@ -3,6 +3,10 @@
 Open points that are not security findings (those are in `TODO-SEC.md`) and not yet a plan
 step in `PLAN.md`.
 
+- **On the ESP32-C5: replace option B** (PLAN.md C32): read the eFuse key's public key with
+  `psa_export_public_key` (`SOC_ECDSA_SUPPORT_EXPORT_PUBKEY`) and drop `ks_adopt_public_key`,
+  PROV SET_PUBKEY and status 6; certificates can then use mbedTLS's issuer path directly
+  (`mbedtls_pk_wrap_psa` works when the public key is exportable).
 - **ESP32-C5 will most probably replace the H2** (noted 2026-11-29, user): it has features we
   want; ESP-IDF 5.5.6 `soc_caps.h` already shows a recovery bootloader in ROM
   (`SOC_RECOVERY_BOOTLOADER_SUPPORTED`: a failed bootloader update no longer bricks it) and

@@ -8,6 +8,9 @@ pub const CMD_SET_CERT: u8 = 0x03;
 pub const CMD_SET_CA: u8 = 0x04;
 pub const CMD_SET_HOST_PIN: u8 = 0x05;
 pub const CMD_COMMIT: u8 = 0x06;
+/// ESP32-H2 only (until the ESP32-C5): the public key of a burnt eFuse key after an NVS
+/// erase, adopted by the device only if a fresh signature verifies with it.
+pub const CMD_SET_PUBKEY: u8 = 0x07;
 
 pub const MAX_CERT_LEN: usize = 1000;
 pub const PUBKEY_LEN: usize = 65;
@@ -20,6 +23,8 @@ pub mod status {
     pub const LOCKED: u8 = 4;
     /// GENKEY would burn the key irreversibly, but the request did not confirm it.
     pub const CONFIRM_REQUIRED: u8 = 5;
+    /// GENKEY: the key is burnt but the device no longer knows its public key (SET_PUBKEY).
+    pub const PUBKEY_UNKNOWN: u8 = 6;
 
     pub fn describe(s: u8) -> &'static str {
         match s {
@@ -29,6 +34,7 @@ pub mod status {
             INTERNAL => "internal device error",
             LOCKED => "device is locked",
             CONFIRM_REQUIRED => "generating the key is irreversible and was not confirmed",
+            PUBKEY_UNKNOWN => "the device key is burnt but its public key is unknown on the device",
             _ => "unknown status",
         }
     }

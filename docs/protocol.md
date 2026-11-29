@@ -381,9 +381,18 @@ Commands (PROV_REQ `cmd`):
 | `0x04` | SET_CA | project CA certificate DER (≤ 1000 bytes), optional | — |
 | `0x05` | SET_HOST_PIN | SHA-256 of host certificate DER (32 bytes) | — |
 | `0x06` | COMMIT | — | — |
+| `0x07` | SET_PUBKEY | IK public key, 65 bytes uncompressed SEC1 | — (ESP32-H2 only, see below) |
 
 PROV_RSP status: `0` ok, `1` bad request, `2` wrong state, `3` internal error, `4` locked,
-`5` confirmation required.
+`5` confirmation required, `6` public key unknown.
+
+ESP32-H2 public key after an NVS erase (PLAN.md C32 option B; **to be replaced on the
+ESP32-C5**, whose ECDSA peripheral exports it): the H2 cannot export the public key of its
+eFuse key, and PSA has no point arithmetic to recover it. GENKEY on a device whose key is
+burnt but whose NVS no longer holds the public key answers `6`. The host offers keys it knows
+(its device records keep `ik_public`; `--ik-public` from the IK certificate) with SET_PUBKEY;
+the device signs a fresh random value with the eFuse key, verifies it with the offered key and
+keeps it only then (`1` otherwise). GENKEY then answers with it as usual.
 
 #### Security report (in INFO, protocol v7, PLAN.md C30b)
 

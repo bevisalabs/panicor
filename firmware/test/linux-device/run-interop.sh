@@ -13,7 +13,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../../.." && pwd)"
 bin="$root/host/target/release"
-dev_elf="$here/build/panicor-linux-device.elf"
+dev_elf="${PANICOR_DEVICE_ELF:-$here/build/panicor-linux-device.elf}"
 work="$here/build/interop"
 
 [ -x "$bin/panicord" ] && [ -x "$bin/panicor-provision" ] || { echo "build host/ first"; exit 2; }
@@ -439,8 +439,15 @@ fi
 stop_device
 python3 -I "$here/sim_flash.py" erase-nvs "$PANICOR_SIM_FLASH"
 start_device
+# PLAN.md C32 option B (ESP32-H2): the erased device lost the public key of its eFuse key. A host
+# without a record of it is refused, unless it is handed the key (from the IK certificate).
 "$bin/panicor-provision" enroll --dir "$work/pki-p" --record-dir "$work/rec-other" --port "$PANICOR_PTY_LINK" \
-    >"$work/enroll-other.txt" 2>&1 || { bad "re-provisioning by someone else"; cat "$work/enroll-other.txt"; }
+    >"$work/enroll-other0.txt" 2>&1 && bad "unknown public key accepted" \
+    || { grep -q "public key was lost" "$work/enroll-other0.txt" && ok "erased H2-like device: public key needed" \
+         || { bad "public key refusal"; cat "$work/enroll-other0.txt"; }; }
+ik_pub=$(grep -l "^identity = $identity" "$work/records/"*.rec | head -1 | xargs sed -n 's/^ik_public = //p')
+"$bin/panicor-provision" enroll --dir "$work/pki-p" --record-dir "$work/rec-other" --port "$PANICOR_PTY_LINK" \
+    --ik-public "$ik_pub" >"$work/enroll-other.txt" 2>&1 || { bad "re-provisioning by someone else"; cat "$work/enroll-other.txt"; }
 refused "$work/d-p7.log" "reset since enrolment" && ok "erased and re-provisioned device refused (new epoch)" \
     || { bad "reset not detected"; tail -3 "$work/d-p7.log"; }
 # The admin erases and re-enrols it.

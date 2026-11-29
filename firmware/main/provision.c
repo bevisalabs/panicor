@@ -113,11 +113,22 @@ static uint8_t dispatch(uint8_t cmd, const uint8_t *d, size_t n, uint8_t *out, s
         if (ks_backend() == KS_BACKEND_SOFTWARE && store_erase_blob(STORE_CERT) != ESP_OK) {
             return PROV_INTERNAL; /* a certificate for the old key must not survive */
         }
-        if (ks_generate(out) != ESP_OK) {
+        esp_err_t gen = ks_generate(out);
+        if (gen == ESP_ERR_NOT_FOUND && ks_has_key()) {
+            return PROV_PUBKEY_UNKNOWN;
+        }
+        if (gen != ESP_OK) {
             return PROV_INTERNAL;
         }
         *out_len = KS_PUBKEY_LEN;
         return PROV_OK;
+    case PROV_CMD_SET_PUBKEY: {
+        if (n != KS_PUBKEY_LEN || d[0] != 0x04) {
+            return PROV_BAD_REQUEST;
+        }
+        esp_err_t e = ks_adopt_public_key(d);
+        return e == ESP_OK ? PROV_OK : e == ESP_ERR_INVALID_ARG ? PROV_BAD_REQUEST : PROV_WRONG_STATE;
+    }
     case PROV_CMD_SET_CERT:
     case PROV_CMD_SET_CA:
         if (n == 0 || n > STORE_CERT_MAX) {

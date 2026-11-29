@@ -11,12 +11,11 @@
 #include "esp_timer.h"
 #include "secinfo.h"
 #include "mbedtls/platform_util.h"
-#include "mbedtls/sha256.h"
-#include "mbedtls/ssl.h"
 #include "mbedtls/net_sockets.h"
+#include "mbedtls/ssl.h"
 #include "mbedtls/x509_crt.h"
 #include "pc_app.h"
-#include "rng.h"
+#include "pcrypto.h"
 #include "sensor.h"
 #include "store.h"
 #include "usb_link.h"
@@ -137,7 +136,7 @@ static int verify_cb(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *flag
         ESP_LOGW(TAG, "host certificate chain rejected (flags 0x%lx)", (unsigned long)*flags);
     }
     uint8_t h[32];
-    if (mbedtls_sha256(crt->raw.p, crt->raw.len, h, 0) != 0 || memcmp(h, s_host_pin, sizeof(h)) != 0) {
+    if (pc_sha256(crt->raw.p, crt->raw.len, h) != ESP_OK || memcmp(h, s_host_pin, sizeof(h)) != 0) {
         ESP_LOGW(TAG, "host certificate is not the pinned one");
         *flags |= MBEDTLS_X509_BADCERT_NOT_TRUSTED;
     }
@@ -179,7 +178,7 @@ static bool pin_ok(tls_t *t)
 {
     const mbedtls_x509_crt *peer = mbedtls_ssl_get_peer_cert(&t->ssl);
     uint8_t h[32];
-    if (!peer || mbedtls_sha256(peer->raw.p, peer->raw.len, h, 0) != 0 || memcmp(h, s_host_pin, sizeof(h)) != 0) {
+    if (!peer || pc_sha256(peer->raw.p, peer->raw.len, h) != ESP_OK || memcmp(h, s_host_pin, sizeof(h)) != 0) {
         return false;
     }
     uint32_t flags = mbedtls_ssl_get_verify_result(&t->ssl);
@@ -204,7 +203,6 @@ static int setup(tls_t *t)
     mbedtls_ssl_conf_ciphersuites(c, CIPHERSUITES);
     mbedtls_ssl_conf_groups(c, GROUPS);
     mbedtls_ssl_conf_sig_algs(c, SIG_ALGS);
-    mbedtls_ssl_conf_rng(c, rng_mbedtls, NULL);
     if (s_have_ca) {
         mbedtls_ssl_conf_authmode(c, MBEDTLS_SSL_VERIFY_REQUIRED);
         mbedtls_ssl_conf_ca_chain(c, &t->ca, NULL);
@@ -394,14 +392,15 @@ static int count_session(const uint8_t nonce[PC_NONCE_LEN], pc_status_t *st)
     memcpy(st->recent_boots, ss.boots, sizeof(st->recent_boots));
     uint8_t boot[4] = {(uint8_t)st->boot_count, (uint8_t)(st->boot_count >> 8), (uint8_t)(st->boot_count >> 16),
                        (uint8_t)(st->boot_count >> 24)};
-    mbedtls_sha256_context h;
-    mbedtls_sha256_init(&h);
-    int r = mbedtls_sha256_starts(&h, 0);
-    r = r ? r : mbedtls_sha256_update(&h, ss.chain, PC_CHAIN_LEN);
-    r = r ? r : mbedtls_sha256_update(&h, nonce, PC_NONCE_LEN);
-    r = r ? r : mbedtls_sha256_update(&h, boot, sizeof(boot));
-    r = r ? r : mbedtls_sha256_finish(&h, ss.chain);
-    mbedtls_sha256_free(&h);
+    psa_hash_operation_t h = PSA_HASH_OPERATION_INIT;
+    size_t hlen = 0;
+    int r = psa_hash_setup(&h, PSA_ALG_SHA_256) == PSA_SUCCESS && psa_hash_update(&h, ss.chain, PC_CHAIN_LEN) == PSA_SUCCESS &&
+                    psa_hash_update(&h, nonce, PC_NONCE_LEN) == PSA_SUCCESS &&
+                    psa_hash_update(&h, boot, sizeof(boot)) == PSA_SUCCESS &&
+                    psa_hash_finish(&h, ss.chain, PC_CHAIN_LEN, &hlen) == PSA_SUCCESS
+                ? 0
+                : -1;
+    psa_hash_abort(&h);
     if (r != 0 || ss.count == UINT32_MAX) {
         return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
     }

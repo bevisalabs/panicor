@@ -36,6 +36,9 @@ usage:
       --burn-ecdsa-key   allow a device without a key to burn its P-256 key into eFuse
                          (irreversible; needed once per ESP32-H2, later enrolments reuse it)
       --accept-tampered  enrol a device that carries the eFuse tamper marker
+      --ik-public HEX    an ESP32-H2 whose NVS was erased lost the public key of its eFuse
+                         key: hand it this one (from its IK certificate); the keys in this
+                         host's records are offered anyway, the dongle takes only its own
   panicor-provision reconfirm --dir DIR --port TTY [--record-dir RDIR] [--identity HEX]
                               [--accept-tampered]
       after panicord refused a boot jump or an unknown session and you checked the device:
@@ -67,6 +70,7 @@ struct Args {
     image: Option<PathBuf>,
     images: Option<PathBuf>,
     signed: bool,
+    ik_public: Option<Vec<u8>>,
     backup: Option<PathBuf>,
     yes: bool,
 }
@@ -89,6 +93,7 @@ fn parse() -> Result<Args, String> {
         image: None,
         images: None,
         signed: false,
+        ik_public: None,
         backup: None,
         yes: false,
     };
@@ -107,6 +112,11 @@ fn parse() -> Result<Args, String> {
             "--image" => a.image = Some(it.next().ok_or("--image needs a path")?.into()),
             "--images" => a.images = Some(it.next().ok_or("--images needs a path")?.into()),
             "--signed" => a.signed = true,
+            "--ik-public" => {
+                let h = it.next().ok_or("--ik-public needs 130 hex digits")?;
+                let k = panicor_proto::parse_hex(&h).filter(|k| k.len() == 65 && k[0] == 4).ok_or("--ik-public: expected a 65-byte uncompressed P-256 point in hex")?;
+                a.ik_public = Some(k);
+            }
             "--backup" => a.backup = Some(it.next().ok_or("--backup needs a path")?.into()),
             "--yes" => a.yes = true,
             other => return Err(format!("unknown argument: {other}")),
@@ -146,7 +156,7 @@ fn run(a: Args) -> Result<(), String> {
         "enroll" => {
             let dir = need(&a.dir, "--dir")?;
             let port = need(&a.port, "--port")?;
-            let opts = EnrollOptions { burn_confirmed: a.burn_ecdsa_key, accept_tampered: a.accept_tampered };
+            let opts = EnrollOptions { burn_confirmed: a.burn_ecdsa_key, accept_tampered: a.accept_tampered, ik_public: a.ik_public.clone() };
             let e = enroll(&dir, &a.record_dir, || open(&port), &opts)?;
             println!(
                 "{} device {} (identity {}, {}), enrol count {}",
