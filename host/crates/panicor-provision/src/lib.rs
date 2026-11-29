@@ -529,7 +529,12 @@ pub fn send_update<F: Read + Write + AsRawFd>(
     let host = host_identity(dir)?;
     let record = Record::load(record_dir, identity)?;
     let tls = client_config(&host, *identity, EpochPin::Expect(record.epoch)).map_err(|e| e.to_string())?;
-    let mut s = Session::connect(io, tls, Instant::now() + TIMEOUT).map_err(|e| e.to_string())?;
+    // the update mode (frozen since 1.0): works whatever main protocol version the dongle has
+    let mut s = Session::connect_update(io, tls, Instant::now() + TIMEOUT).map_err(|e| e.to_string())?;
+    let state = query_state(&mut s)?;
+    if state.project != "panicor" {
+        return Err(format!("the dongle runs project {:?}", state.project));
+    }
     let ack = |s: &mut Session<F>, stage: u8, wait: Duration| -> Result<u32, String> {
         match s.recv(Instant::now() + wait).map_err(|e| e.to_string())? {
             Message::UpdateAck { stage: st, status, offset } if st == stage => {
@@ -568,44 +573,78 @@ pub fn send_update<F: Read + Write + AsRawFd>(
     Ok(info)
 }
 
-/// After the update's reboot: one session that confirms the new image on the device (it
-/// marks itself valid) and the update's power-up in the record. Strict: the device must be
-/// exactly where the record left it, plus the one boot of the update. Anything else (another
-/// power-up, a session this host did not record) is refused: check, then `reconfirm`.
+/// UPDATE_QUERY -> UPDATE_STATE in an update-mode session.
+fn query_state<F: Read + Write + AsRawFd>(s: &mut Session<F>) -> Result<panicor_proto::app::UpdateState, String> {
+    s.send(&Message::UpdateQuery).map_err(|e| e.to_string())?;
+    match s.recv(Instant::now() + TIMEOUT).map_err(|e| e.to_string())? {
+        Message::UpdateState(st) if st.update_protocol == u32::from(panicor_proto::UPDATE_PROTOCOL_VERSION) => Ok(st),
+        Message::UpdateState(st) => Err(format!("update protocol {} (expected {})", st.update_protocol, panicor_proto::UPDATE_PROTOCOL_VERSION)),
+        other => Err(format!("unexpected answer to UPDATE_QUERY: {other:?}")),
+    }
+}
+
+/// After the update's reboot: an update-mode session (frozen since 1.0, independent of the
+/// main protocol version) that checks the dongle runs exactly `version` as a pending image
+/// and is exactly where the record left it plus the update's one boot, then confirms it.
+/// Refused: a rolled-back update (no pending image, or another version), another power-up,
+/// or a session this host did not record (check, then `reconfirm`).
 pub fn confirm_update<F: Read + Write + AsRawFd>(
     dir: &Path,
     record_dir: &Path,
     identity: &[u8; 32],
     io: Framed<F>,
+    version: &str,
 ) -> Result<Record, String> {
+    use panicor_proto::app::update as u;
     let host = host_identity(dir)?;
     let mut record = Record::load(record_dir, identity)?;
-    let (state, chain_after, chain_before) = session_state_full(io, &host, *identity, EpochPin::Expect(record.epoch))?;
+    let tls = client_config(&host, *identity, EpochPin::Expect(record.epoch)).map_err(|e| e.to_string())?;
+    let mut s = Session::connect_update(io, tls, Instant::now() + TIMEOUT).map_err(|e| e.to_string())?;
+    let st = query_state(&mut s)?;
     let expected_boot = record.boot_count + 1;
-    if state.boot_count != expected_boot || state.tamper_count != record.tamper_count || chain_before != record.chain {
+    if st.boot_count != expected_boot || st.tamper_count != record.tamper_count || st.chain != record.chain {
         return Err(format!(
             "device state after the update is not explained by it (boot {} expected {}, tamper {} recorded {}{}): \
              check the device, then `panicor-provision reconfirm`",
-            state.boot_count,
+            st.boot_count,
             expected_boot,
-            state.tamper_count,
+            st.tamper_count,
             record.tamper_count,
-            if chain_before != record.chain { ", sessions this host did not record" } else { "" }
+            if st.chain != record.chain { ", sessions this host did not record" } else { "" }
         ));
     }
     let before = record.boot_count;
-    // The session is explained either way, so its counters are recorded. Without the flag the
-    // device did not run the new image: it rolled back (self-check failed, reset or the 60 s
-    // timer) and the previous image served this session.
-    let running_new = state.flags & state_flag::UPDATE_PENDING != 0;
-    record.accept(&state, chain_after);
-    record.store(record_dir)?;
-    if !running_new {
-        record.log(record_dir, &format!("firmware update NOT running (rolled back): boot {before}->{}", record.boot_count));
-        return Err("the device runs its previous firmware: the update was rolled back (see its log); \
-                    nothing to confirm"
-            .into());
+    let counters = DeviceCounters {
+        boot_count: st.boot_count,
+        session_count: st.session_count,
+        tamper_count: st.tamper_count,
+        flags: st.flags,
+    };
+    let chain = record.chain;
+    // The boot is explained either way, so it is recorded. A dongle without a pending image,
+    // or with another version, rolled back (self-check, reset or the 60 s timer).
+    if !st.pending || st.version != version {
+        record.accept(&counters, chain);
+        record.store(record_dir)?;
+        record.log(record_dir, &format!("firmware update NOT running (rolled back): boot {before}->{}, runs {}", record.boot_count, st.version));
+        s.close();
+        return Err(format!(
+            "the device runs {} ({}), not the update {version}: the update was rolled back (see its log); nothing to confirm",
+            st.version,
+            if st.pending { "pending" } else { "confirmed earlier" }
+        ));
     }
-    record.log(record_dir, &format!("firmware update accepted: boot {before}->{}", record.boot_count));
+    s.send(&Message::UpdateConfirm).map_err(|e| e.to_string())?;
+    match s.recv(Instant::now() + TIMEOUT).map_err(|e| e.to_string())? {
+        Message::UpdateAck { stage, status: u::OK, .. } if stage == u::STAGE_CONFIRM => {}
+        Message::UpdateAck { stage, status, .. } if stage == u::STAGE_CONFIRM => {
+            return Err(format!("the device did not confirm: {}", u::describe(status)));
+        }
+        other => return Err(format!("unexpected answer to UPDATE_CONFIRM: {other:?}")),
+    }
+    s.close();
+    record.accept(&counters, chain);
+    record.store(record_dir)?;
+    record.log(record_dir, &format!("firmware update {version} confirmed: boot {before}->{}", record.boot_count));
     Ok(record)
 }

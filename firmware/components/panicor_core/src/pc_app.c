@@ -1,4 +1,5 @@
 #include "pc_app.h"
+#include "pc_link.h"
 
 #include <string.h>
 
@@ -184,6 +185,29 @@ size_t pc_msg_update_ack(uint8_t stage, uint8_t status, uint32_t offset, uint8_t
     return 2 + PC_UPDATE_ACK_LEN;
 }
 
+size_t pc_msg_update_state(const pc_update_state_t *s, uint8_t out[2 + PC_UPDATE_STATE_LEN])
+{
+    uint8_t *b = out + 2;
+    memset(out, 0, 2 + PC_UPDATE_STATE_LEN);
+    out[0] = PC_MSG_UPDATE_STATE;
+    out[1] = PC_UPDATE_STATE_LEN;
+    w32(b, PC_UPDATE_PROTOCOL_VERSION);
+    memcpy(b + 4, s->version, 31); /* keep a terminating NUL */
+    memcpy(b + 36, s->project, 31);
+    w32(b + 68, s->app_secure_version);
+    w32(b + 72, s->efuse_secure_version);
+    w32(b + 76, s->bootloader_version);
+    b[80] = s->pending ? 1 : 0;
+    b[81] = s->self_check_ok ? 1 : 0;
+    b[82] = (uint8_t)s->flags;
+    b[83] = (uint8_t)(s->flags >> 8);
+    w32(b + 84, s->boot_count);
+    w32(b + 88, s->session_count);
+    w32(b + 92, s->tamper_count);
+    memcpy(b + 96, s->chain, 32);
+    return 2 + PC_UPDATE_STATE_LEN;
+}
+
 static size_t host_msg_len(uint8_t type)
 {
     switch (type) {
@@ -197,6 +221,10 @@ static size_t host_msg_len(uint8_t type)
         return PC_UPDATE_DATA_LEN;
     case PC_MSG_UPDATE_END:
         return PC_UPDATE_END_LEN;
+    case PC_MSG_UPDATE_QUERY:
+        return PC_UPDATE_QUERY_LEN;
+    case PC_MSG_UPDATE_CONFIRM:
+        return PC_UPDATE_CONFIRM_LEN;
     default:
         return 0;
     }
@@ -240,6 +268,10 @@ static pc_msg_rx_result_t decode_host(const uint8_t *m, pc_host_msg_t *out)
     }
     case PC_MSG_UPDATE_END:
         return all_zero(b, PC_UPDATE_END_LEN) ? PC_MSG_RX_UPDATE_END : PC_MSG_RX_ERROR;
+    case PC_MSG_UPDATE_QUERY:
+        return all_zero(b, PC_UPDATE_QUERY_LEN) ? PC_MSG_RX_UPDATE_QUERY : PC_MSG_RX_ERROR;
+    case PC_MSG_UPDATE_CONFIRM:
+        return all_zero(b, PC_UPDATE_CONFIRM_LEN) ? PC_MSG_RX_UPDATE_CONFIRM : PC_MSG_RX_ERROR;
     default:
         return PC_MSG_RX_ERROR;
     }

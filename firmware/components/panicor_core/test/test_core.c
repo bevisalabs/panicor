@@ -251,6 +251,88 @@ static void test_messages(void)
     }
 }
 
+/* Update mode (C30b.6): FROZEN since firmware 1.0. The fixed hex below is the contract every
+ * firmware keeps; vectors.txt must still produce it, and the encoders must match it. */
+static int hex_decode(const char *h, uint8_t *out, size_t cap)
+{
+    size_t n = strlen(h) / 2;
+    if (n > cap) {
+        return -1;
+    }
+    for (size_t i = 0; i < n; i++) {
+        unsigned v;
+        if (sscanf(h + 2 * i, "%2x", &v) != 1) {
+            return -1;
+        }
+        out[i] = (uint8_t)v;
+    }
+    return (int)n;
+}
+
+static void test_update_mode_frozen(void)
+{
+    static const struct {
+        const char *name, *hex;
+    } golden[] = {
+        {"link_hello_update", "504b0102000103"},
+        {"link_hello_ack_update", "504b020300010300"},
+        {"msg_update_query", "150400000000"},
+        {"msg_update_confirm", "160400000000"},
+        {"msg_update_ack_confirm", "04080400000000000000"},
+        {"msg_update_state", "058001000000312e302e3000000000000000000000000000000000000000000000000000000070616e69636f720000000000000000000000000000000000000000000000000002000000010000000100000001013e00080000002b00000000000000606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f"},
+        {"msg_update_begin", "12280000070001000000a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf"},
+        {"msg_update_data", "13f8d002000025000000303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f50515253540000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"},
+        {"msg_update_end", "140400000000"},
+        {"msg_update_ack", "040802000000f5020000"},
+    };
+    uint8_t g[300], v[300];
+    for (size_t i = 0; i < sizeof(golden) / sizeof(golden[0]); i++) {
+        int n = hex_decode(golden[i].hex, g, sizeof(g));
+        int m = load_vector(golden[i].name, v, sizeof(v));
+        CHECK(n > 0 && n == m && memcmp(g, v, (size_t)n) == 0);
+    }
+
+    /* HELLO: update mode is version 1 whatever the main protocol version */
+    uint8_t av = 0;
+    CHECK(pc_hello_check(1, PC_MODE_UPDATE, &av) == PC_ACK_OK && av == 1);
+    CHECK(pc_hello_check(2, PC_MODE_UPDATE, &av) == PC_ACK_UNSUPPORTED_VERSION && av == 1);
+    CHECK(pc_hello_check(PC_PROTOCOL_VERSION, PC_MODE_UPDATE, &av) == (PC_PROTOCOL_VERSION == 1 ? PC_ACK_OK : PC_ACK_UNSUPPORTED_VERSION));
+    CHECK(pc_hello_check(PC_PROTOCOL_VERSION, PC_MODE_SESSION, &av) == PC_ACK_OK && av == PC_PROTOCOL_VERSION);
+    CHECK(pc_hello_check(PC_PROTOCOL_VERSION - 1, PC_MODE_SESSION, &av) == PC_ACK_UNSUPPORTED_VERSION);
+    CHECK(pc_hello_check(PC_PROTOCOL_VERSION, 9, &av) == PC_ACK_UNSUPPORTED_MODE);
+    CHECK(PC_UPDATE_PROTOCOL_VERSION == 1 && PC_MODE_UPDATE == 3);
+
+    /* QUERY / CONFIRM: strict */
+    pc_msg_rx_t rx;
+    pc_host_msg_t hm;
+    size_t used;
+    int n = load_vector("msg_update_query", v, sizeof(v));
+    pc_msg_rx_init(&rx);
+    CHECK(pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_UPDATE_QUERY);
+    v[5] = 1;
+    pc_msg_rx_init(&rx);
+    CHECK(pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_ERROR);
+    n = load_vector("msg_update_confirm", v, sizeof(v));
+    pc_msg_rx_init(&rx);
+    CHECK(pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_UPDATE_CONFIRM);
+
+    /* STATE and the confirm ACK, byte for byte */
+    pc_update_state_t st = {.app_secure_version = 2, .efuse_secure_version = 1, .bootloader_version = 1,
+                            .pending = 1, .self_check_ok = 1, .flags = 0x003E,
+                            .boot_count = 8, .session_count = 43, .tamper_count = 0};
+    strcpy(st.version, "1.0.0");
+    strcpy(st.project, "panicor");
+    for (int i = 0; i < 32; i++) {
+        st.chain[i] = (uint8_t)(0x60 + i);
+    }
+    uint8_t out[2 + PC_UPDATE_STATE_LEN];
+    n = load_vector("msg_update_state", v, sizeof(v));
+    CHECK(pc_msg_update_state(&st, out) == (size_t)n && memcmp(out, v, (size_t)n) == 0);
+    uint8_t ack[2 + PC_UPDATE_ACK_LEN];
+    n = load_vector("msg_update_ack_confirm", v, sizeof(v));
+    CHECK(pc_msg_update_ack(PC_UPDATE_STAGE_CONFIRM, PC_UPDATE_OK, 0, ack) == (size_t)n && memcmp(ack, v, (size_t)n) == 0);
+}
+
 static void test_update_messages(void)
 {
     uint8_t v[2 + PC_UPDATE_DATA_LEN + 8], enc[16];
@@ -758,6 +840,7 @@ int main(void)
     test_link_resync();
     test_messages();
     test_update_messages();
+    test_update_mode_frozen();
     test_config_validation();
     test_detect_quiet_and_debounce();
     test_detect_accel();

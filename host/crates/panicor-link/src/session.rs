@@ -21,8 +21,17 @@ pub struct Session<F> {
 
 impl<F: Read + Write + AsRawFd> Session<F> {
     /// Host role: HELLO(session), then TLS client handshake, both until `deadline`.
-    pub fn connect(mut io: Framed<F>, cfg: Arc<ClientConfig>, deadline: Instant) -> Result<Self, LinkError> {
-        io.hello(Mode::Session, deadline)?;
+    pub fn connect(io: Framed<F>, cfg: Arc<ClientConfig>, deadline: Instant) -> Result<Self, LinkError> {
+        Self::connect_mode(io, Mode::Session, cfg, deadline)
+    }
+
+    /// Host role in the update mode (frozen since 1.0): same TLS, only update messages.
+    pub fn connect_update(io: Framed<F>, cfg: Arc<ClientConfig>, deadline: Instant) -> Result<Self, LinkError> {
+        Self::connect_mode(io, Mode::Update, cfg, deadline)
+    }
+
+    fn connect_mode(mut io: Framed<F>, mode: Mode, cfg: Arc<ClientConfig>, deadline: Instant) -> Result<Self, LinkError> {
+        io.hello(mode, deadline)?;
         let conn = ClientConnection::new(cfg, crate::tls::device_server_name())?;
         let mut s = Self { conn: conn.into(), io, plain: MessageDecoder::new() };
         s.handshake(deadline)?;

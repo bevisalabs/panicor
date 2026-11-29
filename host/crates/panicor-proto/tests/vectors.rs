@@ -130,3 +130,59 @@ fn update_vectors() {
     d.push(&bad);
     assert!(d.next_message().is_err());
 }
+
+/// Update mode (C30b.6): FROZEN since firmware 1.0. The fixed hex is the contract every host
+/// and firmware keep; vectors.txt must still produce it and the codecs must match it.
+const FROZEN: &[(&str, &str)] = &[
+    ("link_hello_update", "504b0102000103"),
+    ("link_hello_ack_update", "504b020300010300"),
+    ("msg_update_query", "150400000000"),
+    ("msg_update_confirm", "160400000000"),
+    ("msg_update_ack_confirm", "04080400000000000000"),
+    ("msg_update_state", "058001000000312e302e3000000000000000000000000000000000000000000000000000000070616e69636f720000000000000000000000000000000000000000000000000002000000010000000100000001013e00080000002b00000000000000606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f"),
+    ("msg_update_begin", "12280000070001000000a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf"),
+    ("msg_update_data", "13f8d002000025000000303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f50515253540000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"),
+    ("msg_update_end", "140400000000"),
+    ("msg_update_ack", "040802000000f5020000"),
+];
+
+#[test]
+fn update_mode_is_frozen() {
+    use panicor_proto::app::UpdateState;
+    use panicor_proto::link::Mode;
+    for (name, hex) in FROZEN {
+        assert_eq!(vector(name), parse_hex(hex).unwrap(), "{name} changed: the update mode is frozen");
+    }
+    assert_eq!(panicor_proto::UPDATE_PROTOCOL_VERSION, 1);
+    assert_eq!(Mode::Update as u8, 3);
+    assert_eq!(Mode::Update.version(), 1);
+    assert_eq!(panicor_proto::link::hello(Mode::Update), parse_hex(FROZEN[0].1).unwrap());
+
+    let msg = |name: &str| {
+        let mut d = MessageDecoder::new();
+        d.push(&parse_hex(FROZEN.iter().find(|(n, _)| *n == name).unwrap().1).unwrap());
+        d.next_message().unwrap().unwrap()
+    };
+    assert_eq!(msg("msg_update_query"), Message::UpdateQuery);
+    assert_eq!(msg("msg_update_confirm"), Message::UpdateConfirm);
+    assert_eq!(msg("msg_update_ack_confirm"), Message::UpdateAck { stage: update::STAGE_CONFIRM, status: update::OK, offset: 0 });
+    let want = UpdateState {
+        update_protocol: 1,
+        version: "1.0.0".into(),
+        project: "panicor".into(),
+        app_secure_version: 2,
+        efuse_secure_version: 1,
+        bootloader_version: 1,
+        pending: true,
+        self_check_ok: true,
+        flags: 0x003E,
+        boot_count: 8,
+        session_count: 43,
+        tamper_count: 0,
+        chain: std::array::from_fn(|i| 0x60 + i as u8),
+    };
+    assert_eq!(msg("msg_update_state"), Message::UpdateState(want.clone()));
+    assert_eq!(Message::UpdateState(want).encode(), parse_hex(FROZEN.iter().find(|(n, _)| *n == "msg_update_state").unwrap().1).unwrap());
+    assert_eq!(Message::UpdateQuery.encode(), parse_hex(FROZEN[2].1).unwrap());
+    assert_eq!(Message::UpdateConfirm.encode(), parse_hex(FROZEN[3].1).unwrap());
+}

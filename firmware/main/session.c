@@ -245,11 +245,13 @@ static int write_all(tls_t *t, const uint8_t *b, size_t n)
 /* Read until the first message arrived (CONFIG or UPDATE_BEGIN) or the deadline passed;
  * nothing else is accepted first, and nothing may follow it in the same read (the host
  * waits for STATUS / UPDATE_ACK). */
-static int read_first(tls_t *t, pc_host_msg_t *m, pc_msg_rx_result_t *kind)
+/* The next host message. A session takes only CONFIG; the update mode (docs/protocol.md
+ * "Update mode", frozen) UPDATE_QUERY, UPDATE_CONFIRM and UPDATE_BEGIN. */
+static int read_first(tls_t *t, pc_host_msg_t *m, pc_msg_rx_result_t *kind, bool update_mode)
 {
     pc_msg_rx_t rx;
     pc_msg_rx_init(&rx);
-    set_deadline_ms(CONFIG_WAIT_MS);
+    set_deadline_ms(update_mode ? UPDATE_IDLE_MS : CONFIG_WAIT_MS);
     uint8_t buf[64];
     for (;;) {
         int r = mbedtls_ssl_read(&t->ssl, buf, sizeof(buf));
@@ -267,7 +269,10 @@ static int read_first(tls_t *t, pc_host_msg_t *m, pc_msg_rx_result_t *kind)
         if (res == PC_MSG_RX_MORE) {
             continue;
         }
-        if ((res != PC_MSG_RX_CONFIG && res != PC_MSG_RX_UPDATE_BEGIN) || used != (size_t)r) {
+        bool ok = update_mode ? (res == PC_MSG_RX_UPDATE_QUERY || res == PC_MSG_RX_UPDATE_CONFIRM ||
+                                 res == PC_MSG_RX_UPDATE_BEGIN)
+                              : res == PC_MSG_RX_CONFIG;
+        if (!ok || used != (size_t)r) {
             return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
         }
         *kind = res;
@@ -440,17 +445,63 @@ static int send_response(tls_t *t)
     return n ? write_all(t, msg, n) : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
 }
 
+static int send_update_state(tls_t *t)
+{
+    pc_update_state_t st;
+    memset(&st, 0, sizeof(st));
+    update_fill_state(&st);
+    st.flags = (uint16_t)(secinfo_flags() | (st.pending ? PC_STATE_FLAG_UPDATE_PENDING : 0));
+    st.boot_count = store_counter(STORE_CNT_BOOT);
+    st.tamper_count = store_counter(STORE_CNT_TAMPER);
+    store_session_t ss;
+    if (store_get_session(&ss) != ESP_OK) {
+        return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+    }
+    st.session_count = ss.count;
+    memcpy(st.chain, ss.chain, sizeof(st.chain));
+    uint8_t msg[2 + PC_UPDATE_STATE_LEN];
+    return write_all(t, msg, pc_msg_update_state(&st, msg));
+}
+
+/* Update mode (frozen since 1.0): QUERY and CONFIRM any number of times, or BEGIN, which
+ * ends the session with the image written (*updated) or refused. Not counted as a session. */
+static int serve_update_mode(tls_t *t, bool *updated)
+{
+    for (;;) {
+        static pc_host_msg_t m;
+        pc_msg_rx_result_t kind;
+        int r = read_first(t, &m, &kind, true);
+        if (r != 0) {
+            return r;
+        }
+        if (kind == PC_MSG_RX_UPDATE_BEGIN) {
+            r = serve_update(t, &m.begin);
+            *updated = r == 0;
+            return r;
+        }
+        if (kind == PC_MSG_RX_UPDATE_QUERY) {
+            r = send_update_state(t);
+        } else {
+            uint8_t st = PC_UPDATE_NOT_NOW;
+            if (update_pending()) {
+                update_session_ok();
+                st = PC_UPDATE_OK;
+            }
+            r = send_update_ack(t, PC_UPDATE_STAGE_CONFIRM, st);
+        }
+        if (r != 0) {
+            return r;
+        }
+    }
+}
+
 static int serve(tls_t *t, bool *updated)
 {
     static pc_host_msg_t first;
     pc_msg_rx_result_t kind;
-    int r = read_first(t, &first, &kind);
+    int r = read_first(t, &first, &kind, false);
+    (void)updated;
     if (r != 0) {
-        return r;
-    }
-    if (kind == PC_MSG_RX_UPDATE_BEGIN) {
-        r = serve_update(t, &first.begin);
-        *updated = r == 0;
         return r;
     }
     pc_config_t cfg = first.config;
@@ -527,7 +578,7 @@ static int serve(tls_t *t, bool *updated)
     }
 }
 
-bool session_run(void)
+static bool run(bool update_mode)
 {
     static tls_t t;
     bool updated = false;
@@ -549,9 +600,13 @@ bool session_run(void)
             r = MBEDTLS_ERR_X509_CERT_VERIFY_FAILED;
         } else if (r == 0) {
             ESP_LOGI(TAG, "handshake ok, %s", mbedtls_ssl_get_ciphersuite(&t.ssl));
-            challenge_begin(&t.key);
-            r = serve(&t, &updated);
-            challenge_end();
+            if (update_mode) {
+                r = serve_update_mode(&t, &updated);
+            } else {
+                challenge_begin(&t.key);
+                r = serve(&t, &updated);
+                challenge_end();
+            }
         }
         if (r != 0 && s_bio.end == END_NONE && r != MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
             ESP_LOGW(TAG, "session failed: -0x%04x", (unsigned)-r);
@@ -576,4 +631,14 @@ bool session_run(void)
         update_reboot();
     }
     return s_bio.end == END_HELLO;
+}
+
+bool session_run(void)
+{
+    return run(false);
+}
+
+bool session_run_update(void)
+{
+    return run(true);
 }

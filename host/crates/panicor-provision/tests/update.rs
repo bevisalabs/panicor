@@ -75,10 +75,10 @@ fn update_then_confirm() {
     assert!(sim.wait_for(Duration::from_secs(5), |ev| *ev == Event::Updated(10_000, 1)).is_some());
     assert_eq!(sim.store.lock().unwrap().updated_image.as_deref(), Some(&img[..]));
     let before = e.record.boot_count;
-    let r = confirm_update(&dir, &rec, &id, open(&sim.path)).unwrap();
+    let r = confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3").unwrap();
     assert_eq!(r.boot_count, before + 1);
     // a second confirmation would need yet another boot: refused, nothing written
-    let err = confirm_update(&dir, &rec, &id, open(&sim.path)).unwrap_err();
+    let err = confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3").unwrap_err();
     assert!(err.contains("not explained"), "{err}");
 }
 
@@ -100,7 +100,7 @@ fn unexplained_boot_is_refused() {
     let id = e.record.identity;
     send_update(&dir, &rec, &id, open(&sim.path), &image(0, "panicor", 3000), &mut |_, _| {}).unwrap();
     sim.store.lock().unwrap().counters.boot_count += 1; // powered up somewhere else as well
-    let err = confirm_update(&dir, &rec, &id, open(&sim.path)).unwrap_err();
+    let err = confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3").unwrap_err();
     assert!(err.contains("not explained") && err.contains("reconfirm"), "{err}");
 }
 
@@ -112,9 +112,41 @@ fn rolled_back_update_is_not_confirmed() {
     // the new image failed before it counted its boot; the previous one boots and counts it:
     // boot + 1 exactly as expected, but the device is not running the update
     sim.store.lock().unwrap().pending_verify = false;
-    let err = confirm_update(&dir, &rec, &id, open(&sim.path)).unwrap_err();
+    let err = confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3").unwrap_err();
     assert!(err.contains("rolled back"), "{err}");
     // the session itself was explained and recorded: the next one is a normal session
     let r = panicor_link::record::Record::load(&rec, &id).unwrap();
     assert_eq!(r.boot_count, e.record.boot_count + 1);
+}
+
+/// C30b.6: from 1.0 on an update can always be installed. A dongle whose firmware speaks
+/// another main protocol version refuses normal sessions, but the frozen update mode still
+/// takes and confirms an image.
+#[test]
+fn update_mode_works_across_main_protocol_versions() {
+    let (dir, rec, sim, e) = setup("update-cross-version");
+    let id = e.record.identity;
+    for other in [panicor_proto::PROTOCOL_VERSION + 1, panicor_proto::PROTOCOL_VERSION - 1] {
+        sim.store.lock().unwrap().protocol_version = other;
+        let refused = panicor_provision::reconfirm(&dir, &rec, &id, open(&sim.path), false);
+        assert!(refused.is_err(), "a normal session must fail across main versions");
+    }
+    let img = image(1, "panicor", 5000);
+    send_update(&dir, &rec, &id, open(&sim.path), &img, &mut |_, _| {}).unwrap();
+    let r = confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3").unwrap();
+    assert_eq!(r.boot_count, e.record.boot_count + 1);
+    assert!(!sim.store.lock().unwrap().pending_verify, "confirmed on the device");
+    // the dongle back on this host's main version: a normal session explains everything
+    sim.store.lock().unwrap().protocol_version = 0;
+    panicor_provision::reconfirm(&dir, &rec, &id, open(&sim.path), false).unwrap();
+}
+
+#[test]
+fn confirm_refuses_another_version() {
+    let (dir, rec, sim, e) = setup("update-other-version");
+    let id = e.record.identity;
+    send_update(&dir, &rec, &id, open(&sim.path), &image(1, "panicor", 3000), &mut |_, _| {}).unwrap();
+    let err = confirm_update(&dir, &rec, &id, open(&sim.path), "9.9.9").unwrap_err();
+    assert!(err.contains("rolled back") && err.contains("1.2.3"), "{err}");
+    assert!(sim.store.lock().unwrap().pending_verify, "not confirmed");
 }

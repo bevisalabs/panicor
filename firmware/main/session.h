@@ -9,6 +9,9 @@
 /* Returns true if the session ended because a new HELLO arrived; that frame is then
  * available through session_pending_hello(). */
 bool session_run(void);
+/* An update-mode session (HELLO mode 3, frozen since 1.0): same TLS, then only the update
+ * messages; not counted as a session. Returns like session_run. */
+bool session_run_update(void);
 
 const pc_frame_t *session_pending_hello(void);
 

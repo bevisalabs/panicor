@@ -369,7 +369,7 @@ upd_pid=$!
 wait_exit "$dev_pid" 20   # the device exits on its "reboot"
 dev_pid=""
 cmp -s "$work/fw-v1.bin" "$PANICOR_SIM_UPDATE_OUT" && ok "update: image written byte for byte" || bad "update: image differs"
-export PANICOR_SIM_PENDING=1 PANICOR_SIM_SECURE_VERSION=1
+export PANICOR_SIM_PENDING=1 PANICOR_SIM_SECURE_VERSION=1 PANICOR_SIM_VERSION=9.9.9
 start_device
 unset PANICOR_SIM_PENDING   # read at start-up only
 wait_exit "$upd_pid" 40

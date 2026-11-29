@@ -14,11 +14,14 @@ enum {
     PC_MSG_STATUS = 0x02,
     PC_MSG_RESPONSE = 0x03,
     PC_MSG_UPDATE_ACK = 0x04,
+    PC_MSG_UPDATE_STATE = 0x05, /* update mode (frozen) */
     PC_MSG_CONFIG = 0x10,
     PC_MSG_CHALLENGE = 0x11,
     PC_MSG_UPDATE_BEGIN = 0x12,
     PC_MSG_UPDATE_DATA = 0x13,
     PC_MSG_UPDATE_END = 0x14,
+    PC_MSG_UPDATE_QUERY = 0x15,   /* update mode (frozen) */
+    PC_MSG_UPDATE_CONFIRM = 0x16, /* update mode (frozen) */
 };
 
 #define PC_NONCE_LEN 16
@@ -36,9 +39,12 @@ enum {
 #define PC_UPDATE_DATA_LEN (8 + PC_UPDATE_CHUNK)
 #define PC_UPDATE_END_LEN 4
 #define PC_UPDATE_ACK_LEN 8
+#define PC_UPDATE_QUERY_LEN 4
+#define PC_UPDATE_CONFIRM_LEN 4
+#define PC_UPDATE_STATE_LEN 128
 #define PC_MSG_MAX (2 + PC_UPDATE_DATA_LEN) /* largest host -> device message */
 
-enum { PC_UPDATE_STAGE_BEGIN = 1, PC_UPDATE_STAGE_DATA = 2, PC_UPDATE_STAGE_END = 3 };
+enum { PC_UPDATE_STAGE_BEGIN = 1, PC_UPDATE_STAGE_DATA = 2, PC_UPDATE_STAGE_END = 3, PC_UPDATE_STAGE_CONFIRM = 4 };
 enum {
     PC_UPDATE_OK = 0,
     PC_UPDATE_NOT_NOW = 1,
@@ -147,6 +153,23 @@ size_t pc_msg_telemetry(const pc_telemetry_t *t, uint8_t out[2 + PC_TELEMETRY_LE
 size_t pc_msg_response(const uint8_t *sig, size_t sig_len, uint8_t out[2 + PC_RESPONSE_LEN]);
 size_t pc_msg_update_ack(uint8_t stage, uint8_t status, uint32_t offset, uint8_t out[2 + PC_UPDATE_ACK_LEN]);
 
+/* UPDATE_STATE (update mode, frozen): what the host checks before and after an update. */
+typedef struct {
+    char version[32];        /* esp_app_desc_t.version, NUL-padded */
+    char project[32];        /* esp_app_desc_t.project_name */
+    uint32_t app_secure_version;
+    uint32_t efuse_secure_version;
+    uint32_t bootloader_version;
+    uint8_t pending;         /* 1: running an updated image not yet confirmed */
+    uint8_t self_check_ok;   /* 1: keystore and sensor came up at this boot */
+    uint16_t flags;          /* STATUS flags */
+    uint32_t boot_count;
+    uint32_t session_count;
+    uint32_t tamper_count;
+    uint8_t chain[32];       /* current session chain (update sessions are not counted) */
+} pc_update_state_t;
+size_t pc_msg_update_state(const pc_update_state_t *s, uint8_t out[2 + PC_UPDATE_STATE_LEN]);
+
 /* Strict stream decoder for host -> device messages (CONFIG, CHALLENGE, UPDATE_*). */
 typedef struct {
     uint8_t buf[PC_MSG_MAX];
@@ -160,6 +183,8 @@ typedef enum {
     PC_MSG_RX_UPDATE_BEGIN = 3,
     PC_MSG_RX_UPDATE_DATA = 4,
     PC_MSG_RX_UPDATE_END = 5,
+    PC_MSG_RX_UPDATE_QUERY = 6,
+    PC_MSG_RX_UPDATE_CONFIRM = 7,
     PC_MSG_RX_ERROR = -1,
 } pc_msg_rx_result_t;
 

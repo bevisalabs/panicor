@@ -212,7 +212,7 @@ fn run(a: Args) -> Result<(), String> {
             let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
             let r = loop {
                 std::thread::sleep(std::time::Duration::from_millis(500));
-                match open(&port).and_then(|io| confirm_update(&dir, &a.record_dir, &identity, io)) {
+                match open(&port).and_then(|io| confirm_update(&dir, &a.record_dir, &identity, io, &info.version)) {
                     Ok(r) => break r,
                     Err(e) if std::time::Instant::now() >= end => {
                         return Err(format!("{e} (the device rolls the update back unless a session confirms it within 60 s)"))

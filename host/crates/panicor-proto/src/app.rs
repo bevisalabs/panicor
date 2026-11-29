@@ -11,6 +11,10 @@ pub const TYPE_UPDATE_ACK: u8 = 0x04;
 pub const TYPE_UPDATE_BEGIN: u8 = 0x12;
 pub const TYPE_UPDATE_DATA: u8 = 0x13;
 pub const TYPE_UPDATE_END: u8 = 0x14;
+/// Update mode (frozen since 1.0).
+pub const TYPE_UPDATE_STATE: u8 = 0x05;
+pub const TYPE_UPDATE_QUERY: u8 = 0x15;
+pub const TYPE_UPDATE_CONFIRM: u8 = 0x16;
 
 /// Firmware update over an authenticated session (docs/protocol.md, PLAN.md C29).
 pub mod update {
@@ -20,6 +24,11 @@ pub mod update {
     pub const DATA_LEN: usize = 8 + CHUNK;
     pub const END_LEN: usize = 4;
     pub const ACK_LEN: usize = 8;
+    /// Update mode (frozen since 1.0).
+    pub const QUERY_LEN: usize = 4;
+    pub const CONFIRM_LEN: usize = 4;
+    pub const STATE_LEN: usize = 128;
+    pub const STAGE_CONFIRM: u8 = 4;
     /// Unacknowledged UPDATE_DATA the host may have in flight.
     pub const WINDOW: usize = 8;
 
@@ -417,6 +426,83 @@ pub enum Message {
     UpdateEnd,
     /// Device -> host: result of a stage; `offset` = image bytes written so far.
     UpdateAck { stage: u8, status: u8, offset: u32 },
+    /// Update mode, host -> device: send UPDATE_STATE.
+    UpdateQuery,
+    /// Update mode, host -> device: keep the running (pending) image.
+    UpdateConfirm,
+    /// Update mode, device -> host.
+    UpdateState(UpdateState),
+}
+
+/// UPDATE_STATE (update mode, frozen since 1.0).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UpdateState {
+    pub update_protocol: u32,
+    pub version: String,
+    pub project: String,
+    pub app_secure_version: u32,
+    pub efuse_secure_version: u32,
+    pub bootloader_version: u32,
+    /// Running an updated image not yet confirmed.
+    pub pending: bool,
+    pub self_check_ok: bool,
+    pub flags: u16,
+    pub boot_count: u32,
+    pub session_count: u32,
+    pub tamper_count: u32,
+    pub chain: [u8; 32],
+}
+
+impl UpdateState {
+    fn text(b: &[u8]) -> Result<String, ProtoError> {
+        let n = b.iter().position(|&c| c == 0).ok_or(ProtoError::BadValue("UPDATE_STATE text not terminated"))?;
+        if b[n..].iter().any(|&c| c != 0) {
+            return Err(ProtoError::BadValue("UPDATE_STATE text padding"));
+        }
+        String::from_utf8(b[..n].to_vec()).map_err(|_| ProtoError::BadValue("UPDATE_STATE text"))
+    }
+
+    pub fn decode(b: &[u8]) -> Result<Self, ProtoError> {
+        check_len("UPDATE_STATE", update::STATE_LEN, b)?;
+        if b[80] > 1 || b[81] > 1 {
+            return Err(ProtoError::BadValue("UPDATE_STATE flag byte"));
+        }
+        Ok(Self {
+            update_protocol: rd_u32(b, 0),
+            version: Self::text(&b[4..36])?,
+            project: Self::text(&b[36..68])?,
+            app_secure_version: rd_u32(b, 68),
+            efuse_secure_version: rd_u32(b, 72),
+            bootloader_version: rd_u32(b, 76),
+            pending: b[80] == 1,
+            self_check_ok: b[81] == 1,
+            flags: u16::from_le_bytes([b[82], b[83]]),
+            boot_count: rd_u32(b, 84),
+            session_count: rd_u32(b, 88),
+            tamper_count: rd_u32(b, 92),
+            chain: b[96..128].try_into().expect("32"),
+        })
+    }
+
+    pub fn encode(&self) -> [u8; update::STATE_LEN] {
+        let mut b = [0u8; update::STATE_LEN];
+        b[0..4].copy_from_slice(&self.update_protocol.to_le_bytes());
+        let v = self.version.as_bytes();
+        b[4..4 + v.len().min(31)].copy_from_slice(&v[..v.len().min(31)]);
+        let p = self.project.as_bytes();
+        b[36..36 + p.len().min(31)].copy_from_slice(&p[..p.len().min(31)]);
+        b[68..72].copy_from_slice(&self.app_secure_version.to_le_bytes());
+        b[72..76].copy_from_slice(&self.efuse_secure_version.to_le_bytes());
+        b[76..80].copy_from_slice(&self.bootloader_version.to_le_bytes());
+        b[80] = self.pending as u8;
+        b[81] = self.self_check_ok as u8;
+        b[82..84].copy_from_slice(&self.flags.to_le_bytes());
+        b[84..88].copy_from_slice(&self.boot_count.to_le_bytes());
+        b[88..92].copy_from_slice(&self.session_count.to_le_bytes());
+        b[92..96].copy_from_slice(&self.tamper_count.to_le_bytes());
+        b[96..128].copy_from_slice(&self.chain);
+        b
+    }
 }
 
 /// RESPONSE body: signature length, then the DER signature padded to 72 bytes.
@@ -445,6 +531,9 @@ impl Message {
                 (TYPE_UPDATE_DATA, b)
             }
             Self::UpdateEnd => (TYPE_UPDATE_END, vec![0u8; update::END_LEN]),
+            Self::UpdateQuery => (TYPE_UPDATE_QUERY, vec![0u8; update::QUERY_LEN]),
+            Self::UpdateConfirm => (TYPE_UPDATE_CONFIRM, vec![0u8; update::CONFIRM_LEN]),
+            Self::UpdateState(s) => (TYPE_UPDATE_STATE, s.encode().to_vec()),
             Self::UpdateAck { stage, status, offset } => {
                 let mut b = vec![*stage, *status, 0, 0];
                 b.extend_from_slice(&offset.to_le_bytes());
@@ -477,6 +566,9 @@ fn expected_len(t: u8) -> Result<usize, ProtoError> {
         TYPE_UPDATE_DATA => Ok(update::DATA_LEN),
         TYPE_UPDATE_END => Ok(update::END_LEN),
         TYPE_UPDATE_ACK => Ok(update::ACK_LEN),
+        TYPE_UPDATE_QUERY => Ok(update::QUERY_LEN),
+        TYPE_UPDATE_CONFIRM => Ok(update::CONFIRM_LEN),
+        TYPE_UPDATE_STATE => Ok(update::STATE_LEN),
         other => Err(ProtoError::UnknownType(other)),
     }
 }
@@ -549,6 +641,13 @@ impl MessageDecoder {
                 }
                 Message::UpdateEnd
             }
+            TYPE_UPDATE_QUERY | TYPE_UPDATE_CONFIRM => {
+                if body.iter().any(|&b| b != 0) {
+                    return Err(ProtoError::BadValue("UPDATE_QUERY/CONFIRM reserved"));
+                }
+                if t == TYPE_UPDATE_QUERY { Message::UpdateQuery } else { Message::UpdateConfirm }
+            }
+            TYPE_UPDATE_STATE => Message::UpdateState(UpdateState::decode(&body)?),
             TYPE_UPDATE_ACK => {
                 if body[2..4] != [0, 0] {
                     return Err(ProtoError::BadValue("UPDATE_ACK padding"));

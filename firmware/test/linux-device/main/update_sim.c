@@ -123,8 +123,11 @@ void update_reboot(void)
 
 static bool s_pending;
 
+static bool s_self_check_ok;
+
 void update_boot_check(bool self_check_ok)
 {
+    s_self_check_ok = self_check_ok;
     s_pending = getenv("PANICOR_SIM_PENDING") != NULL;
     if (s_pending) {
         ESP_LOGW(TAG, "updated image pending verify (self-check %s)", self_check_ok ? "ok" : "FAILED");
@@ -142,4 +145,19 @@ void update_session_ok(void)
         s_pending = false;
         ESP_LOGW(TAG, "updated image confirmed");
     }
+}
+
+void update_fill_state(pc_update_state_t *s)
+{
+    strncpy(s->version, "sim", sizeof(s->version) - 1);
+    const char *v = getenv("PANICOR_SIM_VERSION");
+    if (v) {
+        strncpy(s->version, v, sizeof(s->version) - 1);
+    }
+    strncpy(s->project, "panicor", sizeof(s->project) - 1);
+    s->app_secure_version = env_u32("PANICOR_SIM_SECURE_VERSION", 0);
+    s->efuse_secure_version = env_u32("PANICOR_SIM_SECURE_VERSION", 0);
+    s->bootloader_version = 1;
+    s->pending = s_pending;
+    s->self_check_ok = s_self_check_ok;
 }

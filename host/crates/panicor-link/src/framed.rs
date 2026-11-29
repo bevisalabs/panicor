@@ -73,7 +73,7 @@ impl<F: Read + Write + AsRawFd> Framed<F> {
     /// every HELLO_RETRY. The device restarts on every HELLO.
     pub fn hello(&mut self, mode: Mode, deadline: Instant) -> Result<(), LinkError> {
         let mut out = Vec::new();
-        link::encode(Kind::Hello, &[panicor_proto::PROTOCOL_VERSION, mode as u8], &mut out)?;
+        link::encode(Kind::Hello, &[mode.version(), mode as u8], &mut out)?;
         let f = loop {
             let now = Instant::now();
             if now >= deadline {
@@ -97,7 +97,7 @@ impl<F: Read + Write + AsRawFd> Framed<F> {
         };
         self.set_deadline(Some(deadline));
         let ack = HelloAck::decode(&f.payload)?;
-        if ack.version != panicor_proto::PROTOCOL_VERSION || ack.mode != mode as u8 {
+        if ack.version != mode.version() || ack.mode != mode as u8 {
             return Err(LinkError::Unexpected("HELLO_ACK does not match HELLO"));
         }
         if ack.status != link::ack::OK {

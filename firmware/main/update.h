@@ -33,3 +33,5 @@ void update_boot_check(bool self_check_ok);
 void update_session_ok(void);
 /* The running image came from an update and waits for its confirming session. */
 bool update_pending(void);
+/* The image part of UPDATE_STATE: versions, project, pending, self-check. */
+void update_fill_state(pc_update_state_t *s);

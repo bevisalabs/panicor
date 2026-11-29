@@ -108,6 +108,13 @@ pub struct Store {
     pub updated_image: Option<Vec<u8>>,
     /// Running an updated image not yet confirmed by an accepted session.
     pub pending_verify: bool,
+    /// The main protocol version the running firmware speaks (0 = the current one): another
+    /// value plays a dongle of another firmware generation. The update mode (frozen, version
+    /// 1) works whatever it is.
+    pub protocol_version: u8,
+    /// The running firmware's version string (UPDATE_STATE); an accepted update sets it from
+    /// the image's app description.
+    pub running_version: String,
     /// The chip is locked down (PLAN.md C30b): Secure Boot, flash encryption release, JTAG and
     /// ROM download mode off. Reported in STATUS flags and the INFO security report.
     pub release: bool,
@@ -368,11 +375,18 @@ impl Device {
                 continue;
             }
             self.emit(Event::Hello(frame.payload[1]));
-            let next = match frame.payload[1] {
-                1 => self.session(),
+            let (version, mode) = (frame.payload[0], frame.payload[1]);
+            let want = if mode == 3 { panicor_proto::UPDATE_PROTOCOL_VERSION } else { self.main_version() };
+            if (1..=3).contains(&mode) && version != want {
+                let _ = self.ack(mode, ack::UNSUPPORTED_VERSION);
+                continue;
+            }
+            let next = match mode {
+                1 => self.session(false),
                 2 => self.provisioning(),
+                3 => self.session(true),
                 _ => {
-                    let _ = self.ack(frame.payload[1], ack::UNSUPPORTED_MODE);
+                    let _ = self.ack(mode, ack::UNSUPPORTED_MODE);
                     Next::Continue
                 }
             };
@@ -389,8 +403,16 @@ impl Device {
             stale.truncate(40);
             std::io::Write::write_all(self.io().port_mut(), &stale).map_err(LinkError::Io)?;
         }
-        let a = HelloAck { version: panicor_proto::PROTOCOL_VERSION, mode, status };
+        let version = if mode == 3 { panicor_proto::UPDATE_PROTOCOL_VERSION } else { self.main_version() };
+        let a = HelloAck { version, mode, status };
         self.io().send(Kind::HelloAck, &a.encode())
+    }
+
+    fn main_version(&self) -> u8 {
+        match self.store.lock().unwrap().protocol_version {
+            0 => panicor_proto::PROTOCOL_VERSION,
+            v => v,
+        }
     }
 
     fn provisioning(&mut self) -> Next {
@@ -494,16 +516,17 @@ impl Device {
         }
     }
 
-    fn session(&mut self) -> Next {
+    fn session(&mut self, update_mode: bool) -> Next {
+        let mode = if update_mode { 3 } else { 1 };
         let identity = {
             let s = self.store.lock().unwrap();
             if s.committed { s.identity().zip(s.host_pin) } else { None }
         };
         let Some((identity, host_pin)) = identity else {
-            let _ = self.ack(1, ack::NOT_PROVISIONED);
+            let _ = self.ack(mode, ack::NOT_PROVISIONED);
             return Next::Continue;
         };
-        if self.ack(1, ack::OK).is_err() {
+        if self.ack(mode, ack::OK).is_err() {
             return Next::Stop;
         }
         let cfg = match panicor_link::tls::server_config(&identity, host_pin) {
@@ -525,7 +548,7 @@ impl Device {
             }
         };
         self.emit(Event::HandshakeOk);
-        let r = self.serve(&mut s);
+        let r = if update_mode { self.serve_update_mode(&mut s) } else { self.serve(&mut s) };
         let ended = matches!(r, Ok(())) && !self.unplugged;
         self.emit(Event::SessionEnded(match &r {
             Ok(()) => "ended".into(),
@@ -594,6 +617,7 @@ impl Device {
                     }
                     {
                         let mut st = self.store.lock().unwrap();
+                        st.running_version = String::from_utf8_lossy(&img[48..80]).trim_end_matches('\0').to_string();
                         st.updated_image = Some(img);
                         st.secure_version = secure_version;
                         st.counters.boot_count += 1; // the reboot into the new image
@@ -608,11 +632,55 @@ impl Device {
         }
     }
 
+    /// The update mode (frozen since 1.0), like the firmware's `serve_update_mode`: QUERY and
+    /// CONFIRM any number of times, BEGIN ends it. Not counted as a session.
+    fn serve_update_mode(&mut self, s: &mut Session<File>) -> Result<(), LinkError> {
+        use panicor_proto::app::{update as u, UpdateState};
+        loop {
+            let m = match s.recv(Instant::now() + Duration::from_secs(10)) {
+                Err(LinkError::PeerClosed) | Err(LinkError::Eof) => return Ok(()),
+                other => other?,
+            };
+            match m {
+                Message::UpdateQuery => {
+                    let st = {
+                        let st = self.store.lock().unwrap();
+                        let c = st.report();
+                        UpdateState {
+                            update_protocol: u32::from(panicor_proto::UPDATE_PROTOCOL_VERSION),
+                            version: st.running_version.clone(),
+                            project: "panicor".into(),
+                            app_secure_version: st.secure_version,
+                            efuse_secure_version: st.secure_version,
+                            bootloader_version: 1,
+                            pending: st.pending_verify,
+                            self_check_ok: true,
+                            flags: c.flags,
+                            boot_count: c.boot_count,
+                            session_count: c.session_count,
+                            tamper_count: c.tamper_count,
+                            chain: st.chain,
+                        }
+                    };
+                    s.send(&Message::UpdateState(st))?;
+                }
+                Message::UpdateConfirm => {
+                    let status = {
+                        let mut st = self.store.lock().unwrap();
+                        if std::mem::take(&mut st.pending_verify) { u::OK } else { u::NOT_NOW }
+                    };
+                    s.send(&Message::UpdateAck { stage: u::STAGE_CONFIRM, status, offset: 0 })?;
+                }
+                Message::UpdateBegin { size, secure_version, sha256 } => return self.serve_update(s, size, secure_version, sha256),
+                _ => return Err(LinkError::Unexpected("update mode: expected UPDATE_QUERY, UPDATE_CONFIRM or UPDATE_BEGIN")),
+            }
+        }
+    }
+
     fn serve(&mut self, s: &mut Session<File>) -> Result<(), LinkError> {
         let cfg = match s.recv(Instant::now() + Duration::from_secs(5))? {
             Message::Config(c) => c,
-            Message::UpdateBegin { size, secure_version, sha256 } => return self.serve_update(s, size, secure_version, sha256),
-            _ => return Err(LinkError::Unexpected("expected CONFIG or UPDATE_BEGIN")),
+            _ => return Err(LinkError::Unexpected("expected CONFIG")),
         };
         self.emit(Event::ConfigReceived(cfg));
         // Counted at CONFIG, like the firmware: chain and recent boots as before this session.

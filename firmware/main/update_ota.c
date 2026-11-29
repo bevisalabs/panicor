@@ -3,7 +3,9 @@
 #include <string.h>
 
 #include "esp_app_desc.h"
+#include "esp_bootloader_desc.h"
 #include "esp_efuse.h"
+#include "esp_efuse_table.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
@@ -154,8 +156,11 @@ static void verify_timeout(void *arg)
     esp_ota_mark_app_invalid_rollback_and_reboot();
 }
 
+static bool s_self_check_ok;
+
 void update_boot_check(bool self_check_ok)
 {
+    s_self_check_ok = self_check_ok;
     esp_ota_img_states_t st;
     if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) != ESP_OK ||
         st != ESP_OTA_IMG_PENDING_VERIFY) {
@@ -194,4 +199,19 @@ void update_session_ok(void)
     /* With BOOTLOADER_APP_ANTI_ROLLBACK this also burns the secure version eFuse. */
     esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
     ESP_LOGW(TAG, "updated image confirmed: %s", esp_err_to_name(err));
+}
+
+void update_fill_state(pc_update_state_t *s)
+{
+    const esp_app_desc_t *d = esp_app_get_description();
+    strncpy(s->version, d->version, sizeof(s->version) - 1);
+    strncpy(s->project, d->project_name, sizeof(s->project) - 1);
+    s->app_secure_version = d->secure_version;
+    size_t fuse = 0;
+    esp_efuse_read_field_cnt(ESP_EFUSE_SECURE_VERSION, &fuse);
+    s->efuse_secure_version = (uint32_t)fuse;
+    const esp_bootloader_desc_t *bl = esp_bootloader_get_description();
+    s->bootloader_version = bl ? bl->version : 0;
+    s->pending = update_pending();
+    s->self_check_ok = s_self_check_ok;
 }

@@ -30,9 +30,9 @@ static void led(bool on)
     gpio_set_level(BOARD_LED, on);
 }
 
-static esp_err_t send_ack(uint8_t mode, uint8_t status)
+static esp_err_t send_ack(uint8_t version, uint8_t mode, uint8_t status)
 {
-    const uint8_t ack[3] = {PC_PROTOCOL_VERSION, mode, status};
+    const uint8_t ack[3] = {version, mode, status};
     return usb_link_send(PC_KIND_HELLO_ACK, ack, sizeof(ack), pdMS_TO_TICKS(ACK_TIMEOUT_MS));
 }
 
@@ -70,18 +70,32 @@ static const pc_frame_t *dispatch(const pc_frame_t *hello)
     if (hello->len != 2) {
         return NULL;
     }
-    uint8_t version = hello->payload[0], mode = hello->payload[1];
-    if (version != PC_PROTOCOL_VERSION) {
-        send_ack(mode, PC_ACK_UNSUPPORTED_VERSION);
+    uint8_t version = hello->payload[0], mode = hello->payload[1], av;
+    uint8_t check = pc_hello_check(version, mode, &av);
+    if (check != PC_ACK_OK) {
+        send_ack(av, mode, check);
         return NULL;
     }
     switch (mode) {
-    case PC_MODE_SESSION:
+    case PC_MODE_UPDATE: {
         if (!store_committed()) {
-            send_ack(mode, PC_ACK_NOT_PROVISIONED);
+            send_ack(av, mode, PC_ACK_NOT_PROVISIONED);
             return NULL;
         }
-        if (send_ack(mode, PC_ACK_OK) != ESP_OK) {
+        if (send_ack(av, mode, PC_ACK_OK) != ESP_OK) {
+            return NULL;
+        }
+        led(true);
+        bool again = session_run_update();
+        led(false);
+        return again ? session_pending_hello() : NULL;
+    }
+    case PC_MODE_SESSION:
+        if (!store_committed()) {
+            send_ack(av, mode, PC_ACK_NOT_PROVISIONED);
+            return NULL;
+        }
+        if (send_ack(av, mode, PC_ACK_OK) != ESP_OK) {
             return NULL;
         }
         led(true);
@@ -90,15 +104,15 @@ static const pc_frame_t *dispatch(const pc_frame_t *hello)
         return again ? session_pending_hello() : NULL;
     case PC_MODE_PROVISION:
         if (store_committed()) {
-            send_ack(mode, PC_ACK_LOCKED);
+            send_ack(av, mode, PC_ACK_LOCKED);
             return NULL;
         }
-        if (send_ack(mode, PC_ACK_OK) != ESP_OK) {
+        if (send_ack(av, mode, PC_ACK_OK) != ESP_OK) {
             return NULL;
         }
         return provisioning();
     default:
-        send_ack(mode, PC_ACK_UNSUPPORTED_MODE);
+        send_ack(av, mode, PC_ACK_UNSUPPORTED_MODE);
         return NULL;
     }
 }
