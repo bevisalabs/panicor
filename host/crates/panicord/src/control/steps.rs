@@ -28,6 +28,8 @@ pub enum State {
 pub enum Action {
     Run(Vec<String>),
     Init,
+    SigningKey,
+    Prepare,
     Enroll,
     Reconfirm,
     CreateConfig,
@@ -84,6 +86,19 @@ pub fn build(f: &Facts, env: &Env) -> Vec<Step> {
         "The host's TLS identity and, unless --no-ca, a project CA that issues the dongles' identity certificates, named after this host (asked; \"panicor CA <name>\"). A CA that enrols development boards (JTAG or download mode open) must not be trusted by a production host. Keep ca.key offline once the dongles are enrolled.",
         format!("panicor-provision init --dir {dir}"), Action::Init));
     let enrolled = ok("enrolment");
+    let have_key = env.path(&format!("{dir}/secure_boot_key.pem")).exists();
+    v.push(step("signing_key", "Device", "Create the firmware signing keys (Secure Boot)",
+        if have_key { State::Done } else if ok("pki") { State::Open } else { State::Blocked("host identity first".into()) },
+        "This host's own RSA-3072 key for Secure Boot, plus a backup key on another medium (a USB stick) that is then kept offline. Every dongle this host prepares trusts exactly these two keys: it can only be updated by this host. Lose both and its dongles can never be updated again.",
+        format!("panicor-provision signing-key --dir {dir} --backup /media/STICK/panicor-backup-key.pem"), Action::SigningKey));
+    let esptool = which(&["esptool", "esptool.py"]);
+    v.push(Step {
+        danger: Some("Irreversible: the first boot locks the chip down for good (Secure Boot with this host's keys, flash encryption release, JTAG and the ROM download mode off).".into()),
+        ..step("prepare", "Device", "Prepare a fresh dongle (flash and lock down)",
+            if enrolled { State::Done } else if !have_key { State::Blocked("signing keys first".into()) } else if !esptool { State::Blocked("esptool is not installed".into()) } else { State::Open },
+            "A blank ESP32-H2: checks its eFuses read-only, signs the release image set with this host's keys, flashes it, and reads the security report after the first boot. Needs the esptool package (esptool, espefuse, espsecure) and the backup key's medium.",
+            format!("panicor-provision prepare --dir {dir} --port PORT --backup /media/STICK/panicor-backup-key.pem"), Action::Prepare)
+    });
     v.push(Step {
         danger: Some("Enrolment is final: the dongle locks its provisioning (only an NVS erase resets it, which every host then notices). A dongle with the eFuse key backend burns an eFuse block on its first key: irreversible.".into()),
         ..step("enroll", "Device", "Enrol the dongle", if enrolled { State::Done } else if ok("pki") { State::Open } else { State::Blocked("host identity first".into()) },
@@ -248,6 +263,12 @@ impl Io<'_> {
     }
 }
 
+/// Whether one of `names` is an executable in PATH.
+fn which(names: &[&str]) -> bool {
+    let Some(path) = std::env::var_os("PATH") else { return false };
+    std::env::split_paths(&path).any(|d| names.iter().any(|n| d.join(n).is_file()))
+}
+
 fn run_cmd(io: &mut Io, args: &[String]) -> Result<String, String> {
     writeln!(io.out, "$ {}", args.join(" ")).ok();
     let st = Command::new(&args[0]).args(&args[1..]).status().map_err(|e| format!("{}: {e}", args[0]))?;
@@ -290,6 +311,24 @@ pub fn run(s: &Step, env: &Env, f: &Facts, io: &mut Io) -> Result<String, String
         Action::Run(args) => run_cmd(io, args),
         Action::Init => {
             let a = init_args(env, io)?;
+            run_cmd(io, &a)
+        }
+        Action::SigningKey => {
+            let backup = io.ask("Backup key file on another medium (e.g. /media/STICK/panicor-backup-key.pem): ").map_err(|e| e.to_string())?;
+            if backup.is_empty() {
+                return Ok("no keys created".into());
+            }
+            run_cmd(io, &["panicor-provision".into(), "signing-key".into(), "--dir".into(), "/etc/panicor".into(), "--backup".into(), backup])
+        }
+        Action::Prepare => {
+            let port = io.ask("Port of the blank dongle [/dev/ttyACM0]: ").map_err(|e| e.to_string())?;
+            let port = if port.is_empty() { "/dev/ttyACM0".to_string() } else { port };
+            let backup = io.ask("Backup key file (its medium plugged in): ").map_err(|e| e.to_string())?;
+            let images = io.ask("Release image set [/usr/share/panicor/firmware]: ").map_err(|e| e.to_string())?;
+            let mut a = vec!["panicor-provision".to_string(), "prepare".into(), "--dir".into(), "/etc/panicor".into(), "--port".into(), port, "--backup".into(), backup];
+            if !images.is_empty() {
+                a.extend(["--images".into(), images]);
+            }
             run_cmd(io, &a)
         }
         Action::Enroll => enroll(env, io),

@@ -25,7 +25,7 @@ use panicor_proto::app::{
 };
 use ring::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
 use panicor_proto::link::{ack, HelloAck, Kind};
-use panicor_proto::prov::{self, DeviceProvState, Info, KeyBackend};
+use panicor_proto::prov::{self, efuse, DeviceProvState, Info, KeyBackend, SecurityReport};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
 pub const FIRMWARE: [u8; 3] = [0, 1, 0];
@@ -108,6 +108,9 @@ pub struct Store {
     pub updated_image: Option<Vec<u8>>,
     /// Running an updated image not yet confirmed by an accepted session.
     pub pending_verify: bool,
+    /// The chip is locked down (PLAN.md C30b): Secure Boot, flash encryption release, JTAG and
+    /// ROM download mode off. Reported in STATUS flags and the INFO security report.
+    pub release: bool,
 }
 
 impl Store {
@@ -181,7 +184,38 @@ impl Store {
         if self.pending_verify {
             c.flags |= state_flag::UPDATE_PENDING;
         }
+        if self.release {
+            c.flags |= state_flag::RELEASE & !state_flag::EFUSE_IDENTITY;
+        }
         c
+    }
+
+    /// The INFO security report: a locked-down chip or the development devkit's eFuses.
+    pub fn security_report(&self) -> SecurityReport {
+        let flags = self.report().flags;
+        if self.release {
+            SecurityReport {
+                flags,
+                efuse: efuse::SECURE_BOOT_EN
+                    | efuse::DIS_DIRECT_BOOT
+                    | efuse::DIS_DOWNLOAD_MODE
+                    | efuse::DIS_DOWNLOAD_MANUAL_ENCRYPT
+                    | efuse::DIS_PAD_JTAG
+                    | efuse::DIS_USB_JTAG
+                    | efuse::SOFT_DIS_JTAG
+                    | efuse::REVOKE2
+                    | efuse::WR_DIS_CRYPT_CNT,
+                crypt_cnt: 3,
+                secure_version: self.secure_version.min(16) as u8,
+                key_purpose: [9, 10, 4, if self.efuse_backend { 1 } else { 0 }, 0, 0],
+                rd_dis: 0b0100 | if self.efuse_backend { 0b1000 } else { 0 },
+                app_secure_version: self.secure_version as u16,
+                rs_err: [0, 0],
+                bootloader_version: 1,
+            }
+        } else {
+            SecurityReport { flags, app_secure_version: self.secure_version as u16, ..Default::default() }
+        }
     }
 
     fn identity(&self) -> Option<Identity> {
@@ -405,7 +439,7 @@ impl Device {
         }
         match cmd {
             prov::CMD_INFO => {
-                let info = Info { firmware: FIRMWARE, state: s.state(), backend: s.backend(), serial: SERIAL };
+                let info = Info { firmware: FIRMWARE, state: s.state(), backend: s.backend(), serial: SERIAL, security: s.security_report() };
                 (prov::status::OK, info.encode().to_vec())
             }
             prov::CMD_GENKEY => {

@@ -69,8 +69,8 @@ fn arm(dir: &Path, rec: &Path, e: &Enrolled, sim: &SimHandle) -> Result<(), Stri
 fn enroll_then_arm(name: &str, with_ca: bool, ca_name: &str) {
     let dir = tmp(name);
     let rec = dir.join("records");
-    panicor_provision::init(&dir, "test", with_ca, ca_name).unwrap();
-    assert!(panicor_provision::init(&dir, "test", with_ca, ca_name).is_err(), "init must not overwrite");
+    panicor_provision::init(&dir, "test", with_ca, ca_name, panicor_link::role::CaRole::Dev).unwrap();
+    assert!(panicor_provision::init(&dir, "test", with_ca, ca_name, panicor_link::role::CaRole::Dev).is_err(), "init must not overwrite");
     assert_eq!(dir.join("ca.key").exists(), with_ca);
     if with_ca {
         let cn = panicor_provision::ca_name(&dir).unwrap();
@@ -120,7 +120,7 @@ fn enroll_then_arm_without_project_ca() {
 fn reset_needs_re_enrolment() {
     let dir = tmp("enroll-reset");
     let rec = dir.join("records");
-    panicor_provision::init(&dir, "test", true, "").unwrap();
+    panicor_provision::init(&dir, "test", true, "", panicor_link::role::CaRole::Dev).unwrap();
     let opts = EnrollOptions { burn_confirmed: true, ..Default::default() };
     // eFuse backend: the identity key survives the NVS erase.
     let sim = panicor_sim::spawn(Store::blank_efuse(), Quirks::default()).unwrap();
@@ -148,7 +148,7 @@ fn reset_needs_re_enrolment() {
 fn reconfirm_accepts_a_checked_boot_jump() {
     let dir = tmp("enroll-reconfirm");
     let rec = dir.join("records");
-    panicor_provision::init(&dir, "test", false, "").unwrap();
+    panicor_provision::init(&dir, "test", false, "", panicor_link::role::CaRole::Dev).unwrap();
     let sim = panicor_sim::spawn(Store::default(), Quirks::default()).unwrap();
     let e = enroll(&dir, &rec, &sim, &EnrollOptions::default()).unwrap();
 
@@ -171,7 +171,7 @@ fn reconfirm_accepts_a_checked_boot_jump() {
 fn tamper_marker_needs_acceptance() {
     let dir = tmp("enroll-marker");
     let rec = dir.join("records");
-    panicor_provision::init(&dir, "test", true, "").unwrap();
+    panicor_provision::init(&dir, "test", true, "", panicor_link::role::CaRole::Dev).unwrap();
     let store = Store { tamper_marker: true, ..Store::default() };
     let sim = panicor_sim::spawn(store, Quirks::default()).unwrap();
     let err = enroll(&dir, &rec, &sim, &EnrollOptions::default()).unwrap_err();
@@ -188,7 +188,7 @@ fn tamper_marker_needs_acceptance() {
 fn efuse_device_needs_burn_confirmation() {
     let dir = tmp("enroll-efuse");
     let rec = dir.join("records");
-    panicor_provision::init(&dir, "test", true, "").unwrap();
+    panicor_provision::init(&dir, "test", true, "", panicor_link::role::CaRole::Dev).unwrap();
     let sim = panicor_sim::spawn(Store::blank_efuse(), Quirks::default()).unwrap();
 
     // Host side refuses before anything is written to the device.
@@ -211,4 +211,43 @@ fn efuse_device_needs_burn_confirmation() {
     let s = sim.store.lock().unwrap();
     assert!(s.committed);
     assert_eq!(s.ik.as_ref().unwrap().public_raw, first);
+}
+
+/// PLAN.md C30b: a release CA enrols and arms only locked-down dongles; a dev CA anything.
+#[test]
+fn a_release_ca_enrols_and_arms_only_locked_down_dongles() {
+    use panicor_link::role::CaRole;
+    let dir = tmp("enroll-release-ca");
+    let rec = dir.join("records");
+    panicor_provision::init(&dir, "test", true, "fortress", CaRole::Release).unwrap();
+    assert_eq!(panicor_link::role::read(&dir), Ok(CaRole::Release));
+    let opts = EnrollOptions { burn_confirmed: true, ..Default::default() };
+
+    // a development board (no Secure Boot, JTAG and download mode open) is refused
+    let dev = panicor_sim::spawn(Store::blank_efuse(), Quirks::default()).unwrap();
+    let err = enroll(&dir, &rec, &dev, &opts).unwrap_err();
+    assert!(err.contains("release CA") && err.contains("ROM download mode disabled") && err.contains("Secure Boot"), "{err}");
+    assert!(!dev.store.lock().unwrap().committed, "nothing provisioned");
+    drop(dev);
+
+    // a locked-down one is enrolled and armed
+    let sim = panicor_sim::spawn(Store { release: true, ..Store::blank_efuse() }, Quirks::default()).unwrap();
+    let e = enroll(&dir, &rec, &sim, &opts).unwrap();
+    arm(&dir, &rec, &e, &sim).expect("release dongle arms with a release CA");
+
+    // the same dongle reporting a development state later: panicord refuses to arm
+    sim.store.lock().unwrap().release = false;
+    let err = arm(&dir, &rec, &e, &sim).unwrap_err();
+    assert!(err.contains("not in the release state") && err.contains("secure-boot"), "{err}");
+}
+
+#[test]
+fn a_dev_ca_arms_a_development_board() {
+    use panicor_link::role::CaRole;
+    let dir = tmp("enroll-dev-ca");
+    let rec = dir.join("records");
+    panicor_provision::init(&dir, "test", true, "lab", CaRole::Dev).unwrap();
+    let sim = panicor_sim::spawn(Store::blank_efuse(), Quirks::default()).unwrap();
+    let e = enroll(&dir, &rec, &sim, &EnrollOptions { burn_confirmed: true, ..Default::default() }).unwrap();
+    arm(&dir, &rec, &e, &sim).expect("dev CA arms a development board (with a warning)");
 }

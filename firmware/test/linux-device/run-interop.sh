@@ -111,8 +111,31 @@ start_device
 grep -q "state    Empty" "$work/info0.txt" && grep -q "backend  Software" "$work/info0.txt" \
     && ok "blank device reports Empty / Software" || { bad "blank info"; cat "$work/info0.txt"; }
 
+# 1b. Security report and CA role (PLAN.md C30b): the report as the firmware encodes it, a
+#     release CA refuses a development board, and enrols nothing before it is locked down.
+grep -q "release state   no" "$work/info0.txt" && grep -q "KEY0            USER" "$work/info0.txt" \
+    && ok "INFO security report decoded (development board)" || { bad "security report"; cat "$work/info0.txt"; }
+"$bin/panicor-provision" init --dir "$work/pki-rel" --ca-name interop >/dev/null
+grep -qx release "$work/pki-rel/ca.role" && grep -qx "panicor CA interop" "$work/pki-rel/ca.name" \
+    && ok "init: release CA by default, named" || bad "init role/name"
+if "$bin/panicor-provision" enroll --dir "$work/pki-rel" --record-dir "$work/rec-rel" --port "$PANICOR_PTY_LINK" >"$work/enroll-rel.txt" 2>&1; then
+    bad "release CA enrolled a development board"
+else
+    grep -q "release CA" "$work/enroll-rel.txt" && grep -q "ROM download mode disabled" "$work/enroll-rel.txt" \
+        && ok "release CA refuses a development board" || { bad "release CA refusal"; cat "$work/enroll-rel.txt"; }
+fi
+stop_device
+export PANICOR_SIM_RELEASE=1
+start_device
+unset PANICOR_SIM_RELEASE   # read at every call; the device process keeps its copy
+"$bin/panicor-provision" info --port "$PANICOR_PTY_LINK" >"$work/info-rel.txt" 2>&1 || true
+grep -q "release state   yes" "$work/info-rel.txt" && grep -q "KEY3            ECDSA_KEY, read-protected" "$work/info-rel.txt" \
+    && ok "INFO security report decoded (release state)" || { bad "release report"; cat "$work/info-rel.txt"; }
+stop_device
+start_device
+
 # 2. Enroll
-"$bin/panicor-provision" init --dir "$work/pki" >/dev/null
+"$bin/panicor-provision" init --dir "$work/pki" --role dev >/dev/null
 if "$bin/panicor-provision" enroll --dir "$work/pki" --record-dir "$work/records" --port "$PANICOR_PTY_LINK" >"$work/enroll.txt" 2>&1; then
     ok "enroll"
 else
@@ -186,7 +209,7 @@ else
 fi
 
 # 7. A host identity from another CA is rejected by the device
-"$bin/panicor-provision" init --dir "$work/pki-other" >/dev/null
+"$bin/panicor-provision" init --dir "$work/pki-other" --role dev >/dev/null
 write_config "$work/other.toml" "$work/pki-other"
 # keep the real device fingerprint and CA so only the host certificate is foreign
 sed -i "s#^ca_cert = .*#ca_cert = \"$work/pki/ca.crt\"#" "$work/other.toml"
@@ -304,7 +327,7 @@ refused() { # $1 = log, $2 = expected text; returns 0 if arming failed with that
     grep -q "$2" "$1"
 }
 start_device
-"$bin/panicor-provision" init --dir "$work/pki-p" >/dev/null
+"$bin/panicor-provision" init --dir "$work/pki-p" --role dev >/dev/null
 enroll_p "$work/enroll-p0.txt" && bad "eFuse-like device enrolled without --burn-ecdsa-key" \
     || { grep -q "burn-ecdsa-key" "$work/enroll-p0.txt" && ok "eFuse-like key needs --burn-ecdsa-key"; }
 enroll_p "$work/enroll-p.txt" --burn-ecdsa-key && ok "enroll with --burn-ecdsa-key" || { bad "enroll (persistent)"; cat "$work/enroll-p.txt"; }
@@ -419,7 +442,7 @@ unset PANICOR_SIM_FLASH PANICOR_SIM_EFUSE_KEY
 #    so the next arm is refused. Last, because it disables the device for good.
 #    The emulated flash is fresh after a restart, so the device is enrolled again first.
 start_device
-"$bin/panicor-provision" init --dir "$work/pki-t" >/dev/null
+"$bin/panicor-provision" init --dir "$work/pki-t" --role dev >/dev/null
 "$bin/panicor-provision" enroll --dir "$work/pki-t" --record-dir "$work/records" --port "$PANICOR_PTY_LINK" >"$work/enroll-t.txt" 2>&1 \
     || { bad "enroll (tamper)"; cat "$work/enroll-t.txt"; }
 sed -n '/^# panicord configuration snippet/,/^# udev rule/p' "$work/enroll-t.txt" | sed '1d;$d' >"$work/snippet.toml"

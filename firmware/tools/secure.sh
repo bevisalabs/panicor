@@ -8,11 +8,13 @@
 #   secure.sh build  MODE            build-secure-<MODE>/ (unsigned)
 #   secure.sh sign   MODE            signed bootloader and app in build-secure-<MODE>/signed/
 #   secure.sh efuse-check            read-only eFuse summary (then the chip is reset into the app)
-#   secure.sh flash-first dev|release-stage   erase + flash the signed images; the first boot burns
+#   secure.sh flash-first dev        erase + flash the signed images; the first boot burns
 #   secure.sh update MODE            signed app over the authenticated link (panicor-provision)
+#   secure.sh export release DIR     the unsigned release image set + flash.txt for
+#                                    `panicor-provision prepare` (each host signs with its own keys)
 #
-# MODE: dev (development devkit), release-stage (first boot of a release board, download mode
-# kept for checking), release (everything after it; its first update burns DIS_DOWNLOAD_MODE).
+# MODE: dev (development devkit, project signing key) or release. Release boards are prepared
+# by the host that owns them (panicor-provision prepare / panicorctl control), not here.
 # PANICOR_ENV selects another settings file (one per board), default firmware/secure.env.
 set -euo pipefail
 
@@ -29,7 +31,7 @@ state="$here/build-secure-state"
 mkdir -p "$state"
 
 mode_of() {
-    case "${1:-}" in dev|release|release-stage) echo "$1" ;; *) echo "mode must be dev, release-stage or release" >&2; exit 2 ;; esac
+    case "${1:-}" in dev|release) echo "$1" ;; *) echo "mode must be dev or release" >&2; exit 2 ;; esac
 }
 build_dir() { echo "$here/build-secure-$1"; }
 defaults() {
@@ -37,7 +39,6 @@ defaults() {
     case "$1" in
     dev) d="$d;sdkconfig.defaults.secure-dev" ;;
     release) d="$d;sdkconfig.defaults.release" ;;
-    release-stage) d="$d;sdkconfig.defaults.release;sdkconfig.defaults.release-stage" ;;
     esac
     # board last: it overrides the mode (devkit: no eFuse tamper marker)
     [ "$PANICOR_BOARD" = devkit ] && d="$d;sdkconfig.defaults.devkit"
@@ -132,17 +133,8 @@ efuse-check)
     ;;
 flash-first)
     m=$(mode_of "${1:-}")
-    [ "$m" = release ] && { echo "a blank release board starts with 'release-stage' (eFuses checkable after the first boot)"; exit 2; }
+    [ "$m" = dev ] || { echo "release boards are prepared by their host: panicor-provision prepare (secure.sh export release DIR)"; exit 2; }
     b=$(build_dir "$m")
-    if [ "$m" = release-stage ]; then
-        nsig=$(espsecure.py signature_info_v2 "$b/signed/bootloader.bin" 2>/dev/null | grep -c "^Signature block .* is valid" || true)
-        if [ "$nsig" -lt 2 ] && [ "${PANICOR_NO_BACKUP_KEY:-}" != 1 ]; then
-            echo "the bootloader is signed with $nsig key(s): the first boot revokes the unused digest slots, so a"
-            echo "backup key can never be added later. Set PANICOR_SIGNING_KEY_BACKUP and sign again, or"
-            echo "PANICOR_NO_BACKUP_KEY=1 to go on with one key."
-            exit 1
-        fi
-    fi
     for f in signed/bootloader.bin signed/panicor.bin partition_table/partition-table.bin; do
         [ -f "$b/$f" ] || { echo "missing $b/$f (build, then sign)"; exit 1; }
     done
@@ -152,11 +144,7 @@ flash-first)
     [ "$(field "$s" SECURE_BOOT_EN)" = False ] || { echo "Secure Boot is already enabled on this chip: use 'update'"; exit 1; }
     [ "$(field "$s" SPI_BOOT_CRYPT_CNT)" = Disable ] || { echo "flash encryption is already on: use 'update'"; exit 1; }
     pt=$(sed -n 's/^CONFIG_PARTITION_TABLE_OFFSET=//p' "$b/sdkconfig")
-    if [ "$m" = dev ]; then
-        what="the first boot burns SECURE_BOOT_EN, the Secure Boot key digest of $PANICOR_SIGNING_KEY into the first free key block, a new flash encryption key (read-protected) into the next free key block, and SPI_BOOT_CRYPT_CNT=1 (development mode). JTAG, the other digest slots and the plaintext ROM download mode stay."
-    else
-        what="RELEASE (stage): the first boot burns SECURE_BOOT_EN, DIS_DIRECT_BOOT, one Secure Boot digest per bootloader signature ($nsig) into the first free key blocks, revokes the unused digest slots, burns a new flash encryption key (read-protected), SPI_BOOT_CRYPT_CNT=0b111 + its write protection + DIS_DOWNLOAD_MANUAL_ENCRYPT (release: no plaintext reflash ever), DIS_PAD_JTAG, DIS_USB_JTAG, SOFT_DIS_JTAG. The ROM download mode stays until the first 'update release'. From then on the dongle only takes signed updates over the panicor link."
-    fi
+    what="the first boot burns SECURE_BOOT_EN, the Secure Boot key digest of $PANICOR_SIGNING_KEY into the first free key block, a new flash encryption key (read-protected) into the next free key block, and SPI_BOOT_CRYPT_CNT=1 (development mode). JTAG, the other digest slots and the plaintext ROM download mode stay."
     echo "Flash erase-flash + bootloader (0x0), partition table ($pt), app (ota_0) to the chip with serial $PANICOR_SERIAL."
     echo "The device must be re-enrolled afterwards (new NVS layout)."
     confirm_burn "$what"
@@ -176,11 +164,23 @@ update)
     [ -f "$b/signed/panicor.bin" ] || { echo "missing $b/signed/panicor.bin (build, then sign)"; exit 1; }
     : "${PANICOR_DIR:?set PANICOR_DIR (panicor-provision --dir) in secure.env}" "${PANICOR_RECORD_DIR:?}"
     check_port
-    if [ "$m" = release ]; then
-        confirm_burn "a 'release' image burns DIS_DOWNLOAD_MODE at its start-up (if not burnt yet): no esptool or espefuse on this chip ever again, also not read-only. Run 'secure.sh efuse-check' before if you still need the eFuse summary."
-    fi
     "${PANICOR_PROVISION:-$here/../host/target/release/panicor-provision}" update --dir "$PANICOR_DIR" \
         --record-dir "$PANICOR_RECORD_DIR" --port "$PANICOR_PORT" --image "$b/signed/panicor.bin"
+    ;;
+export)
+    m=$(mode_of "${1:-}")
+    [ "$m" = release ] || { echo "export is for the release image set"; exit 2; }
+    out="${2:?usage: secure.sh export release DIR}"
+    b=$(build_dir "$m")
+    for f in bootloader/bootloader.bin partition_table/partition-table.bin panicor.bin; do
+        [ -f "$b/$f" ] || { echo "missing $b/$f (secure.sh build release)"; exit 1; }
+    done
+    pt=$(sed -n 's/^CONFIG_PARTITION_TABLE_OFFSET=//p' "$b/sdkconfig")
+    mkdir -p "$out"
+    cp "$b/bootloader/bootloader.bin" "$b/partition_table/partition-table.bin" "$b/panicor.bin" "$out/"
+    printf '# panicor release image set (unsigned; panicor-provision prepare signs it with the host keys)\n0x0 bootloader.bin\n%s partition-table.bin\n0x20000 panicor.bin\n' "$pt" >"$out/flash.txt"
+    (cd "$out" && sha256sum bootloader.bin partition-table.bin panicor.bin >SHA256SUMS)
+    echo "image set in $out:"; cat "$out/flash.txt"
     ;;
 *)
     sed -n '2,13p' "$0"; exit 2 ;;

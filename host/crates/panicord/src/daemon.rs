@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use panicor_link::role::CaRole;
 use panicor_link::challenge;
 use panicor_link::framed::Framed;
 use panicor_link::record::{new_nonce, Record};
@@ -133,6 +134,8 @@ fn link_reason(e: &LinkError) -> Reason {
 pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
     // --- prepare everything the trigger needs before touching the device ---
     let device = cfg.device_identity().map_err(ArmError::Setup)?;
+    // PLAN.md C30b: a release CA arms only a locked-down dongle (checked on its STATUS).
+    let role = panicor_link::role::of_ca_cert(cfg.pki.ca_cert.as_deref()).map_err(ArmError::Setup)?;
     let mut record = Record::load(&cfg.system.record_dir, &device).map_err(ArmError::Setup)?;
     let identity = Identity::load(cfg.pki.ca_cert.as_deref(), &cfg.pki.host_cert, &cfg.pki.host_key)
         .map_err(ArmError::Setup)?;
@@ -218,7 +221,7 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
     session.send(&Message::Config(device_cfg))?;
     // Refusals end the session with a TLS close, so the device sees an orderly end.
     let status = session.recv(deadline)?;
-    if let Err(e) = check_status(cfg, &mut record, status, &device_cfg, &nonce) {
+    if let Err(e) = check_status(cfg, role, &mut record, status, &device_cfg, &nonce) {
         session.close();
         return Err(e);
     }
@@ -491,6 +494,7 @@ const RECORD_SYNC_LIMIT: Duration = Duration::from_secs(2);
 /// (PLAN.md C14). An accepted state is written to the record.
 fn check_status(
     cfg: &Config,
+    role: CaRole,
     record: &mut Record,
     status: Message,
     device_cfg: &panicor_proto::app::Config,
@@ -514,6 +518,23 @@ fn check_status(
                 s.state.tamper_count,
                 state_flag::describe(s.state.flags)
             ));
+            let missing = state_flag::release_missing(s.state.flags);
+            match (role, missing.is_empty()) {
+                (CaRole::Release, false) => {
+                    let r = format!(
+                        "the dongle is not in the release state (missing: {}); this host's CA is a release CA and \
+                         arms only locked-down dongles",
+                        missing.join(", ")
+                    );
+                    record.log(&cfg.system.record_dir, &format!("refused: {r}"));
+                    return Err(ArmError::Device(r));
+                }
+                (CaRole::Dev, false) => log::warn(&format!(
+                    "development dongle (missing for release: {}): trusted only because this host's CA is a dev CA",
+                    missing.join(", ")
+                )),
+                _ => {}
+            }
             let chain = match record.check(&s, nonce) {
                 Ok(c) => c,
                 Err(r) => {

@@ -41,7 +41,7 @@ fn one_message(name: &str) -> Message {
 #[test]
 fn link_vectors() {
     let v = panicor_proto::PROTOCOL_VERSION;
-    assert_eq!(v, 6);
+    assert_eq!(v, 7);
     assert_eq!(one_frame("link_hello_session"), (Kind::Hello, vec![v, 1]));
     assert_eq!(one_frame("link_hello_provision"), (Kind::Hello, vec![v, 2]));
     assert_eq!(one_frame("link_hello_ack_ok"), (Kind::HelloAck, vec![v, 1, 0]));

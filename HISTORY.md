@@ -2,6 +2,25 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2026-11-29 — Release CAs arm only locked-down dongles; hosts prepare their own dongles (PLAN C30b, protocol v7)
+
+Before, any enrolled dongle armed, whatever its security state: a development board (JTAG and
+ROM download mode open, so its device key can be used by code loaded over USB) was trusted as
+much as a locked-down one, and nothing on the host could tell them apart before enrolment.
+
+Now:
+- each CA has a role (`ca.role`): `init` creates `release` CAs, named after the host; `dev`
+  only explicitly (and CAs from before, without the file);
+- INFO carries a 32-byte security report read from the eFuses (protocol v7); a release CA
+  enrols only a dongle whose report shows the release state (`SecurityReport::release_gaps`);
+- `panicord` with a release CA refuses to arm, and exits, when STATUS lacks the release flags;
+- `panicor-provision signing-key` / `prepare` (and the matching `panicorctl control` steps)
+  give every host its own Secure Boot key plus an offline backup key and flash a blank H2 so
+  that its single first boot locks it down (download mode included); no ESP-IDF needed.
+
+The flags are reported by the dongle's firmware: the check stops mistakes (a development
+board on a production host), the lockdown itself stops attackers.
+
 ## 2026-11-29 — A rolled-back firmware update was reported as confirmed (PLAN C29)
 
 `panicor-provision update` treated the first session after the reboot as the confirmation when

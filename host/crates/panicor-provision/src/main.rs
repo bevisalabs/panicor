@@ -1,7 +1,9 @@
+use panicor_link::role::CaRole;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use panicor_link::framed::Framed;
+use panicor_provision::prepare;
 use panicor_provision::{
     config_snippet, confirm_update, enroll, has_ca, image_info, init, label, probe, reconfirm, send_update,
     single_identity, udev_rule, EnrollOptions, Probe, CA_KEY,
@@ -9,9 +11,17 @@ use panicor_provision::{
 
 const USAGE: &str = "\
 usage:
-  panicor-provision init   --dir DIR [--host-name NAME] [--ca-name NAME] [--no-ca]
+  panicor-provision init   --dir DIR [--host-name NAME] [--ca-name NAME] [--role release|dev] [--no-ca]
       create the host identity in DIR: a project CA plus a CA-issued host certificate, or
       with --no-ca a self-signed host certificate (devices are then trusted by pinning only)
+  panicor-provision signing-key --dir DIR --backup FILE
+      create this host's Secure Boot signing key in DIR and a backup key at FILE (another
+      medium, kept offline): every dongle this host prepares trusts exactly these two keys
+  panicor-provision prepare --dir DIR --port TTY --backup FILE [--images IDIR]
+      flash a blank ESP32-H2 with the release image set in IDIR (default
+      /usr/share/panicor/firmware, flash.txt) signed with this host's keys; its first boot
+      locks it down for good (Secure Boot, flash encryption, JTAG and download mode off).
+      Needs esptool, espefuse, espsecure (esptool package), asks for the typed word 'burn'
   panicor-provision enroll --dir DIR --port TTY [--record-dir RDIR] [--burn-ecdsa-key]
                            [--accept-tampered]
       provision a device (identity certificate, host pin, commit = new epoch key), then
@@ -45,9 +55,12 @@ struct Args {
     host_name: String,
     no_ca: bool,
     ca_name: Option<String>,
+    role: CaRole,
     burn_ecdsa_key: bool,
     accept_tampered: bool,
     image: Option<PathBuf>,
+    images: Option<PathBuf>,
+    backup: Option<PathBuf>,
     yes: bool,
 }
 
@@ -63,9 +76,12 @@ fn parse() -> Result<Args, String> {
         host_name: "default".into(),
         no_ca: false,
         ca_name: None,
+        role: CaRole::Release,
         burn_ecdsa_key: false,
         accept_tampered: false,
         image: None,
+        images: None,
+        backup: None,
         yes: false,
     };
     while let Some(arg) = it.next() {
@@ -77,9 +93,12 @@ fn parse() -> Result<Args, String> {
             "--host-name" => a.host_name = it.next().ok_or("--host-name needs a value")?,
             "--no-ca" => a.no_ca = true,
             "--ca-name" => a.ca_name = Some(it.next().ok_or("--ca-name needs a value")?),
+            "--role" => a.role = CaRole::parse(&it.next().ok_or("--role needs a value")?)?,
             "--burn-ecdsa-key" => a.burn_ecdsa_key = true,
             "--accept-tampered" => a.accept_tampered = true,
             "--image" => a.image = Some(it.next().ok_or("--image needs a path")?.into()),
+            "--images" => a.images = Some(it.next().ok_or("--images needs a path")?.into()),
+            "--backup" => a.backup = Some(it.next().ok_or("--backup needs a path")?.into()),
             "--yes" => a.yes = true,
             other => return Err(format!("unknown argument: {other}")),
         }
@@ -98,11 +117,16 @@ fn run(a: Args) -> Result<(), String> {
         "init" => {
             let dir = need(&a.dir, "--dir")?;
             let ca_name = a.ca_name.clone().unwrap_or_else(hostname);
-            init(&dir, &a.host_name, !a.no_ca, &ca_name)?;
+            init(&dir, &a.host_name, !a.no_ca, &ca_name, a.role)?;
             if a.no_ca {
                 println!("created a self-signed host identity in {} (no project CA)", dir.display());
             } else {
-                println!("created CA \"{}\" and host identity in {}", panicor_provision::ca_name(&dir)?, dir.display());
+                println!(
+                    "created {} CA \"{}\" and host identity in {}",
+                    a.role.as_str(),
+                    panicor_provision::ca_name(&dir)?,
+                    dir.display()
+                );
                 println!(
                     "WARNING: {} is the root of trust. Keep it offline once devices are enrolled.",
                     dir.join(CA_KEY).display()
@@ -200,6 +224,33 @@ fn run(a: Args) -> Result<(), String> {
             println!("firmware {} confirmed by the device; record: boot {}", info.version, r.boot_count);
             Ok(())
         }
+        "signing-key" => {
+            let dir = need(&a.dir, "--dir")?;
+            let backup = need(&a.backup, "--backup")?;
+            let (host, bk) = prepare::create_signing_keys(&dir, &backup)?;
+            println!("host signing key   {} (digest {host})", dir.join(prepare::SIGNING_KEY).display());
+            println!("backup signing key {} (digest {bk})", backup.display());
+            println!(
+                "WARNING: keep the backup key OFFLINE (another medium, another place). It is needed when a \
+                 dongle is prepared and for bootloader updates; without the host key and the backup key, the \
+                 dongles of this host can never be updated again."
+            );
+            Ok(())
+        }
+        "prepare" => {
+            let dir = need(&a.dir, "--dir")?;
+            let port = need(&a.port, "--port")?;
+            let images = a.images.clone().unwrap_or_else(|| "/usr/share/panicor/firmware".into());
+            let backup = need(&a.backup, "--backup")?;
+            let p = prepare::Prepare { dir: &dir, port: &port, images: &images, backup: &backup, work: dir.join("prepared") };
+            let stdin = std::io::stdin();
+            let mut input = stdin.lock();
+            let mut info = || match probe(open(&port)?)? {
+                Probe::Open(i) => Ok(i),
+                Probe::Committed => Err("the dongle is already committed".into()),
+            };
+            prepare::prepare(&p, &mut input, &mut std::io::stdout(), &mut info)
+        }
         "info" => {
             let port = need(&a.port, "--port")?;
             let i = match probe(open(&port)?)? {
@@ -213,6 +264,7 @@ fn run(a: Args) -> Result<(), String> {
                 "firmware {}.{}.{}\nstate    {:?}\nbackend  {:?}\nserial   {}",
                 i.firmware[0], i.firmware[1], i.firmware[2], i.state, i.backend, i.serial_hex()
             );
+            println!("{}", panicor_provision::describe_security(&i.security));
             Ok(())
         }
         other => Err(format!("unknown command: {other}")),

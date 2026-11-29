@@ -1,8 +1,0 @@
-# First boot of a blank release board (PLAN.md C30), layered on sdkconfig.defaults.release.
-# Identical except that the ROM download mode stays enabled, so the eFuses the first boot burns
-# can be read back with espefuse (secure.sh flash-first release-stage). The bootloader of this
-# build stays on the board for good; it differs from the release one only in this choice, which
-# it uses only when it enables Secure Boot (once). The next signed update, built with
-# `release`, burns DIS_DOWNLOAD_MODE at app start-up. Never ship a board in this state: the full
-# download mode can load unsigned code into RAM.
-CONFIG_SECURE_INSECURE_ALLOW_DL_MODE=y

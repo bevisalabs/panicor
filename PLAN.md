@@ -915,7 +915,7 @@ flowchart LR
   1. [x] Release configuration (2026-11-29): no aggressive revoke, `SECURE_DISABLE_ROM_DL_MODE`,
          JTAG off (default), secure version 1, tamper eFuse marker on except on devkits
          (`sdkconfig.defaults.devkit` now comes last: a loose GPIO13-14 wire would otherwise mark
-         a devkit for good). `sdkconfig.defaults.release-stage` keeps the download mode for the
+         a devkit for good). (superseded by C30b) `sdkconfig.defaults.release-stage` kept the download mode for the
          first boot only, so its burns can be read back; the first `update release` burns
          `DIS_DOWNLOAD_MODE` at app start-up. `secure.sh`: modes `release-stage`/`release`,
          `PANICOR_ENV` (one settings file per board), `keygen backup`, bootloader signed with
@@ -974,7 +974,7 @@ flowchart LR
          given a token from the HMAC key. That is a debug door: whoever has the token gets the
          device key's use.)
       4. **Answered 2026-11-29: download mode off completely** (`DIS_DOWNLOAD_MODE`), after a
-         `release-stage` first boot that keeps it for checking.
+         `release-stage` first boot that keeps it for checking (superseded by C30b: one first boot).
 
 - [ ] C30b. **Revised release flow (requested 2026-11-29, waits for confirmation)**: replaces the
       two-step first boot of C30 and adds the device preparation to `panicorctl control`.
@@ -983,27 +983,37 @@ flowchart LR
       boot burn everything; the *target host* (one dongle per host; development hosts may have
       several) only runs `panicorctl control` and enrols over USB: GENKEY (device key burnt by
       the firmware), certificate from the host's own CA, COMMIT. No ESP tools on target hosts.
-  1. [ ] One first boot: flash `release` directly (bootloader + partition table + app); the
+  1. [x] One first boot: flash `release` directly (bootloader + partition table + app); the
          bootloader burns Secure Boot, digests, revocations, flash encryption release, JTAG off
-         and `DIS_DOWNLOAD_MODE` in that one boot. `release-stage` goes away.
-  2. [ ] The read-back moves into the firmware: PROV `INFO` (protocol v7, with C31) reports a
+         and `DIS_DOWNLOAD_MODE` in that one boot. `release-stage` removed again (2026-11-29);
+         `secure.sh flash-first` is for development boards only, `secure.sh export release DIR`
+         writes the unsigned image set (`flash.txt`, `SHA256SUMS`).
+  2. [x] The read-back moves into the firmware: PROV `INFO` (protocol v7, with C31) reports a
          security summary read with the eFuse API before enrolment: `SECURE_BOOT_EN`, digest
          purposes and revocations, `SPI_BOOT_CRYPT_CNT`, `DIS_DOWNLOAD_MANUAL_ENCRYPT`, JTAG
          bits, `DIS_DOWNLOAD_MODE`, read/write protection of the key blocks, RS error counts per
-         block, secure version, bootloader and app version. Nothing secret.
-  3. [ ] `panicorctl control`, section Device, new step "Prepare a fresh dongle" (only when
+         block, secure version, bootloader and app version. Nothing secret. Done: protocol v7,
+         `secinfo_report()` (32 bytes), `SecurityReport` with `release_gaps()`, `info` prints it.
+  3. [x] `panicorctl control`, section Device, new step "Prepare a fresh dongle" (only when
          `esptool` is installed): finds a chip in ROM download mode, reads its eFuses read-only,
          refuses anything not blank, shows the full burn list, typed `burn`, flashes the signed
          image set, waits for the first boot, shows the INFO security summary; then the
          existing steps "Create the host identity" (CA named after the host, role `release`)
-         and "Enrol".
-  4. [ ] CA role: `ca.role` next to the CA, `release` by default, `dev` only with `init --role dev`
+         and "Enrol". Done: `panicor-provision signing-key` (host key + backup, digests
+         recorded) and `prepare`; control steps "Create the firmware signing keys" and "Prepare
+         a fresh dongle" (blocked without esptool or keys).
+  4. [x] CA role: `ca.role` next to the CA, `release` by default, `dev` only with `init --role dev`
          (this machine's existing CA gets `dev`). Enrolment into a `release` CA requires the
          release state in INFO; `panicord` with a `release` CA refuses to arm and exits with an
          error when STATUS lacks it (secure boot, flash encryption release, JTAG disabled,
          download mode disabled, identity key in eFuse). A `dev` CA arms anything and warns.
-  5. [ ] Tests: simulator (release device enrols/arms; development device refused by a release
+  5. [~] Tests: simulator (release device enrols/arms; development device refused by a release
          CA and by panicord; dev CA warns), interop, then the release board (separate H2).
+         Done 2026-11-29: simulator (`a_release_ca_enrols_and_arms_only_locked_down_dongles`,
+         mutation-checked; `a_dev_ca_arms_a_development_board`), `prepare` with stand-in tools
+         and with the real espsecure (signing, two bootloader signatures), interop 43/43 (the C
+         security report decoded for a development and a release chip, release CA refuses a
+         development board). Open: the release board.
   6. [ ] **Updates always installable from firmware 1.0 on, whatever the protocol version**
          (requirement 2026-11-29). Today the update runs inside a session of the current
          protocol version, and the new image is confirmed by a normal session (CONFIG ->
@@ -1070,7 +1080,7 @@ flowchart LR
          when there is something new, rate-limited behind telemetry); the host writes it to its
          journal with the device id. Development builds keep the console in addition.
   4. [ ] Tests: unit (ring buffer, truncation), simulator + interop (LOG reaches the journal,
-         never before the handshake), devkit: release-stage board prints nothing on UART/USB.
+         never before the handshake), devkit: a release board prints nothing on UART/USB.
       Open question: should the host also be able to raise the log level of a release board
       for one session (a CONFIG field), or is the build level fixed?
 

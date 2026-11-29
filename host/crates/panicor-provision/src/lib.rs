@@ -2,6 +2,8 @@
 //! device over USB (identity certificate, host pin, COMMIT = new epoch), the host's device
 //! record, and re-confirmation of a device's counters.
 
+pub mod prepare;
+
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
@@ -13,6 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use panicor_link::framed::Framed;
 use panicor_link::ids::{key_id, short_id};
+use panicor_link::role::{self, CaRole};
 use panicor_link::record::{chain_step, new_nonce, Record};
 use panicor_link::session::Session;
 use panicor_link::tls::{client_config, EpochPin, Identity};
@@ -20,7 +23,7 @@ use panicor_link::LinkError;
 use panicor_pki::{ca_cn, create_ca_named, self_signed_host, Ca, DEFAULT_CA_CN};
 use panicor_proto::app::{state_flag, status_result, DeviceCounters, Message};
 use panicor_proto::link::{Kind, Mode};
-use panicor_proto::prov::{self, DeviceProvState, Info};
+use panicor_proto::prov::{self, DeviceProvState, Info, KeyBackend};
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::CertificateDer;
 
@@ -33,7 +36,7 @@ pub const HOST_KEY: &str = "host.key";
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-fn write_new(path: &Path, data: &str, mode: u32) -> Result<(), String> {
+pub(crate) fn write_new(path: &Path, data: &str, mode: u32) -> Result<(), String> {
     let mut f = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -47,12 +50,12 @@ fn write_new(path: &Path, data: &str, mode: u32) -> Result<(), String> {
 /// Refuses to overwrite existing files.
 /// Create the host identity in `dir`, with a CA named `ca_name` (CN "panicor CA <name>"; empty:
 /// "panicor CA") unless `with_ca` is false.
-pub fn init(dir: &Path, host_name: &str, with_ca: bool, ca_name: &str) -> Result<(), String> {
+pub fn init(dir: &Path, host_name: &str, with_ca: bool, ca_name: &str, role: CaRole) -> Result<(), String> {
     if ca_name.chars().any(|c| c.is_control()) || ca_name.len() > 48 {
         return Err("CA name: at most 48 characters, no control characters".into());
     }
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    for n in [CA_CERT, CA_KEY, CA_NAME, HOST_CERT, HOST_KEY] {
+    for n in [CA_CERT, CA_KEY, CA_NAME, role::ROLE_FILE, HOST_CERT, HOST_KEY] {
         if dir.join(n).exists() {
             return Err(format!("{} already exists; refusing to overwrite", dir.join(n).display()));
         }
@@ -63,6 +66,7 @@ pub fn init(dir: &Path, host_name: &str, with_ca: bool, ca_name: &str) -> Result
         let issuer = Ca::from_key_pem_named(ca.key_pem.as_deref().expect("ca key"), &cn).map_err(|e| e.to_string())?;
         write_new(&dir.join(CA_KEY), ca.key_pem.as_deref().expect("ca key"), 0o600)?;
         write_new(&dir.join(CA_NAME), &format!("{cn}\n"), 0o644)?;
+        write_new(&dir.join(role::ROLE_FILE), &format!("{}\n", role.as_str()), 0o644)?;
         write_new(&dir.join(CA_CERT), &ca.cert_pem, 0o644)?;
         issuer.issue_host(host_name).map_err(|e| e.to_string())?
     } else {
@@ -80,6 +84,29 @@ pub fn ca_name(dir: &Path) -> Result<String, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(DEFAULT_CA_CN.to_string()),
         Err(e) => Err(format!("{CA_NAME}: {e}")),
     }
+}
+
+/// The INFO security report, one line per item, then the release verdict.
+pub fn describe_security(r: &prov::SecurityReport) -> String {
+    use prov::efuse;
+    let mut out = vec![];
+    let set: Vec<&str> = (0..efuse::NAMES.len()).filter(|i| r.efuse & (1 << i) != 0).map(|i| efuse::NAMES[i]).collect();
+    out.push(format!("eFuses set      {}", if set.is_empty() { "none".into() } else { set.join(", ") }));
+    out.push(format!("flash encrypt.  counter {} of 3 ({})", r.crypt_cnt, match r.crypt_cnt { 0 => "off", 1 => "development", 3 => "release", _ => "off (disabled again)" }));
+    out.push(format!("secure version  eFuse {}, running app {}", r.secure_version, r.app_secure_version));
+    for k in 0..6 {
+        let rs = r.rs_errors(4 + k).map(|(n, f)| if f { " UNCORRECTABLE eFuse error".to_string() } else if n > 0 { format!(", {n} corrected eFuse error(s)") } else { String::new() }).unwrap_or_default();
+        let rd = if r.rd_dis & (1 << k) != 0 { ", read-protected" } else { "" };
+        out.push(format!("KEY{k}            {}{rd}{rs}", efuse::purpose_name(r.key_purpose[k])));
+    }
+    out.push(format!("bootloader      version {}", r.bootloader_version));
+    let gaps = r.release_gaps();
+    if gaps.is_empty() {
+        out.push("release state   yes".into());
+    } else {
+        out.push(format!("release state   no, missing: {}", gaps.join("; ")));
+    }
+    out.join("\n")
 }
 
 /// Whether `dir` holds a project CA (then devices get CA-issued identity certificates).
@@ -281,6 +308,19 @@ pub fn enroll<F: Read + Write + AsRawFd>(
     }
     if info.state == DeviceProvState::Empty && info.backend.generation_is_irreversible() && !opts.burn_confirmed {
         return Err(BURN_REFUSED.into());
+    }
+    if role::read(dir)? == CaRole::Release && has_ca(dir) {
+        let mut gaps = info.security.release_gaps();
+        if info.backend != KeyBackend::EfuseEcdsa {
+            gaps.push(format!("device key backend {:?}, not the eFuse key", info.backend));
+        }
+        if !gaps.is_empty() {
+            return Err(format!(
+                "this host's CA is a release CA and enrols only locked-down dongles; this one is not:\n  - {}\n\
+                 (prepare it with `panicor-provision prepare`, or use a dev CA for development boards)",
+                gaps.join("\n  - ")
+            ));
+        }
     }
     let serial = info.serial_hex();
     let pubkey = c.genkey(opts.burn_confirmed).map_err(|e| {

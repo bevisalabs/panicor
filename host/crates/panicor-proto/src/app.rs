@@ -324,14 +324,6 @@ pub mod reason {
         "magnetic",
     ];
 
-    /// The release state (PLAN.md C30b): a production host arms only a device with all of these.
-    pub const RELEASE: u16 = SECURE_BOOT | FLASH_ENCRYPTION | JTAG_DISABLED | SECURE_DOWNLOAD | EFUSE_IDENTITY;
-
-    /// Names of the release flags missing in `bits` (empty: release state).
-    pub fn release_missing(bits: u16) -> Vec<&'static str> {
-        (1..6).filter(|i| RELEASE & (1 << i) != 0 && bits & (1 << i) == 0).map(|i| NAMES[i]).collect()
-    }
-
     pub fn describe(bits: u16) -> String {
         let v: Vec<&str> = (0..NAMES.len()).filter(|i| bits & (1 << i) != 0).map(|i| NAMES[i]).collect();
         if v.is_empty() { "none".into() } else { v.join(",") }

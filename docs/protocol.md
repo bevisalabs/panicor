@@ -24,7 +24,7 @@ provisioning is a trusted physical step.
 
 | Kind | Name | Direction | Payload |
 |---|---|---|---|
-| `0x01` | HELLO | host → device | `version u8` (=6), `mode u8` (1 session, 2 provision) |
+| `0x01` | HELLO | host → device | `version u8` (=7), `mode u8` (1 session, 2 provision) |
 | `0x02` | HELLO_ACK | device → host | `version u8`, `mode u8`, `status u8` |
 | `0x03` | TLS | both | opaque TLS bytes; any chunking |
 | `0x04` | PROV_REQ | host → device | `cmd u8`, data |
@@ -222,7 +222,7 @@ length, 6 SHA-256 mismatch, 7 image rejected (format, chip, signature), 8 flash 
 sequenceDiagram
   participant H as Host (panicor-provision update)
   participant D as Device
-  H->>D: HELLO(version 6, session)
+  H->>D: HELLO(version 7, session)
   H-->D: TLS 1.3 handshake, mutual auth, pins checked
   H->>D: UPDATE_BEGIN(size, secure_version, sha256)
   D->>H: UPDATE_ACK(begin, ok)
@@ -251,7 +251,7 @@ failed before counting its boot).
 sequenceDiagram
   participant H as Host (panicord)
   participant D as Device
-  H->>D: HELLO(version 6, session)
+  H->>D: HELLO(version 7, session)
   D->>H: HELLO_ACK(ok)
   H-->D: TLS 1.3 handshake, mutual auth, pins checked
   Note over H: nonce appended to the record's pending list, fsync
@@ -315,7 +315,7 @@ Commands (PROV_REQ `cmd`):
 
 | Cmd | Name | Request data | Response data |
 |---|---|---|---|
-| `0x01` | INFO | — | `fw u8×3`, `state u8` (0 empty, 1 key, 2 committed), `backend u8` (1 software, 2 ATECC608B, 3 eFuse ECDSA), `serial u8×6` |
+| `0x01` | INFO | — | `fw u8×3`, `state u8` (0 empty, 1 key, 2 committed), `backend u8` (1 software, 2 ATECC608B, 3 eFuse ECDSA), `serial u8×6`, security report (32 bytes, below) |
 | `0x02` | GENKEY | `flags u8`: bit 0 burn confirmed, other bits 0 | public key, 65 bytes uncompressed SEC1 |
 | `0x03` | SET_CERT | IK certificate DER (≤ 1000 bytes), only with a project CA | — |
 | `0x04` | SET_CA | project CA certificate DER (≤ 1000 bytes), optional | — |
@@ -324,6 +324,34 @@ Commands (PROV_REQ `cmd`):
 
 PROV_RSP status: `0` ok, `1` bad request, `2` wrong state, `3` internal error, `4` locked,
 `5` confirmation required.
+
+#### Security report (in INFO, protocol v7, PLAN.md C30b)
+
+The security eFuses as the firmware reads them through the eFuse API, so a host can check a
+freshly prepared dongle without esptool (its ROM download mode is off after the first boot).
+Nothing in it is secret. All integers little endian.
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u16 | STATUS `flags` (as in STATUS) |
+| 2 | u16 | eFuse bits: 0 `SECURE_BOOT_EN`, 1 `DIS_DIRECT_BOOT`, 2 `DIS_DOWNLOAD_MODE`, 3 `ENABLE_SECURITY_DOWNLOAD`, 4 `DIS_DOWNLOAD_MANUAL_ENCRYPT`, 5 `DIS_PAD_JTAG`, 6 `DIS_USB_JTAG`, 7 `SOFT_DIS_JTAG` (odd), 8–10 `SECURE_BOOT_KEY_REVOKE0..2`, 11 `SECURE_BOOT_AGGRESSIVE_REVOKE`, 12 write protection of `SPI_BOOT_CRYPT_CNT`, 13 `ECDSA_FORCE_USE_HARDWARE_K`, 14 `DIS_USB_SERIAL_JTAG_ROM_PRINT` |
+| 4 | u8 | set bits of `SPI_BOOT_CRYPT_CNT` (1 development, 3 release) |
+| 5 | u8 | set bits of `SECURE_VERSION` |
+| 6 | u8×6 | `KEY_PURPOSE_0..5` |
+| 12 | u8 | `RD_DIS` (bit n: BLOCK4+n not readable by software) |
+| 13 | u8 | 0 |
+| 14 | u16 | secure version of the running app |
+| 16 | u32×2 | `EFUSE_RD_RS_ERR0/1`: 4 bits per block from BLOCK1 (bits 0–2 corrected errors, bit 3 uncorrectable) |
+| 24 | u32 | bootloader version (`esp_bootloader_desc_t.version`) |
+| 28 | u32 | 0 |
+
+Release state (host, `SecurityReport::release_gaps`): Secure Boot on, at least one digest,
+every unused digest slot revoked, no aggressive revoke, flash encryption counter 3 and
+write-protected, manual encryption off, pad/USB/soft JTAG off, ROM download mode off, the
+flash encryption and ECDSA key blocks read-protected, no uncorrectable eFuse error. A host
+whose CA has the role `release` enrols only such a dongle, and `panicord` arms it only while
+its STATUS flags show secure boot, flash encryption release, JTAG off, download mode
+restricted or off and the eFuse identity key.
 
 - Once the device is committed, HELLO(provision) is answered with status `4` locked, so no
   command (not even INFO) is reachable; a committed device reveals nothing over USB before

@@ -1,7 +1,8 @@
 # Release hardening for the ESP32-H2, layered on sdkconfig.defaults. See docs/hardening.md
 # before using it: the first boot of such an image burns eFuses irreversibly.
 #
-#   firmware/tools/secure.sh build release        (or release-stage for the first boot)
+#   firmware/tools/secure.sh build release; firmware/tools/secure.sh export release DIR
+#   then on the host: panicor-provision prepare --images DIR (signs with the host's keys)
 
 # Secure Boot v2 with an RSA-3072 signing key. ESP-IDF 5.5 marks ECDSA-based Secure Boot on
 # the H2 as insecure (hardware erratum, SECURE_BOOT_V2_ECDSA_INSECURE) and offers RSA only.
@@ -14,7 +15,7 @@ CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME=y
 CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES=n
 # No aggressive revoke: one failed signature check would revoke the key for good (C30). Unused
 # digest slots are revoked on the first boot (no SECURE_BOOT_ALLOW_UNUSED_DIGEST_SLOTS): sign the
-# bootloader with the backup key too before that boot (secure.sh, PANICOR_SIGNING_KEY_BACKUP).
+# bootloader with the backup key too before that boot (panicor-provision prepare does).
 # JTAG (pad, USB and soft) is disabled on the first boot (no SECURE_BOOT_ALLOW_JTAG).
 
 # Flash encryption, release mode (no plaintext reflash; JTAG, including the JTAG part of
@@ -28,10 +29,9 @@ CONFIG_NVS_ENCRYPTION=y
 CONFIG_NVS_SEC_KEY_PROTECT_USING_FLASH_ENC=y
 
 # ROM download mode permanently disabled (C30): no esptool/espefuse ever again, also not
-# read-only. Updates are unaffected (signed images over the panicor session). The first boot
-# of a blank board uses sdkconfig.defaults.release-stage on top of this file, which keeps the
-# download mode so the burnt eFuses can be checked; the first signed update with this file
-# then burns DIS_DOWNLOAD_MODE at app start-up.
+# read-only. Burnt on the first boot together with Secure Boot; the firmware reports the burnt
+# eFuses in its INFO security report instead (C30b). Updates are unaffected (signed images
+# over the panicor session).
 CONFIG_SECURE_DISABLE_ROM_DL_MODE=y
 
 # Anti-rollback (TODO-SEC 7): raise BOOTLOADER_APP_SECURE_VERSION for security fixes; each
