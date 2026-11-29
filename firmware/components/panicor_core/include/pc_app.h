@@ -98,6 +98,7 @@ enum {
     PC_STATE_FLAG_JTAG_DISABLED = 1 << 3,
     PC_STATE_FLAG_SECURE_DOWNLOAD = 1 << 4,
     PC_STATE_FLAG_EFUSE_IDENTITY = 1 << 5,
+    PC_STATE_FLAG_UPDATE_PENDING = 1 << 6,   /* updated image, not yet confirmed (before this session) */
 };
 
 typedef struct {

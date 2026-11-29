@@ -363,6 +363,17 @@ PY
     --image "$work/fw-v0.bin" --yes >"$work/update0.txt" 2>&1 && bad "older secure version accepted" \
     || { grep -q "older security version" "$work/update0.txt" && ok "update: older secure version refused" \
          || { bad "rollback refusal"; cat "$work/update0.txt"; }; }
+# An update that rolls back before its confirming session: the previous image answers with boot
+# +1 as expected, but without the "update pending" flag; the host must not report it confirmed.
+"$bin/panicor-provision" update --dir "$work/pki-p" --record-dir "$work/records" --identity "$identity" --port "$PANICOR_PTY_LINK" \
+    --image "$work/fw-v1.bin" --yes >"$work/update-rb.txt" 2>&1 &
+upd_pid=$!
+wait_exit "$dev_pid" 20
+dev_pid=""
+start_device   # no PANICOR_SIM_PENDING: the previous image is running
+wait_exit "$upd_pid" 40
+[ "$rc" != 0 ] && grep -q "rolled back" "$work/update-rb.txt" && ! grep -q "confirmed by the device" "$work/update-rb.txt" \
+    && ok "update: a rolled-back update is not reported as confirmed" || { bad "rolled-back update (rc=$rc)"; cat "$work/update-rb.txt"; }
 unset PANICOR_SIM_SECURE_VERSION
 if arm "$work/p.toml" "$work/d-p5.log"; then
     touch "$PANICOR_SIM_TAMPER"

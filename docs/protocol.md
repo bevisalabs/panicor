@@ -123,7 +123,7 @@ At least one of the five thresholds must be non-zero.
 | 52 | u32 | `boot_count`: power-ups since COMMIT |
 | 56 | u32 | `session_count`: sessions since COMMIT, including this one |
 | 60 | u32 | `tamper_count`: tamper mesh events since COMMIT |
-| 64 | u16 | `flags`: 0 eFuse tamper marker, 1 Secure Boot, 2 flash encryption (release), 3 JTAG disabled, 4 secure download mode, 5 identity key in eFuse |
+| 64 | u16 | `flags`: 0 eFuse tamper marker, 1 Secure Boot, 2 flash encryption (release), 3 JTAG disabled, 4 secure download mode, 5 identity key in eFuse, 6 updated image not yet confirmed |
 | 66 | u16 | padding, 0 |
 | 68 | 32 | `chain_before`: session chain before this session |
 | 100 | u32×8 | `recent_boots`: `boot_count` of the previous 8 sessions, oldest first (0 = none) |
@@ -240,7 +240,10 @@ sequenceDiagram
 Device rules: any status other than ok ends the session; a tampered device refuses with 4;
 the update never runs while a session is armed (it replaces CONFIG). The host accepts the
 update's power-up in its device record (boot count +1) instead of treating it as a power-up
-elsewhere.
+elsewhere, and only reports the update as confirmed when that session's STATUS has flag 6
+(the new image is running). Without it the previous image answered: the update rolled back
+(self-check, reset or the 60 s timer), and boot +1 alone cannot tell (the new image may have
+failed before counting its boot).
 
 ### Session flow
 

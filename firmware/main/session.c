@@ -460,7 +460,7 @@ static int serve(tls_t *t, bool *updated)
         .firmware = {FW_VERSION_MAJOR, FW_VERSION_MINOR, FW_VERSION_PATCH},
         .boot_count = store_counter(STORE_CNT_BOOT),
         .tamper_count = store_counter(STORE_CNT_TAMPER),
-        .flags = secinfo_flags(),
+        .flags = (uint16_t)(secinfo_flags() | (update_pending() ? PC_STATE_FLAG_UPDATE_PENDING : 0)),
     };
     /* Counted before STATUS: the host expects every session with its nonce to be counted. */
     r = count_session(cfg.nonce, &st);

@@ -131,6 +131,11 @@ void update_boot_check(bool self_check_ok)
     }
 }
 
+bool update_pending(void)
+{
+    return s_pending;
+}
+
 void update_session_ok(void)
 {
     if (s_pending) {

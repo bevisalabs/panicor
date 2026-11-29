@@ -79,8 +79,12 @@ keygen)
 build)
     m=$(mode_of "${1:-}")
     b=$(build_dir "$m")
+    # Always from the committed defaults: an sdkconfig left from an earlier build would win over
+    # them (it kept SECURE_VERSION 0 after the defaults were raised to 1).
+    rm -f "$b/sdkconfig"
     (cd "$here" && idf.py -B "$b" -D SDKCONFIG="$b/sdkconfig" -D SDKCONFIG_DEFAULTS="$(defaults "$m")" build)
     grep -q '^CONFIG_SECURE_BOOT=y' "$b/sdkconfig" || { echo "not a Secure Boot build"; exit 1; }
+    echo "secure version $(sed -n 's/^CONFIG_BOOTLOADER_APP_SECURE_VERSION=//p' "$b/sdkconfig")"
     ;;
 sign)
     m=$(mode_of "${1:-}")

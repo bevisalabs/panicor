@@ -106,6 +106,8 @@ pub struct Store {
     pub secure_version: u32,
     /// The last image accepted by an update session (the simulated "boot slot").
     pub updated_image: Option<Vec<u8>>,
+    /// Running an updated image not yet confirmed by an accepted session.
+    pub pending_verify: bool,
 }
 
 impl Store {
@@ -175,6 +177,9 @@ impl Store {
         }
         if self.efuse_backend {
             c.flags |= state_flag::EFUSE_IDENTITY;
+        }
+        if self.pending_verify {
+            c.flags |= state_flag::UPDATE_PENDING;
         }
         c
     }
@@ -558,6 +563,7 @@ impl Device {
                         st.updated_image = Some(img);
                         st.secure_version = secure_version;
                         st.counters.boot_count += 1; // the reboot into the new image
+                        st.pending_verify = true;
                     }
                     self.emit(Event::Updated(size, secure_version));
                     s.close();
@@ -619,6 +625,9 @@ impl Device {
             chain_before,
             recent_boots,
         }))?;
+        if result == status_result::OK {
+            self.store.lock().unwrap().pending_verify = false; // the update is confirmed
+        }
         if result != status_result::OK {
             // Like the firmware: keep the session until the host hangs up, so the STATUS is
             // not lost when the transport goes away.

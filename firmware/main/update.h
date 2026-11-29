@@ -31,3 +31,5 @@ void update_boot_check(bool self_check_ok);
 /* An accepted session: a pending image is good (with anti-rollback this burns the image's
  * secure version into the eFuse, irreversibly). */
 void update_session_ok(void);
+/* The running image came from an update and waits for its confirming session. */
+bool update_pending(void);

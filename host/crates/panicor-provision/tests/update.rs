@@ -103,3 +103,18 @@ fn unexplained_boot_is_refused() {
     let err = confirm_update(&dir, &rec, &id, open(&sim.path)).unwrap_err();
     assert!(err.contains("not explained") && err.contains("reconfirm"), "{err}");
 }
+
+#[test]
+fn rolled_back_update_is_not_confirmed() {
+    let (dir, rec, sim, e) = setup("update-rolled-back");
+    let id = e.record.identity;
+    send_update(&dir, &rec, &id, open(&sim.path), &image(1, "panicor", 3000), &mut |_, _| {}).unwrap();
+    // the new image failed before it counted its boot; the previous one boots and counts it:
+    // boot + 1 exactly as expected, but the device is not running the update
+    sim.store.lock().unwrap().pending_verify = false;
+    let err = confirm_update(&dir, &rec, &id, open(&sim.path)).unwrap_err();
+    assert!(err.contains("rolled back"), "{err}");
+    // the session itself was explained and recorded: the next one is a normal session
+    let r = panicor_link::record::Record::load(&rec, &id).unwrap();
+    assert_eq!(r.boot_count, e.record.boot_count + 1);
+}

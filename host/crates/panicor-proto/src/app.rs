@@ -207,9 +207,19 @@ pub mod state_flag {
     pub const SECURE_DOWNLOAD: u16 = 1 << 4;
     /// The identity key is in an eFuse key block (not a development software key).
     pub const EFUSE_IDENTITY: u16 = 1 << 5;
+    /// The running image came from an update and this session is the first accepted one
+    /// (it confirms the image); reported as before this session.
+    pub const UPDATE_PENDING: u16 = 1 << 6;
 
-    const NAMES: [&str; 6] =
-        ["tamper-marker", "secure-boot", "flash-encryption", "jtag-disabled", "secure-download", "efuse-identity"];
+    const NAMES: [&str; 7] = [
+        "tamper-marker",
+        "secure-boot",
+        "flash-encryption",
+        "jtag-disabled",
+        "secure-download",
+        "efuse-identity",
+        "update-pending",
+    ];
 
     pub fn describe(bits: u16) -> String {
         let v: Vec<&str> = (0..NAMES.len()).filter(|i| bits & (1 << i) != 0).map(|i| NAMES[i]).collect();

@@ -174,6 +174,13 @@ void update_boot_check(bool self_check_ok)
     }
 }
 
+bool update_pending(void)
+{
+    esp_ota_img_states_t st;
+    return esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) == ESP_OK &&
+           st == ESP_OTA_IMG_PENDING_VERIFY;
+}
+
 void update_session_ok(void)
 {
     esp_ota_img_states_t st;

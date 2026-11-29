@@ -536,8 +536,18 @@ pub fn confirm_update<F: Read + Write + AsRawFd>(
         ));
     }
     let before = record.boot_count;
+    // The session is explained either way, so its counters are recorded. Without the flag the
+    // device did not run the new image: it rolled back (self-check failed, reset or the 60 s
+    // timer) and the previous image served this session.
+    let running_new = state.flags & state_flag::UPDATE_PENDING != 0;
     record.accept(&state, chain_after);
     record.store(record_dir)?;
+    if !running_new {
+        record.log(record_dir, &format!("firmware update NOT running (rolled back): boot {before}->{}", record.boot_count));
+        return Err("the device runs its previous firmware: the update was rolled back (see its log); \
+                    nothing to confirm"
+            .into());
+    }
     record.log(record_dir, &format!("firmware update accepted: boot {before}->{}", record.boot_count));
     Ok(record)
 }

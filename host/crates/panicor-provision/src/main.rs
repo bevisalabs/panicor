@@ -189,7 +189,7 @@ fn run(a: Args) -> Result<(), String> {
                     Err(e) if std::time::Instant::now() >= end => {
                         return Err(format!("{e} (the device rolls the update back unless a session confirms it within 60 s)"))
                     }
-                    Err(e) if e.contains("not explained") => return Err(e),
+                    Err(e) if e.contains("not explained") || e.contains("rolled back") => return Err(e),
                     Err(_) => continue,
                 }
             };

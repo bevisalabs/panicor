@@ -192,3 +192,19 @@ cuts power without sync. Run `systemctl stop panicord` first.
 
 Found by a Claude Security scan (report `CLAUDE-SECURITY-20261121-223757/`, panel vote 2/3).
 The patch was verified by an independent review and an adversarial review of the diff.
+
+## 2026-11-29: a rolled-back firmware update was reported as confirmed
+
+`panicor-provision update` treated the first session after the reboot as the confirmation when
+the boot count had risen by exactly one. If the new image failed before counting its boot,
+the bootloader started the previous image, which counted it: boot +1 as expected, and the
+tool printed "confirmed" while the old firmware ran (a security fix silently not installed).
+
+Fix: STATUS flag 6 "updated image not yet confirmed" (`esp_ota` state `PENDING_VERIFY` of the
+running image, reported as before the session). `confirm_update` records the session either
+way but only reports the update confirmed when the flag is set; otherwise it fails with
+"rolled back". Covered by `rolled_back_update_is_not_confirmed` (simulator) and an interop
+scenario (firmware session code); confirmed path verified on the H2 devkit.
+
+Also: `secure.sh build` regenerates `sdkconfig` from the committed defaults on every build (an
+old `sdkconfig` had kept secure version 0 after the defaults were raised to 1).
