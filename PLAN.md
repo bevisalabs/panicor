@@ -1020,13 +1020,14 @@ flowchart LR
       can require a minimum. `control` only signs and sends a bootloader whose version is not
       below the one this host deployed to the dongle (recorded in the device record).
 - [ ] C30d. **More anti-rollback steps and less downgrade material (proposal, not decided).**
-  1. [ ] Our own counter in the free key block KEY4 (purpose USER, 256 bits, never read- or
-         write-protected): the secure version is the number of set bits. Checked by *our
-         bootloader* (ESP-IDF `bootloader_components` hook, before the app is loaded: app
-         `secure_version` below the counter -> not booted, the other slot is tried) and by the
-         update path; burnt by the app when an update is confirmed. 256 steps; rooted in Secure
-         Boot because only a signed bootloader runs. ESP-IDF's 16-bit `SECURE_VERSION` stays as
-         a second check for the first 16 steps or is retired (to decide).
+  1. [-] ~~Own 256-step counter in KEY4, checked by our bootloader~~ - **not possible**
+         (checked 2026-11-29): on the H2 every block except BLOCK0 is Reed-Solomon coded and can
+         be written only once (`esp32h2/esp_efuse_utility.c`: "Bits are not empty. Write
+         operation is forbidden"). Bit-by-bit counters exist only in BLOCK0, which is where the
+         16-bit `SECURE_VERSION` is. With that, the custom bootloader loses its main gain:
+         **stay with the ESP-IDF bootloader** (updatable to newer ESP-IDF versions via C30c).
+         Raise `SECURE_VERSION` only for flaws a physical attacker could exploit with an older
+         image; everything else through the host-side minimum version (3).
   2. [ ] After a confirmed update, erase the inactive OTA slot: no older signed image left on
          the chip that a flash-level attacker could select. `otadata` is plaintext in
          `partitions.csv` (check whether ESP-IDF allows it encrypted); with the slot erased a
