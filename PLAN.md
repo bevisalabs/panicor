@@ -1014,7 +1014,7 @@ flowchart LR
          and with the real espsecure (signing, two bootloader signatures), interop 43/43 (the C
          security report decoded for a development and a release chip, release CA refuses a
          development board). Open: the release board.
-  6. [ ] **Updates always installable from firmware 1.0 on, whatever the protocol version**
+  6. [x] **Updates always installable from firmware 1.0 on, whatever the protocol version**
          (requirement 2026-11-29). Today the update runs inside a session of the current
          protocol version, and the new image is confirmed by a normal session (CONFIG ->
          STATUS): a host and a device of different versions can neither update nor confirm.
@@ -1032,6 +1032,15 @@ flowchart LR
          The firmware version becomes 1.0.0 with this. Golden test vectors for update mode
          that must never change (a test fails if they do), and an interop test where the update
          path is driven with a different main protocol version on each side.
+         Done 2026-11-29: C core `pc_hello_check`, UPDATE_QUERY/CONFIRM/STATE, golden tests in C
+         and Rust; firmware `session_run_update`; host `connect_update`, update and confirm in
+         update mode (UPDATE_BEGIN no longer accepted in a session); simulator test with a
+         dongle of another main protocol version (normal session refused, update + confirm
+         work); interop 43/43; H2 devkit: updates installed and confirmed through the update
+         mode. The cross-version case runs in the simulator and the C unit test (the Linux
+         firmware build has one fixed main version). Found on the way: false USB disconnects
+         (HISTORY.md). The firmware version becomes 1.0.0 after C30c (bootloader update in
+         the same frozen mode).
       **Answered 2026-11-29: a Secure Boot signing key per host** (1b), created by `control` next
       to the CA, plus an offline backup key of that host; the bootloader carries both
       signatures (DIGEST0 host, DIGEST1 backup, slot 2 revoked). The project ships images that

@@ -24,7 +24,7 @@ provisioning is a trusted physical step.
 
 | Kind | Name | Direction | Payload |
 |---|---|---|---|
-| `0x01` | HELLO | host → device | `version u8` (=7), `mode u8` (1 session, 2 provision) |
+| `0x01` | HELLO | host → device | `version u8` (=7; =1 in mode 3), `mode u8` (1 session, 2 provision, 3 update) |
 | `0x02` | HELLO_ACK | device → host | `version u8`, `mode u8`, `status u8` |
 | `0x03` | TLS | both | opaque TLS bytes; any chunking |
 | `0x04` | PROV_REQ | host → device | `cmd u8`, data |
@@ -89,11 +89,17 @@ Every type has one fixed length; anything else is a protocol error.
 | `0x02` | STATUS | device → host | 132 |
 | `0x03` | RESPONSE | device → host | 73 |
 | `0x04` | UPDATE_ACK | device → host | 8 |
+| `0x05` | UPDATE_STATE | device → host | 128 (update mode) |
 | `0x10` | CONFIG | host → device | 48 |
 | `0x11` | CHALLENGE | host → device | 32 |
 | `0x12` | UPDATE_BEGIN | host → device | 40 |
 | `0x13` | UPDATE_DATA | host → device | 248 |
 | `0x14` | UPDATE_END | host → device | 4 |
+| `0x15` | UPDATE_QUERY | host → device | 4 (update mode) |
+| `0x16` | UPDATE_CONFIRM | host → device | 4 (update mode) |
+
+UPDATE_* messages are only valid in the update mode (HELLO mode 3, below); a session takes
+CONFIG first.
 
 #### CONFIG (`0x10`, 48 bytes)
 
@@ -192,12 +198,47 @@ meanwhile.
 `reasons` bits: 0 gyro, 1 accel, 2 tilt, 3 orientation, 4 sensor timeout, 5 sensor reset,
 6 sensor error, 7 tamper, 8 magnetic.
 
-#### Firmware update (PLAN.md C29, protocol v6)
+#### Update mode (PLAN.md C29, C30b.6) — FROZEN since firmware 1.0
 
-An authenticated session either arms (CONFIG) or updates the firmware (UPDATE_BEGIN as its
-first message instead of CONFIG); an update session is not counted. Only the pinned host can
-start one (TLS client certificate pin). The image is a complete ESP-IDF app image; with Secure
-Boot the device also checks its signature against the burnt key digest.
+Updates run in their own mode so that **every firmware from 1.0 on can always be updated by
+any host, whatever main protocol version either side has**. Everything in this section,
+including the link framing and the TLS identities it relies on, never changes again; the
+vectors `link_hello_update`, `link_hello_ack_update` and `msg_update_*` are golden (the Rust
+and C tests hold them as fixed hex).
+
+- HELLO `version` = **1** (update protocol), `mode` = **3**. The device accepts it whatever its
+  main protocol version is; HELLO_ACK carries version 1. Refused only when not provisioned (3)
+  or for another update protocol version (1).
+- TLS 1.3 exactly as for a session: the host checks the device's EK chain and pins, the device
+  the host certificate and pin. Only the pinned host can update.
+- Inside, the host sends any number of UPDATE_QUERY / UPDATE_CONFIRM, or one UPDATE_BEGIN,
+  which ends the mode (image written, or refused). An update-mode session is not counted.
+
+| Type | Name | Direction | Body |
+|---|---|---|---|
+| `0x15` | UPDATE_QUERY | host → device | 4: `u32` 0 |
+| `0x05` | UPDATE_STATE | device → host | 128 (below) |
+| `0x16` | UPDATE_CONFIRM | host → device | 4: `u32` 0 |
+| `0x12` | UPDATE_BEGIN | host → device | 40 |
+| `0x13` | UPDATE_DATA | host → device | 248 |
+| `0x14` | UPDATE_END | host → device | 4 |
+| `0x04` | UPDATE_ACK | device → host | 8 |
+
+UPDATE_STATE (`0x05`, 128 bytes, little endian):
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u32 | update protocol version (1) |
+| 4 | char×32 | running app version (`esp_app_desc_t.version`), NUL-terminated, zero-padded |
+| 36 | char×32 | project name |
+| 68 | u32 | app secure version |
+| 72 | u32 | set bits of the `SECURE_VERSION` eFuse |
+| 76 | u32 | bootloader version |
+| 80 | u8 | 1: the running image came from an update and is not yet confirmed |
+| 81 | u8 | 1: the self-check at this boot passed (keystore, sensor) |
+| 82 | u16 | STATUS `flags` |
+| 84 | u32×3 | `boot_count`, `session_count`, `tamper_count` |
+| 96 | 32 | current session chain |
 
 UPDATE_BEGIN (`0x12`, 40 bytes):
 
@@ -208,22 +249,25 @@ UPDATE_BEGIN (`0x12`, 40 bytes):
 | 8 | 32 | SHA-256 over the image |
 
 UPDATE_DATA (`0x13`, 248 bytes): `offset u32` (bytes before this chunk), `len u16` (1–240),
-`u16` 0, `data u8×240` (zero padding after `len`). Chunks are sent in order without gaps.
+`u16` 0, `data u8×240` (zero padding after `len`). Chunks are sent in order without gaps; the
+host keeps at most 8 unacknowledged.
 
 UPDATE_END (`0x14`, 4 bytes): `u32` 0.
 
-UPDATE_ACK (`0x04`, 8 bytes): `stage u8` (1 begin, 2 data, 3 end), `status u8`, `u16` 0,
-`offset u32` (image bytes written so far). Status: 0 ok, 1 not allowed now, 2 too large,
-3 older security version than the running image / the eFuse, 4 tampered, 5 wrong offset or
-length, 6 SHA-256 mismatch, 7 image rejected (format, chip, signature), 8 flash error,
-9 no update slot.
+UPDATE_ACK (`0x04`, 8 bytes): `stage u8` (1 begin, 2 data, 3 end, 4 confirm), `status u8`,
+`u16` 0, `offset u32` (image bytes written so far; 0 for confirm). Status: 0 ok, 1 not allowed
+now (confirm: no pending image), 2 too large, 3 older security version than the running image /
+the eFuse, 4 tampered, 5 wrong offset or length, 6 SHA-256 mismatch, 7 image rejected (format,
+chip, signature), 8 flash error, 9 no update slot.
 
 ```mermaid
 sequenceDiagram
   participant H as Host (panicor-provision update)
   participant D as Device
-  H->>D: HELLO(version 7, session)
+  H->>D: HELLO(version 1, mode 3 update)
   H-->D: TLS 1.3 handshake, mutual auth, pins checked
+  H->>D: UPDATE_QUERY
+  D->>H: UPDATE_STATE(version, project, secure versions, counters, chain)
   H->>D: UPDATE_BEGIN(size, secure_version, sha256)
   D->>H: UPDATE_ACK(begin, ok)
   loop at most 8 unacknowledged chunks
@@ -233,17 +277,21 @@ sequenceDiagram
   H->>D: UPDATE_END
   Note over D: SHA-256, image check (signature with Secure Boot), boot slot set
   D->>H: UPDATE_ACK(end, ok)
-  Note over D: TLS close, reboot into the new image ("pending verify")
-  Note over D: valid after its self-check and the first armed-style session (CONFIG -> STATUS ok) within 60 s, otherwise the next reset returns to the previous image
+  Note over D: TLS close, reboot into the new image ("pending verify", 60 s)
+  H->>D: HELLO(version 1, mode 3 update), TLS
+  H->>D: UPDATE_QUERY
+  D->>H: UPDATE_STATE(pending 1, version = the image's)
+  Note over H: checks: pending, exact version, boot +1, tamper and chain unchanged
+  H->>D: UPDATE_CONFIRM
+  D->>H: UPDATE_ACK(confirm, ok)
+  Note over D: image valid (with anti-rollback: the secure version eFuse is raised)
 ```
 
-Device rules: any status other than ok ends the session; a tampered device refuses with 4;
-the update never runs while a session is armed (it replaces CONFIG). The host accepts the
-update's power-up in its device record (boot count +1) instead of treating it as a power-up
-elsewhere, and only reports the update as confirmed when that session's STATUS has flag 6
-(the new image is running). Without it the previous image answered: the update rolled back
-(self-check, reset or the 60 s timer), and boot +1 alone cannot tell (the new image may have
-failed before counting its boot).
+Device rules: any status other than ok ends the mode; a tampered device refuses with 4; an
+image not confirmed within 60 s (or reset before) is rolled back. A normal session with STATUS
+ok also confirms a pending image. Host rules: it records the update's power-up (boot +1) and
+reports the update confirmed only when the device ran the new image as pending with exactly
+the image's version; otherwise the update rolled back.
 
 ### Session flow
 

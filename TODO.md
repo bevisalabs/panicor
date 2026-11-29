@@ -12,5 +12,5 @@ step in `PLAN.md`.
   the tuning screen gets no values for ~1.4 s (handshake ~400 ms, BNO085 reset ~250 ms,
   baseline 500 ms, epoch-key check ~250 ms). Host-side; an in-session re-baseline would need a
   protocol message (only in dry-run sessions).
-- **One sensor-timeout after reconfirm** (2026-11-28, not seen again): see
-  `docs/hardware-tests.md` "Findings".
+- **One sensor-timeout after reconfirm** (2026-11-28): most likely the false USB disconnect
+  fixed on 2026-11-29 (HISTORY.md); watch whether it comes back.

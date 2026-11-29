@@ -53,10 +53,17 @@ impl<F: Read + Write + AsRawFd> Framed<F> {
     pub fn recv(&mut self) -> Result<Frame, LinkError> {
         loop {
             if let Some(f) = self.decoder.next_frame()? {
+                trace(&format!("rx {:?} {}", f.kind, f.payload.len()));
                 return Ok(f);
             }
             let mut buf = [0u8; 1024];
-            let n = self.port.read(&mut buf).map_err(LinkError::from_io)?;
+            let n = match self.port.read(&mut buf).map_err(LinkError::from_io) {
+                Err(e) => {
+                    trace(&format!("rx {e:?} with {} bytes of an incomplete frame", self.decoder.pending()));
+                    return Err(e);
+                }
+                Ok(n) => n,
+            };
             if n == 0 {
                 return Err(LinkError::Eof);
             }
@@ -145,10 +152,20 @@ impl<F: Read + Write + AsRawFd> Write for Framed<F> {
         let n = buf.len().min(link::MAX_PAYLOAD);
         let mut out = Vec::with_capacity(link::HEADER_LEN + n);
         link::encode(Kind::Tls, &buf[..n], &mut out).expect("bounded");
+        trace(&format!("tx Tls {n}"));
         self.port.write_all(&out)?;
         Ok(n)
     }
     fn flush(&mut self) -> io::Result<()> {
         self.port.flush()
+    }
+}
+
+/// `PANICOR_LINK_TRACE=1`: every frame with a timestamp on stderr (diagnosing the USB link).
+fn trace(what: &str) {
+    use std::sync::OnceLock;
+    static ON: OnceLock<Option<Instant>> = OnceLock::new();
+    if let Some(t0) = ON.get_or_init(|| std::env::var_os("PANICOR_LINK_TRACE").map(|_| Instant::now())) {
+        eprintln!("[{:>9.3}] {what}", t0.elapsed().as_secs_f64());
     }
 }

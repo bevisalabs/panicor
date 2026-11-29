@@ -2,6 +2,23 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2026-11-29 — A short USB "disconnect" ended sessions silently (could trigger a power-off while armed)
+
+ESP-IDF reports the USB-Serial-JTAG link as disconnected after 3 ms without a start-of-frame.
+`usb_link` ended the session at the first such report, without a TLS alert. On the H2 devkit
+this happened during flash writes: updates stalled at random points (3 of 9 attempts, the
+device kept running, no reboot); while armed the same would look like a link loss to the
+host, which powers the machine off. The earlier one-off findings "first update after refusals
+timed out" and "one sensor timeout after reconfirm" match it.
+
+Fix: a disconnect counts only after 200 ms without connection (`DISCONNECT_CONFIRM_MS`); a
+real unplug still ends the session, and the host detects link loss on its own as before. Also
+the driver's RX ring grew to 4096 bytes: ESP-IDF's RX interrupt drops a packet when the ring
+is full (it ignores the result of `xRingbufferSendFromISR`), so the ring must hold the whole
+update window. Verified on the devkit: 6 of 6 updates in a row (17-18 s each), before 3 of 9
+failed. A host-side link trace (`PANICOR_LINK_TRACE=1`) showed the device simply stopping
+(no partial frame, no alert), which led to the cause.
+
 ## 2026-11-29 — Release CAs arm only locked-down dongles; hosts prepare their own dongles (PLAN C30b, protocol v7)
 
 Before, any enrolled dongle armed, whatever its security state: a development board (JTAG and

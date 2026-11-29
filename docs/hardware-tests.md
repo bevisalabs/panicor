@@ -166,8 +166,18 @@ H2 devkit 10:51:DB:60:C4:58, `firmware/tools/secure.sh flash-first dev`:
 | 7 | Anti-rollback: signed image with secure version 1, confirmed | SECURE_VERSION 0 -> 1 burnt; a signed version-0 image then refused in UPDATE_BEGIN ("older security version"); dry run arms. Bootloader-side refusal (a version-0 image flashed over USB) not tested |
 | 6 | Unconfirmed update (dev layout, before Secure Boot) | rolled back at the next reset (`otadata`: new slot ABORTED, old VALID) |
 
-Open: the first signed update right after two refused ones timed out once (12.7 s, no
-progress); the retry went through. Not reproduced yet.
+The update that timed out once (12.7 s) was not a one-off: on 2026-11-29, 3 of 9 updates
+stalled at random points (device still running, no reboot, no TLS alert; host trace: the
+device simply stopped acknowledging). Cause: a false USB disconnect during flash writes ended
+the session (HISTORY.md). Fixed in `usb_link.c`; afterwards 6 of 6 updates in a row.
+
+### Protocol v7 and the frozen update mode (PLAN.md C30b, 2026-11-29)
+
+| # | Test | Result |
+|---|---|---|
+| 1 | v6 -> v7: image sent with the v6 tool, confirmed with the v7 tool within 60 s | pass; no rollback after 75 s (boot unchanged). Shows why the update mode must be frozen: the old tool alone could not have confirmed the new firmware |
+| 2 | Update and confirm through the update mode (HELLO mode 3) | pass: 6 of 6 in a row, 17-18 s each, confirmed with UPDATE_CONFIRM, record boot +1 each |
+| 3 | Security report in INFO on the development devkit | not readable on this board (committed: INFO is locked); covered by interop with the firmware's encoder |
 
 ## 5. Release hardening (irreversible: production device)
 
