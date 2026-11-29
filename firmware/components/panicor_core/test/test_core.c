@@ -251,6 +251,53 @@ static void test_messages(void)
     }
 }
 
+static void test_update_messages(void)
+{
+    uint8_t v[2 + PC_UPDATE_DATA_LEN + 8], enc[16];
+    pc_msg_rx_t rx;
+    pc_host_msg_t hm;
+    size_t used;
+
+    int n = load_vector("msg_update_begin", v, sizeof(v));
+    CHECK(n == 2 + PC_UPDATE_BEGIN_LEN);
+    pc_msg_rx_init(&rx);
+    CHECK(pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_UPDATE_BEGIN && used == (size_t)n);
+    CHECK(hm.begin.size == 458752 && hm.begin.secure_version == 1 && hm.begin.sha256[0] == 0xA0 && hm.begin.sha256[31] == 0xBF);
+
+    n = load_vector("msg_update_data", v, sizeof(v));
+    CHECK(n == 2 + PC_UPDATE_DATA_LEN);
+    pc_msg_rx_init(&rx);
+    /* in three pieces */
+    CHECK(pc_msg_rx_push(&rx, v, 1, &used, &hm) == PC_MSG_RX_MORE);
+    CHECK(pc_msg_rx_push(&rx, v + 1, 100, &used, &hm) == PC_MSG_RX_MORE);
+    CHECK(pc_msg_rx_push(&rx, v + 101, (size_t)n - 101, &used, &hm) == PC_MSG_RX_UPDATE_DATA);
+    CHECK(hm.data.offset == 720 && hm.data.len == 37 && hm.data.data[0] == 0x30 && hm.data.data[36] == 0x30 + 36);
+    /* strict: non-zero padding, zero length, oversize length */
+    v[n - 1] = 1;
+    pc_msg_rx_init(&rx);
+    CHECK(pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_ERROR);
+    v[n - 1] = 0;
+    v[6] = 0;
+    pc_msg_rx_init(&rx);
+    CHECK(pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_ERROR);
+    v[6] = 241;
+    pc_msg_rx_init(&rx);
+    CHECK(pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_ERROR);
+
+    n = load_vector("msg_update_end", v, sizeof(v));
+    pc_msg_rx_init(&rx);
+    CHECK(pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_UPDATE_END);
+    v[2] = 1;
+    pc_msg_rx_init(&rx);
+    CHECK(pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_ERROR);
+
+    n = load_vector("msg_update_ack", v, sizeof(v));
+    CHECK(pc_msg_update_ack(PC_UPDATE_STAGE_DATA, PC_UPDATE_OK, 757, enc) == (size_t)n && memcmp(enc, v, (size_t)n) == 0);
+    n = load_vector("msg_update_ack_refused", v, sizeof(v));
+    CHECK(pc_msg_update_ack(PC_UPDATE_STAGE_BEGIN, PC_UPDATE_OLDER_VERSION, 0, enc) == (size_t)n &&
+          memcmp(enc, v, (size_t)n) == 0);
+}
+
 static void test_config_validation(void)
 {
     pc_config_t base = vector_config();
@@ -710,6 +757,7 @@ int main(void)
     test_link_vectors();
     test_link_resync();
     test_messages();
+    test_update_messages();
     test_config_validation();
     test_detect_quiet_and_debounce();
     test_detect_accel();

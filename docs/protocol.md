@@ -24,7 +24,7 @@ provisioning is a trusted physical step.
 
 | Kind | Name | Direction | Payload |
 |---|---|---|---|
-| `0x01` | HELLO | host → device | `version u8` (=4), `mode u8` (1 session, 2 provision) |
+| `0x01` | HELLO | host → device | `version u8` (=6), `mode u8` (1 session, 2 provision) |
 | `0x02` | HELLO_ACK | device → host | `version u8`, `mode u8`, `status u8` |
 | `0x03` | TLS | both | opaque TLS bytes; any chunking |
 | `0x04` | PROV_REQ | host → device | `cmd u8`, data |
@@ -88,8 +88,12 @@ Every type has one fixed length; anything else is a protocol error.
 | `0x01` | TELEMETRY | device → host | 80 |
 | `0x02` | STATUS | device → host | 132 |
 | `0x03` | RESPONSE | device → host | 73 |
+| `0x04` | UPDATE_ACK | device → host | 8 |
 | `0x10` | CONFIG | host → device | 48 |
 | `0x11` | CHALLENGE | host → device | 32 |
+| `0x12` | UPDATE_BEGIN | host → device | 40 |
+| `0x13` | UPDATE_DATA | host → device | 248 |
+| `0x14` | UPDATE_END | host → device | 4 |
 
 #### CONFIG (`0x10`, 48 bytes)
 
@@ -188,13 +192,63 @@ meanwhile.
 `reasons` bits: 0 gyro, 1 accel, 2 tilt, 3 orientation, 4 sensor timeout, 5 sensor reset,
 6 sensor error, 7 tamper, 8 magnetic.
 
+#### Firmware update (PLAN.md C29, protocol v6)
+
+An authenticated session either arms (CONFIG) or updates the firmware (UPDATE_BEGIN as its
+first message instead of CONFIG); an update session is not counted. Only the pinned host can
+start one (TLS client certificate pin). The image is a complete ESP-IDF app image; with Secure
+Boot the device also checks its signature against the burnt key digest.
+
+UPDATE_BEGIN (`0x12`, 40 bytes):
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u32 | `size`: image bytes, 1 to the update slot size |
+| 4 | u32 | `secure_version` from the image's app description (anti-rollback) |
+| 8 | 32 | SHA-256 over the image |
+
+UPDATE_DATA (`0x13`, 248 bytes): `offset u32` (bytes before this chunk), `len u16` (1–240),
+`u16` 0, `data u8×240` (zero padding after `len`). Chunks are sent in order without gaps.
+
+UPDATE_END (`0x14`, 4 bytes): `u32` 0.
+
+UPDATE_ACK (`0x04`, 8 bytes): `stage u8` (1 begin, 2 data, 3 end), `status u8`, `u16` 0,
+`offset u32` (image bytes written so far). Status: 0 ok, 1 not allowed now, 2 too large,
+3 older security version than the running image / the eFuse, 4 tampered, 5 wrong offset or
+length, 6 SHA-256 mismatch, 7 image rejected (format, chip, signature), 8 flash error,
+9 no update slot.
+
+```mermaid
+sequenceDiagram
+  participant H as Host (panicor-provision update)
+  participant D as Device
+  H->>D: HELLO(version 6, session)
+  H-->D: TLS 1.3 handshake, mutual auth, pins checked
+  H->>D: UPDATE_BEGIN(size, secure_version, sha256)
+  D->>H: UPDATE_ACK(begin, ok)
+  loop at most 8 unacknowledged chunks
+    H->>D: UPDATE_DATA(offset, chunk)
+    D->>H: UPDATE_ACK(data, ok, offset)
+  end
+  H->>D: UPDATE_END
+  Note over D: SHA-256, image check (signature with Secure Boot), boot slot set
+  D->>H: UPDATE_ACK(end, ok)
+  Note over D: TLS close, reboot into the new image ("pending verify")
+  Note over D: valid after its self-check and the first armed-style session (CONFIG -> STATUS ok) within 60 s, otherwise the next reset returns to the previous image
+```
+
+Device rules: any status other than ok ends the session; a tampered device refuses with 4;
+the update never runs while a session is armed (it replaces CONFIG). The host accepts the
+update's power-up in its device record (boot count +1) instead of treating it as a power-up
+elsewhere.
+
 ### Session flow
 
 ```mermaid
 sequenceDiagram
   participant H as Host (panicord)
   participant D as Device
-  H->>D: HELLO(version 5, session)
+  H->>D: HELLO(version 6, session)
   D->>H: HELLO_ACK(ok)
   H-->D: TLS 1.3 handshake, mutual auth, pins checked
   Note over H: nonce appended to the record's pending list, fsync
@@ -217,8 +271,9 @@ sequenceDiagram
 
 Device rules:
 
-- CONFIG must arrive within 5 s after the handshake and only once per session; before it
-  nothing else is accepted, after it only CHALLENGE (one outstanding at a time).
+- CONFIG (or UPDATE_BEGIN) must arrive within 5 s after the handshake and only once per
+  session; before it nothing else is accepted, after CONFIG only CHALLENGE (one outstanding at
+  a time), after UPDATE_BEGIN only UPDATE_DATA and UPDATE_END.
 - On a MOTION or SENSOR_FAULT transition the device sends a TELEMETRY immediately, without
   waiting for the frame period. The state stays latched until the session ends.
 - Detection: for each sensor sample, a threshold counts as exceeded when its metric is strictly

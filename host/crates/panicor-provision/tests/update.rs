@@ -1,0 +1,105 @@
+//! Firmware update (PLAN.md C29) against the simulated device: the image goes over an
+//! authenticated session, the device "reboots", the confirming session accepts exactly that
+//! power-up; refusals (older secure version, foreign project, bad image, unexplained boot).
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use panicor_link::framed::Framed;
+use panicor_provision::{confirm_update, image_info, send_update, EnrollOptions, Enrolled};
+use panicor_sim::{Event, Quirks, SimHandle, Store};
+
+fn tmp(name: &str) -> PathBuf {
+    let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+/// The simulator keeps a refused session until it notices the host is gone (as the
+/// firmware does), so the tty can stay locked for a few seconds: retry.
+fn open(path: &Path) -> Framed<std::fs::File> {
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        std::thread::sleep(Duration::from_millis(150));
+        match panicor_link::serial::open_tty(path) {
+            Ok(f) => return Framed::new(f),
+            Err(e) if std::time::Instant::now() > end => panic!("{}: {e}", path.display()),
+            Err(_) => {}
+        }
+    }
+}
+
+/// A minimal ESP-IDF app image: header, segment header, app description, payload.
+fn image(secure_version: u32, project: &str, len: usize) -> Vec<u8> {
+    let mut v = vec![0u8; len];
+    v[0] = 0xE9;
+    v[32..36].copy_from_slice(&0xABCD_5432u32.to_le_bytes());
+    v[36..40].copy_from_slice(&secure_version.to_le_bytes());
+    v[48..48 + 5].copy_from_slice(b"1.2.3");
+    v[80..80 + project.len()].copy_from_slice(project.as_bytes());
+    for (i, b) in v.iter_mut().enumerate().skip(112) {
+        *b = (i * 7) as u8;
+    }
+    v
+}
+
+fn setup(name: &str) -> (PathBuf, PathBuf, SimHandle, Enrolled) {
+    let dir = tmp(name);
+    let rec = dir.join("records");
+    panicor_provision::init(&dir, "test", true).unwrap();
+    let sim = panicor_sim::spawn(Store::default(), Quirks::default()).unwrap();
+    let e = panicor_provision::enroll(&dir, &rec, || Ok(open(&sim.path)), &EnrollOptions::default()).unwrap();
+    (dir, rec, sim, e)
+}
+
+#[test]
+fn image_header_is_read() {
+    let i = image_info(&image(3, "panicor", 4096)).unwrap();
+    assert_eq!((i.size, i.secure_version, i.version.as_str(), i.project.as_str()), (4096, 3, "1.2.3", "panicor"));
+    assert!(image_info(&[0u8; 200]).is_err());
+    let mut no_desc = image(0, "panicor", 200);
+    no_desc[32] = 0;
+    assert!(image_info(&no_desc).is_err());
+}
+
+#[test]
+fn update_then_confirm() {
+    let (dir, rec, sim, e) = setup("update-ok");
+    let id = e.record.identity;
+    // 10 000 bytes: 42 chunks, the last one partial, more than the window
+    let img = image(1, "panicor", 10_000);
+    let mut steps = vec![];
+    let info = send_update(&dir, &rec, &id, open(&sim.path), &img, &mut |at, _| steps.push(at)).unwrap();
+    assert_eq!(info.secure_version, 1);
+    assert_eq!(*steps.last().unwrap(), 10_000);
+    assert!(sim.wait_for(Duration::from_secs(5), |ev| *ev == Event::Updated(10_000, 1)).is_some());
+    assert_eq!(sim.store.lock().unwrap().updated_image.as_deref(), Some(&img[..]));
+    let before = e.record.boot_count;
+    let r = confirm_update(&dir, &rec, &id, open(&sim.path)).unwrap();
+    assert_eq!(r.boot_count, before + 1);
+    // a second confirmation would need yet another boot: refused, nothing written
+    let err = confirm_update(&dir, &rec, &id, open(&sim.path)).unwrap_err();
+    assert!(err.contains("not explained"), "{err}");
+}
+
+#[test]
+fn refusals() {
+    let (dir, rec, sim, e) = setup("update-refused");
+    let id = e.record.identity;
+    sim.store.lock().unwrap().secure_version = 2;
+    let err = send_update(&dir, &rec, &id, open(&sim.path), &image(1, "panicor", 1000), &mut |_, _| {}).unwrap_err();
+    assert!(err.contains("older security version"), "{err}");
+    let err = send_update(&dir, &rec, &id, open(&sim.path), &image(2, "other", 1000), &mut |_, _| {}).unwrap_err();
+    assert!(err.contains("not panicor"), "{err}");
+    assert!(sim.store.lock().unwrap().updated_image.is_none(), "nothing accepted");
+}
+
+#[test]
+fn unexplained_boot_is_refused() {
+    let (dir, rec, sim, e) = setup("update-boot-jump");
+    let id = e.record.identity;
+    send_update(&dir, &rec, &id, open(&sim.path), &image(0, "panicor", 3000), &mut |_, _| {}).unwrap();
+    sim.store.lock().unwrap().counters.boot_count += 1; // powered up somewhere else as well
+    let err = confirm_update(&dir, &rec, &id, open(&sim.path)).unwrap_err();
+    assert!(err.contains("not explained") && err.contains("reconfirm"), "{err}");
+}

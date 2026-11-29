@@ -102,6 +102,10 @@ pub struct Store {
     /// Behave like the eFuse ECDSA backend: the first GENKEY "burns" the key and needs the
     /// burn confirmation; later GENKEYs return the same key. Otherwise: software backend.
     pub efuse_backend: bool,
+    /// Secure version of the running image (anti-rollback, PLAN.md C29).
+    pub secure_version: u32,
+    /// The last image accepted by an update session (the simulated "boot slot").
+    pub updated_image: Option<Vec<u8>>,
 }
 
 impl Store {
@@ -197,6 +201,8 @@ pub enum Event {
     Telemetry(u32, DeviceState),
     SessionEnded(String),
     Provisioned,
+    /// An update session finished: image size and secure version; the device "rebooted".
+    Updated(u32, u32),
 }
 
 pub struct SimHandle {
@@ -244,6 +250,9 @@ impl Drop for SimHandle {
 }
 
 /// Start a simulated device. Returns once the pty exists.
+/// Update slot size, as in `firmware/partitions.csv`.
+pub const SLOT_SIZE: u32 = 0x1C_0000;
+
 pub fn spawn(store: Store, quirks: Quirks) -> std::io::Result<SimHandle> {
     let pty = pty::open()?;
     let path = pty.slave_path.clone();
@@ -493,10 +502,77 @@ impl Device {
         }
     }
 
+    /// An update session, like the firmware's `serve_update` (size, secure version, SHA-256,
+    /// image and app-description magic). Success "reboots": boot count +1, new secure version.
+    fn serve_update(&mut self, s: &mut Session<File>, size: u32, secure_version: u32, sha256: [u8; 32]) -> Result<(), LinkError> {
+        use panicor_proto::app::update as u;
+        let ack = |s: &mut Session<File>, stage, status, offset| s.send(&Message::UpdateAck { stage, status, offset });
+        let current = self.store.lock().unwrap().secure_version;
+        let status = if self.quirks.tampered {
+            u::TAMPERED
+        } else if size == 0 || size > SLOT_SIZE {
+            u::TOO_LARGE
+        } else if secure_version < current {
+            u::OLDER_VERSION
+        } else {
+            u::OK
+        };
+        ack(s, u::STAGE_BEGIN, status, 0)?;
+        if status != u::OK {
+            let _ = s.recv(Instant::now() + Duration::from_secs(5));
+            return Ok(());
+        }
+        let mut img: Vec<u8> = Vec::with_capacity(size as usize);
+        loop {
+            match s.recv(Instant::now() + Duration::from_secs(10))? {
+                Message::UpdateData { offset, data } => {
+                    let ok = offset as usize == img.len() && img.len() + data.len() <= size as usize;
+                    if ok {
+                        img.extend_from_slice(&data);
+                    }
+                    ack(s, u::STAGE_DATA, if ok { u::OK } else { u::BAD_OFFSET }, img.len() as u32)?;
+                    if !ok {
+                        let _ = s.recv(Instant::now() + Duration::from_secs(5));
+                        return Ok(());
+                    }
+                }
+                Message::UpdateEnd => {
+                    let digest = ring::digest::digest(&ring::digest::SHA256, &img);
+                    let le32 = |o: usize| img.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+                    let status = if img.len() != size as usize {
+                        u::BAD_OFFSET
+                    } else if digest.as_ref() != sha256 {
+                        u::HASH_MISMATCH
+                    } else if img[0] != 0xE9 || le32(32) != Some(0xABCD_5432) || le32(36) != Some(secure_version) {
+                        u::IMAGE_REJECTED
+                    } else {
+                        u::OK
+                    };
+                    ack(s, u::STAGE_END, status, img.len() as u32)?;
+                    if status != u::OK {
+                        let _ = s.recv(Instant::now() + Duration::from_secs(5));
+                        return Ok(());
+                    }
+                    {
+                        let mut st = self.store.lock().unwrap();
+                        st.updated_image = Some(img);
+                        st.secure_version = secure_version;
+                        st.counters.boot_count += 1; // the reboot into the new image
+                    }
+                    self.emit(Event::Updated(size, secure_version));
+                    s.close();
+                    return Ok(());
+                }
+                _ => return Err(LinkError::Unexpected("expected UPDATE_DATA or UPDATE_END")),
+            }
+        }
+    }
+
     fn serve(&mut self, s: &mut Session<File>) -> Result<(), LinkError> {
         let cfg = match s.recv(Instant::now() + Duration::from_secs(5))? {
             Message::Config(c) => c,
-            _ => return Err(LinkError::Unexpected("expected CONFIG")),
+            Message::UpdateBegin { size, secure_version, sha256 } => return self.serve_update(s, size, secure_version, sha256),
+            _ => return Err(LinkError::Unexpected("expected CONFIG or UPDATE_BEGIN")),
         };
         self.emit(Event::ConfigReceived(cfg));
         // Counted at CONFIG, like the firmware: chain and recent boots as before this session.

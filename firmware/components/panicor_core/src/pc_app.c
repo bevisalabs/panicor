@@ -172,6 +172,18 @@ size_t pc_msg_response(const uint8_t *sig, size_t sig_len, uint8_t out[2 + PC_RE
     return 2 + PC_RESPONSE_LEN;
 }
 
+size_t pc_msg_update_ack(uint8_t stage, uint8_t status, uint32_t offset, uint8_t out[2 + PC_UPDATE_ACK_LEN])
+{
+    out[0] = PC_MSG_UPDATE_ACK;
+    out[1] = PC_UPDATE_ACK_LEN;
+    out[2] = stage;
+    out[3] = status;
+    out[4] = 0;
+    out[5] = 0;
+    w32(out + 6, offset);
+    return 2 + PC_UPDATE_ACK_LEN;
+}
+
 static size_t host_msg_len(uint8_t type)
 {
     switch (type) {
@@ -179,8 +191,57 @@ static size_t host_msg_len(uint8_t type)
         return PC_CONFIG_LEN;
     case PC_MSG_CHALLENGE:
         return PC_CHALLENGE_LEN;
+    case PC_MSG_UPDATE_BEGIN:
+        return PC_UPDATE_BEGIN_LEN;
+    case PC_MSG_UPDATE_DATA:
+        return PC_UPDATE_DATA_LEN;
+    case PC_MSG_UPDATE_END:
+        return PC_UPDATE_END_LEN;
     default:
         return 0;
+    }
+}
+
+static bool all_zero(const uint8_t *p, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        if (p[i] != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* One complete host message (type, len checked): decode it, strict about padding. */
+static pc_msg_rx_result_t decode_host(const uint8_t *m, pc_host_msg_t *out)
+{
+    const uint8_t *b = m + 2;
+    switch (m[0]) {
+    case PC_MSG_CONFIG:
+        pc_config_decode(b, &out->config);
+        return PC_MSG_RX_CONFIG;
+    case PC_MSG_CHALLENGE:
+        memcpy(out->challenge, b, PC_CHALLENGE_LEN);
+        return PC_MSG_RX_CHALLENGE;
+    case PC_MSG_UPDATE_BEGIN:
+        out->begin.size = r32(b);
+        out->begin.secure_version = r32(b + 4);
+        memcpy(out->begin.sha256, b + 8, 32);
+        return PC_MSG_RX_UPDATE_BEGIN;
+    case PC_MSG_UPDATE_DATA: {
+        uint16_t n = r16(b + 4);
+        if (n == 0 || n > PC_UPDATE_CHUNK || b[6] != 0 || b[7] != 0 || !all_zero(b + 8 + n, PC_UPDATE_CHUNK - n)) {
+            return PC_MSG_RX_ERROR;
+        }
+        out->data.offset = r32(b);
+        out->data.len = n;
+        memcpy(out->data.data, b + 8, n);
+        return PC_MSG_RX_UPDATE_DATA;
+    }
+    case PC_MSG_UPDATE_END:
+        return all_zero(b, PC_UPDATE_END_LEN) ? PC_MSG_RX_UPDATE_END : PC_MSG_RX_ERROR;
+    default:
+        return PC_MSG_RX_ERROR;
     }
 }
 
@@ -204,14 +265,7 @@ pc_msg_rx_result_t pc_msg_rx_push(pc_msg_rx_t *rx, const uint8_t *data, size_t l
             return PC_MSG_RX_ERROR;
         }
         if (rx->have == 2 + want) {
-            pc_msg_rx_result_t res;
-            if (rx->buf[0] == PC_MSG_CONFIG) {
-                pc_config_decode(rx->buf + 2, &out->config);
-                res = PC_MSG_RX_CONFIG;
-            } else {
-                memcpy(out->challenge, rx->buf + 2, PC_CHALLENGE_LEN);
-                res = PC_MSG_RX_CHALLENGE;
-            }
+            pc_msg_rx_result_t res = decode_host(rx->buf, out);
             rx->have = 0;
             *consumed = i;
             return res;

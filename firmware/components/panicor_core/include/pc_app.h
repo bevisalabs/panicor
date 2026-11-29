@@ -13,8 +13,12 @@ enum {
     PC_MSG_TELEMETRY = 0x01,
     PC_MSG_STATUS = 0x02,
     PC_MSG_RESPONSE = 0x03,
+    PC_MSG_UPDATE_ACK = 0x04,
     PC_MSG_CONFIG = 0x10,
     PC_MSG_CHALLENGE = 0x11,
+    PC_MSG_UPDATE_BEGIN = 0x12,
+    PC_MSG_UPDATE_DATA = 0x13,
+    PC_MSG_UPDATE_END = 0x14,
 };
 
 #define PC_NONCE_LEN 16
@@ -26,7 +30,27 @@ enum {
 #define PC_STATUS_LEN (4 + PC_CONFIG_LEN + 16 + PC_CHAIN_LEN + 4 * PC_RECENT_BOOTS)
 #define PC_TELEMETRY_LEN 80
 #define PC_RESPONSE_LEN (1 + PC_SIG_MAX)
-#define PC_MSG_MAX (2 + PC_CONFIG_LEN) /* largest host -> device message */
+/* Firmware update (docs/protocol.md "Firmware update", PLAN.md C29) */
+#define PC_UPDATE_CHUNK 240
+#define PC_UPDATE_BEGIN_LEN 40
+#define PC_UPDATE_DATA_LEN (8 + PC_UPDATE_CHUNK)
+#define PC_UPDATE_END_LEN 4
+#define PC_UPDATE_ACK_LEN 8
+#define PC_MSG_MAX (2 + PC_UPDATE_DATA_LEN) /* largest host -> device message */
+
+enum { PC_UPDATE_STAGE_BEGIN = 1, PC_UPDATE_STAGE_DATA = 2, PC_UPDATE_STAGE_END = 3 };
+enum {
+    PC_UPDATE_OK = 0,
+    PC_UPDATE_NOT_NOW = 1,
+    PC_UPDATE_TOO_LARGE = 2,
+    PC_UPDATE_OLDER_VERSION = 3,
+    PC_UPDATE_TAMPERED = 4,
+    PC_UPDATE_BAD_OFFSET = 5,
+    PC_UPDATE_HASH_MISMATCH = 6,
+    PC_UPDATE_IMAGE_REJECTED = 7,
+    PC_UPDATE_FLASH_ERROR = 8,
+    PC_UPDATE_NO_SLOT = 9,
+};
 
 /* Signed by the epoch key in a RESPONSE: SHA-256(PC_CHALLENGE_DOMAIN || challenge). */
 #define PC_CHALLENGE_DOMAIN "panicor-challenge-v1"
@@ -120,8 +144,9 @@ size_t pc_msg_status(const pc_status_t *s, uint8_t out[2 + PC_STATUS_LEN]);
 size_t pc_msg_telemetry(const pc_telemetry_t *t, uint8_t out[2 + PC_TELEMETRY_LEN]);
 /* RESPONSE with a DER signature of 1..PC_SIG_MAX bytes; 0 if the length is invalid. */
 size_t pc_msg_response(const uint8_t *sig, size_t sig_len, uint8_t out[2 + PC_RESPONSE_LEN]);
+size_t pc_msg_update_ack(uint8_t stage, uint8_t status, uint32_t offset, uint8_t out[2 + PC_UPDATE_ACK_LEN]);
 
-/* Strict stream decoder for host -> device messages (CONFIG, CHALLENGE). */
+/* Strict stream decoder for host -> device messages (CONFIG, CHALLENGE, UPDATE_*). */
 typedef struct {
     uint8_t buf[PC_MSG_MAX];
     size_t have;
@@ -131,12 +156,29 @@ typedef enum {
     PC_MSG_RX_MORE = 0,
     PC_MSG_RX_CONFIG = 1,
     PC_MSG_RX_CHALLENGE = 2,
+    PC_MSG_RX_UPDATE_BEGIN = 3,
+    PC_MSG_RX_UPDATE_DATA = 4,
+    PC_MSG_RX_UPDATE_END = 5,
     PC_MSG_RX_ERROR = -1,
 } pc_msg_rx_result_t;
 
 typedef struct {
+    uint32_t size;
+    uint32_t secure_version;
+    uint8_t sha256[32];
+} pc_update_begin_t;
+
+typedef struct {
+    uint32_t offset;
+    uint16_t len; /* 1..PC_UPDATE_CHUNK */
+    uint8_t data[PC_UPDATE_CHUNK];
+} pc_update_data_t;
+
+typedef struct {
     pc_config_t config;                    /* PC_MSG_RX_CONFIG */
     uint8_t challenge[PC_CHALLENGE_LEN];   /* PC_MSG_RX_CHALLENGE */
+    pc_update_begin_t begin;               /* PC_MSG_RX_UPDATE_BEGIN */
+    pc_update_data_t data;                 /* PC_MSG_RX_UPDATE_DATA */
 } pc_host_msg_t;
 
 void pc_msg_rx_init(pc_msg_rx_t *rx);

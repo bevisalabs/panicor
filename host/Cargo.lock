@@ -278,6 +278,7 @@ dependencies = [
  "panicor-proto",
  "panicor-sim",
  "panicord",
+ "ring",
  "rustls-pki-types",
 ]
 

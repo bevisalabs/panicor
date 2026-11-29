@@ -26,6 +26,7 @@ export PANICOR_SIM_MOTION="$work/motion"
 export PANICOR_SIM_STALL="$work/stall"
 export PANICOR_SIM_TAMPER="$work/tamper"
 export PANICOR_SIM_TAMPER_MARKER="$work/tamper-marker"
+export PANICOR_SIM_UPDATE_OUT="$work/fw-written.bin"
 
 dev_pid=""
 start_device() {
@@ -321,6 +322,48 @@ sleep 0.3
 "$bin/panicor-provision" reconfirm --dir "$work/pki-p" --record-dir "$work/records" --identity "$identity" \
     --port "$PANICOR_PTY_LINK" >"$work/reconfirm.txt" 2>&1 && ok "reconfirm" || { bad "reconfirm"; cat "$work/reconfirm.txt"; }
 arm_disarm "$work/d-p4.log" && ok "arms after reconfirm" || { bad "arm after reconfirm"; tail -3 "$work/d-p4.log"; }
+
+# 10b. Firmware update (PLAN.md C29) through the firmware's own session code: the image goes
+#      over an authenticated session, the device "reboots" (the process exits), comes back as
+#      a pending image and is confirmed by the session that follows; the record accepts exactly
+#      that power-up. Then an older secure version is refused.
+python3 -I - "$work/fw-v1.bin" 1 <<'PY'
+import struct, sys
+path, secver = sys.argv[1], int(sys.argv[2])
+img = bytearray(20000)
+img[0] = 0xE9
+img[32:40] = struct.pack("<II", 0xABCD5432, secver)
+img[48:53] = b"9.9.9"
+img[80:87] = b"panicor"
+for i in range(112, len(img)):
+    img[i] = (i * 13) & 0xFF
+open(path, "wb").write(img)
+PY
+rm -f "$PANICOR_SIM_UPDATE_OUT"
+"$bin/panicor-provision" update --dir "$work/pki-p" --record-dir "$work/records" --identity "$identity" --port "$PANICOR_PTY_LINK" \
+    --image "$work/fw-v1.bin" --yes >"$work/update.txt" 2>&1 &
+upd_pid=$!
+wait_exit "$dev_pid" 20   # the device exits on its "reboot"
+dev_pid=""
+cmp -s "$work/fw-v1.bin" "$PANICOR_SIM_UPDATE_OUT" && ok "update: image written byte for byte" || bad "update: image differs"
+export PANICOR_SIM_PENDING=1 PANICOR_SIM_SECURE_VERSION=1
+start_device
+unset PANICOR_SIM_PENDING   # read at start-up only
+wait_exit "$upd_pid" 40
+[ "$rc" = 0 ] && grep -q "confirmed by the device" "$work/update.txt" && grep -q "updated image confirmed" "$work/device.log" \
+    && ok "update: rebooted, confirmed, record accepts its boot" || { bad "update (rc=$rc)"; cat "$work/update.txt"; tail -5 "$work/device.log"; }
+arm_disarm "$work/d-upd.log" && ok "arms after the update" || { bad "arm after update"; tail -3 "$work/d-upd.log"; }
+python3 -I - "$work/fw-v0.bin" 0 <<'PY'
+import struct, sys
+img = bytearray(4000); img[0] = 0xE9
+img[32:40] = struct.pack("<II", 0xABCD5432, int(sys.argv[2])); img[80:87] = b"panicor"
+open(sys.argv[1], "wb").write(img)
+PY
+"$bin/panicor-provision" update --dir "$work/pki-p" --record-dir "$work/records" --identity "$identity" --port "$PANICOR_PTY_LINK" \
+    --image "$work/fw-v0.bin" --yes >"$work/update0.txt" 2>&1 && bad "older secure version accepted" \
+    || { grep -q "older security version" "$work/update0.txt" && ok "update: older secure version refused" \
+         || { bad "rollback refusal"; cat "$work/update0.txt"; }; }
+unset PANICOR_SIM_SECURE_VERSION
 if arm "$work/p.toml" "$work/d-p5.log"; then
     touch "$PANICOR_SIM_TAMPER"
     wait_exit "$daemon_pid" 5

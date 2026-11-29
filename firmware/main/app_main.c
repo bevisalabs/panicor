@@ -17,6 +17,7 @@
 #include "challenge.h"
 #include "session.h"
 #include "store.h"
+#include "update.h"
 #include "usb_link.h"
 
 static const char *TAG = "panicor";
@@ -154,7 +155,10 @@ void app_main(void)
          * works so the problem is visible from the host. */
         ESP_LOGE(TAG, "keystore unavailable: %s", esp_err_to_name(ks));
     }
-    ESP_ERROR_CHECK(sensor_init(session_notify_latch));
+    esp_err_t sens = sensor_init(session_notify_latch);
+    /* A freshly updated image must prove itself (PLAN.md C29): a failed self-check rolls back. */
+    update_boot_check(ks == ESP_OK && sens == ESP_OK);
+    ESP_ERROR_CHECK(sens);
     ESP_ERROR_CHECK(challenge_init());
     /* Before the link starts: a tampered device must never answer a session with OK. */
     tamper_init();

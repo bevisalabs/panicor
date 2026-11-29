@@ -3,8 +3,8 @@ use std::process::ExitCode;
 
 use panicor_link::framed::Framed;
 use panicor_provision::{
-    config_snippet, enroll, has_ca, init, label, probe, reconfirm, single_identity, udev_rule, EnrollOptions, Probe,
-    CA_KEY,
+    config_snippet, confirm_update, enroll, has_ca, image_info, init, label, probe, reconfirm, send_update,
+    single_identity, udev_rule, EnrollOptions, Probe, CA_KEY,
 };
 
 const USAGE: &str = "\
@@ -24,6 +24,11 @@ usage:
                               [--accept-tampered]
       after panicord refused a boot jump or an unknown session and you checked the device:
       accept its current counters (the epoch must still match)
+  panicor-provision update --dir DIR --port TTY --image FILE [--record-dir RDIR]
+                           [--identity HEX] [--yes]
+      send a firmware image (ESP-IDF app image; signed with Secure Boot) over an
+      authenticated session; the device checks it, reboots into it and keeps it only after
+      the confirming session that follows. Stop panicord first.
   panicor-provision info   --port TTY
       show firmware version, provisioning state, key backend and serial
       (a committed device refuses provisioning mode and only reports that)
@@ -41,6 +46,8 @@ struct Args {
     no_ca: bool,
     burn_ecdsa_key: bool,
     accept_tampered: bool,
+    image: Option<PathBuf>,
+    yes: bool,
 }
 
 fn parse() -> Result<Args, String> {
@@ -56,6 +63,8 @@ fn parse() -> Result<Args, String> {
         no_ca: false,
         burn_ecdsa_key: false,
         accept_tampered: false,
+        image: None,
+        yes: false,
     };
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -67,6 +76,8 @@ fn parse() -> Result<Args, String> {
             "--no-ca" => a.no_ca = true,
             "--burn-ecdsa-key" => a.burn_ecdsa_key = true,
             "--accept-tampered" => a.accept_tampered = true,
+            "--image" => a.image = Some(it.next().ok_or("--image needs a path")?.into()),
+            "--yes" => a.yes = true,
             other => return Err(format!("unknown argument: {other}")),
         }
     }
@@ -131,6 +142,58 @@ fn run(a: Args) -> Result<(), String> {
                 r.session_count,
                 r.tamper_count
             );
+            Ok(())
+        }
+        "update" => {
+            let dir = need(&a.dir, "--dir")?;
+            let port = need(&a.port, "--port")?;
+            let path = need(&a.image, "--image")?;
+            let identity = match &a.identity {
+                Some(h) => panicor_link::parse_fingerprint(h).ok_or("--identity must be 64 hex digits")?,
+                None => single_identity(&a.record_dir)?,
+            };
+            let img = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let info = image_info(&img)?;
+            println!(
+                "image {} {} ({} bytes, secure version {}) for device {}",
+                info.project,
+                info.version,
+                info.size,
+                info.secure_version,
+                label(&identity)
+            );
+            if !a.yes {
+                eprint!("Send it? The device reboots into it; panicord must be stopped. [y/N] ");
+                let mut l = String::new();
+                std::io::stdin().read_line(&mut l).map_err(|e| e.to_string())?;
+                if !matches!(l.trim(), "y" | "Y" | "yes") {
+                    return Err("not sent".into());
+                }
+            }
+            let mut last = 0;
+            send_update(&dir, &a.record_dir, &identity, open(&port)?, &img, &mut |at, size| {
+                let pct = u64::from(at) * 100 / u64::from(size.max(1));
+                if pct >= last + 10 || at == size {
+                    eprintln!("  {pct:>3} % ({at} of {size} bytes)");
+                    last = pct;
+                }
+            })?;
+            println!("accepted by the device; waiting for its reboot");
+            // the device reboots: its USB port goes away and comes back
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let r = loop {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                match open(&port).and_then(|io| confirm_update(&dir, &a.record_dir, &identity, io)) {
+                    Ok(r) => break r,
+                    Err(e) if std::time::Instant::now() >= end => {
+                        return Err(format!("{e} (the device rolls the update back unless a session confirms it within 60 s)"))
+                    }
+                    Err(e) if e.contains("not explained") => return Err(e),
+                    Err(_) => continue,
+                }
+            };
+            println!("firmware {} confirmed by the device; record: boot {}", info.version, r.boot_count);
             Ok(())
         }
         "info" => {

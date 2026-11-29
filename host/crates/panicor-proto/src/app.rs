@@ -7,6 +7,53 @@ pub const TYPE_STATUS: u8 = 0x02;
 pub const TYPE_RESPONSE: u8 = 0x03;
 pub const TYPE_CONFIG: u8 = 0x10;
 pub const TYPE_CHALLENGE: u8 = 0x11;
+pub const TYPE_UPDATE_ACK: u8 = 0x04;
+pub const TYPE_UPDATE_BEGIN: u8 = 0x12;
+pub const TYPE_UPDATE_DATA: u8 = 0x13;
+pub const TYPE_UPDATE_END: u8 = 0x14;
+
+/// Firmware update over an authenticated session (docs/protocol.md, PLAN.md C29).
+pub mod update {
+    /// Image bytes per UPDATE_DATA.
+    pub const CHUNK: usize = 240;
+    pub const BEGIN_LEN: usize = 40;
+    pub const DATA_LEN: usize = 8 + CHUNK;
+    pub const END_LEN: usize = 4;
+    pub const ACK_LEN: usize = 8;
+    /// Unacknowledged UPDATE_DATA the host may have in flight.
+    pub const WINDOW: usize = 8;
+
+    pub const STAGE_BEGIN: u8 = 1;
+    pub const STAGE_DATA: u8 = 2;
+    pub const STAGE_END: u8 = 3;
+
+    pub const OK: u8 = 0;
+    pub const NOT_NOW: u8 = 1;
+    pub const TOO_LARGE: u8 = 2;
+    pub const OLDER_VERSION: u8 = 3;
+    pub const TAMPERED: u8 = 4;
+    pub const BAD_OFFSET: u8 = 5;
+    pub const HASH_MISMATCH: u8 = 6;
+    pub const IMAGE_REJECTED: u8 = 7;
+    pub const FLASH_ERROR: u8 = 8;
+    pub const NO_SLOT: u8 = 9;
+
+    pub fn describe(status: u8) -> &'static str {
+        match status {
+            OK => "ok",
+            NOT_NOW => "not allowed now",
+            TOO_LARGE => "image too large for the update slot",
+            OLDER_VERSION => "older security version than the device runs (anti-rollback)",
+            TAMPERED => "device is tampered",
+            BAD_OFFSET => "wrong offset or length",
+            HASH_MISMATCH => "SHA-256 mismatch",
+            IMAGE_REJECTED => "image rejected (format, chip or signature)",
+            FLASH_ERROR => "flash error",
+            NO_SLOT => "no update slot (old partition table?)",
+            _ => "unknown status",
+        }
+    }
+}
 
 /// Signed by the epoch key in a RESPONSE: SHA-256(CHALLENGE_DOMAIN ‖ challenge).
 pub const CHALLENGE_DOMAIN: &[u8] = b"panicor-challenge-v1";
@@ -344,6 +391,13 @@ pub enum Message {
     Challenge([u8; 32]),
     /// Device -> host: DER ECDSA P-256 signature over SHA-256(CHALLENGE_DOMAIN ‖ challenge).
     Response(Vec<u8>),
+    /// Host -> device, instead of CONFIG: a firmware image follows.
+    UpdateBegin { size: u32, secure_version: u32, sha256: [u8; 32] },
+    /// Host -> device: `data` (1..=update::CHUNK bytes) at `offset`.
+    UpdateData { offset: u32, data: Vec<u8> },
+    UpdateEnd,
+    /// Device -> host: result of a stage; `offset` = image bytes written so far.
+    UpdateAck { stage: u8, status: u8, offset: u32 },
 }
 
 /// RESPONSE body: signature length, then the DER signature padded to 72 bytes.
@@ -356,6 +410,27 @@ impl Message {
             Self::Status(m) => (TYPE_STATUS, m.encode().to_vec()),
             Self::Config(m) => (TYPE_CONFIG, m.encode().to_vec()),
             Self::Challenge(c) => (TYPE_CHALLENGE, c.to_vec()),
+            Self::UpdateBegin { size, secure_version, sha256 } => {
+                let mut b = Vec::with_capacity(update::BEGIN_LEN);
+                b.extend_from_slice(&size.to_le_bytes());
+                b.extend_from_slice(&secure_version.to_le_bytes());
+                b.extend_from_slice(sha256);
+                (TYPE_UPDATE_BEGIN, b)
+            }
+            Self::UpdateData { offset, data } => {
+                let mut b = vec![0u8; update::DATA_LEN];
+                let n = data.len().min(update::CHUNK);
+                b[0..4].copy_from_slice(&offset.to_le_bytes());
+                b[4..6].copy_from_slice(&(n as u16).to_le_bytes());
+                b[8..8 + n].copy_from_slice(&data[..n]);
+                (TYPE_UPDATE_DATA, b)
+            }
+            Self::UpdateEnd => (TYPE_UPDATE_END, vec![0u8; update::END_LEN]),
+            Self::UpdateAck { stage, status, offset } => {
+                let mut b = vec![*stage, *status, 0, 0];
+                b.extend_from_slice(&offset.to_le_bytes());
+                (TYPE_UPDATE_ACK, b)
+            }
             Self::Response(sig) => {
                 let mut b = vec![0u8; RESPONSE_LEN];
                 let n = sig.len().min(RESPONSE_LEN - 1);
@@ -379,6 +454,10 @@ fn expected_len(t: u8) -> Result<usize, ProtoError> {
         TYPE_CONFIG => Ok(Config::LEN),
         TYPE_CHALLENGE => Ok(32),
         TYPE_RESPONSE => Ok(RESPONSE_LEN),
+        TYPE_UPDATE_BEGIN => Ok(update::BEGIN_LEN),
+        TYPE_UPDATE_DATA => Ok(update::DATA_LEN),
+        TYPE_UPDATE_END => Ok(update::END_LEN),
+        TYPE_UPDATE_ACK => Ok(update::ACK_LEN),
         other => Err(ProtoError::UnknownType(other)),
     }
 }
@@ -432,6 +511,30 @@ impl MessageDecoder {
                     return Err(ProtoError::BadValue("RESPONSE signature length"));
                 }
                 Message::Response(body[1..1 + n].to_vec())
+            }
+            TYPE_UPDATE_BEGIN => Message::UpdateBegin {
+                size: u32::from_le_bytes(body[0..4].try_into().expect("4")),
+                secure_version: u32::from_le_bytes(body[4..8].try_into().expect("4")),
+                sha256: body[8..40].try_into().expect("32"),
+            },
+            TYPE_UPDATE_DATA => {
+                let n = u16::from_le_bytes([body[4], body[5]]) as usize;
+                if n == 0 || n > update::CHUNK || body[6..8] != [0, 0] || body[8 + n..].iter().any(|&b| b != 0) {
+                    return Err(ProtoError::BadValue("UPDATE_DATA length or padding"));
+                }
+                Message::UpdateData { offset: u32::from_le_bytes(body[0..4].try_into().expect("4")), data: body[8..8 + n].to_vec() }
+            }
+            TYPE_UPDATE_END => {
+                if body != [0; update::END_LEN] {
+                    return Err(ProtoError::BadValue("UPDATE_END reserved"));
+                }
+                Message::UpdateEnd
+            }
+            TYPE_UPDATE_ACK => {
+                if body[2..4] != [0, 0] {
+                    return Err(ProtoError::BadValue("UPDATE_ACK padding"));
+                }
+                Message::UpdateAck { stage: body[0], status: body[1], offset: u32::from_le_bytes(body[4..8].try_into().expect("4")) }
             }
             _ => Message::Config(Config::decode(&body)?),
         }))

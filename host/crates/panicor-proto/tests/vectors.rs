@@ -1,6 +1,6 @@
 //! Decode and re-encode the shared vectors in docs/test-vectors/vectors.txt.
 
-use panicor_proto::app::{DeviceState, Message, MessageDecoder};
+use panicor_proto::app::{update, DeviceState, Message, MessageDecoder};
 use panicor_proto::link::{Decoder, Kind};
 use panicor_proto::{parse_hex, prov};
 
@@ -41,7 +41,7 @@ fn one_message(name: &str) -> Message {
 #[test]
 fn link_vectors() {
     let v = panicor_proto::PROTOCOL_VERSION;
-    assert_eq!(v, 5);
+    assert_eq!(v, 6);
     assert_eq!(one_frame("link_hello_session"), (Kind::Hello, vec![v, 1]));
     assert_eq!(one_frame("link_hello_provision"), (Kind::Hello, vec![v, 2]));
     assert_eq!(one_frame("link_hello_ack_ok"), (Kind::HelloAck, vec![v, 1, 0]));
@@ -108,4 +108,25 @@ fn message_vectors() {
     assert_eq!(t.mag_delta_max_cut, 1234);
     assert_eq!(t.mag_cut, [2600, -300, 4100]);
     assert_eq!(panicor_proto::app::reason::describe(t.reasons), "magnetic");
+}
+
+#[test]
+fn update_vectors() {
+    let sha: [u8; 32] = core::array::from_fn(|i| 0xA0 + i as u8);
+    assert_eq!(one_message("msg_update_begin"), Message::UpdateBegin { size: 458_752, secure_version: 1, sha256: sha });
+    let chunk: Vec<u8> = (0x30..0x30 + 37).collect();
+    assert_eq!(one_message("msg_update_data"), Message::UpdateData { offset: 720, data: chunk });
+    assert_eq!(one_message("msg_update_end"), Message::UpdateEnd);
+    assert_eq!(one_message("msg_update_ack"), Message::UpdateAck { stage: update::STAGE_DATA, status: update::OK, offset: 757 });
+    assert_eq!(
+        one_message("msg_update_ack_refused"),
+        Message::UpdateAck { stage: update::STAGE_BEGIN, status: update::OLDER_VERSION, offset: 0 }
+    );
+    // strict: a non-zero byte in the padding of UPDATE_DATA is a protocol error
+    let mut bad = vector("msg_update_data");
+    let last = bad.len() - 1;
+    bad[last] = 1;
+    let mut d = MessageDecoder::new();
+    d.push(&bad);
+    assert!(d.next_message().is_err());
 }

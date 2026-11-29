@@ -834,6 +834,58 @@ flowchart LR
          the way: `usb_link_send` could never send a full link frame (5 + 1024 bytes > the
          1024-byte USB-Serial-JTAG ring, all-or-nothing writes): the larger certificate record
          broke the TLS handshake on hardware; writes are now chunked (512 bytes).
+- [ ] C29. **Signed firmware updates, anti-rollback, release script, then Secure Boot and
+      flash encryption on the H2 devkit in development mode** (requested 2026-11-29). Goal: a
+      dongle with Secure Boot v2 and flash encryption can still be updated, only with images
+      signed by the project key, never back to an older security version; the irreversible
+      steps run from a script that checks the eFuses before and after and asks per step. Test
+      it on the burnt H2 devkit in *development* mode (decided 2026-11-29); release mode later.
+      Breaks: the partition table (factory -> two OTA slots): devices need erase-flash and a
+      re-enrolment once (the eFuse key is reused); protocol version 5 -> 6.
+  1. [ ] Partitions: `nvs` 0x6000, `nvs_keys` 0x1000 (encrypted), `otadata` 0x2000, `ota_0` and
+         `ota_1` 0x1C0000 each (the app is ~0.45 MB; 4 MB flash). No factory slot.
+  2. [ ] Protocol v6 (`docs/protocol.md`, test vectors, C and Rust codecs, simulator): update
+         only inside an authenticated session (pinned host, TLS), instead of CONFIG:
+         UPDATE_BEGIN(size u32, sha256, secure_version u32) -> device: refused if armed,
+         tampered, image too large or secure_version below its own; UPDATE_DATA(offset, ≤ 960
+         bytes); UPDATE_END -> device: SHA-256 equal, `esp_ota_end` (with Secure Boot: the
+         image's signature is checked against the burnt digest, `SECURE_SIGNED_ON_UPDATE`),
+         set the boot slot, answer, reboot. Each step answered with UPDATE_ACK(status).
+  3. [ ] Firmware: `update.c` behind an interface (`esp_ota_*` on the chip; a file-backed stub
+         in the linux interop build). New image boots in "pending verify"
+         (`BOOTLOADER_APP_ROLLBACK_ENABLE`): it marks itself valid after its self-check (keystore,
+         sensor, link up) and the first authenticated session, otherwise the bootloader returns
+         to the previous slot at the next reset.
+  4. [ ] Anti-rollback (TODO-SEC 7): `BOOTLOADER_APP_ANTI_ROLLBACK`, `secure_version` in the
+         image (`BOOTLOADER_APP_SECURE_VERSION`, 16 eFuse bits on the H2 = 16 raises over the
+         device's life); the device refuses older images in UPDATE_BEGIN already, the
+         bootloader burns the new version when the image is marked valid (irreversible per raise).
+  5. [ ] Host: `panicor-provision update --dir DIR --port TTY --image FILE [--record-dir]`
+         (panicord stopped): reads secure_version and size from the image header, shows old ->
+         new version, asks yes/no, runs the session, waits for the reboot, checks INFO and a
+         session with the new firmware, and accepts the update's boot in the device record
+         (an update is an announced power-up, no reconfirm needed).
+  6. [ ] `firmware/tools/secure.sh` (bash, ESP-IDF tools only): `keygen` (RSA-3072 signing key
+         outside the repo, path from `firmware/secure.env`, gitignored, template
+         `secure.env.example`), `build dev|release`, `sign`, `flash-first` (initial flash of a
+         signed bootloader + app + partition table), `efuse-check` (read-only summary, compared
+         with what the step will burn; after espefuse the chip is reset into the app). Every
+         irreversible step lists the eFuses it burns and needs the typed word `burn`.
+  7. [ ] Configurations: `sdkconfig.defaults.secure-dev` (Secure Boot v2 RSA-3072, flash
+         encryption development mode, NVS encryption, anti-rollback, ROM download mode kept for
+         signed/encrypted flashing, JTAG kept, tamper eFuse marker **off**) and the existing
+         release file updated for OTA + anti-rollback (tamper marker on there).
+  8. [ ] Tests: unit (update state machine, image header parsing), simulator (update accepted,
+         wrong hash / too large / older version / while armed refused), interop (update over the
+         pty into the stub slot), host test of the record handling across the update boot.
+  9. [ ] H2 devkit, in this order, each burn confirmed separately:
+         a. erase-flash, OTA layout, re-enrol (no burn): OTA update with an unsigned dev image;
+         b. signing key, first boot of a `secure-dev` image — **burns** the Secure Boot digest
+            (KEY5), a flash encryption key (KEY1), `SPI_BOOT_CRYPT_CNT` (development: 1 of 3);
+         c. signed update over the link works, an unsigned or foreign-key image is refused;
+         d. secure_version 0 -> 1 — **burns** one `SECURE_VERSION` bit; a version-0 image is
+            then refused (by the device and by the bootloader).
+         Results into `docs/hardware-tests.md` sections 3 and 5.
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
       (check-in within an interval while armed, warning, grace period, then coordinated
@@ -976,3 +1028,13 @@ Answered (2026-11-15):
 Answered (C27, 2026-11-28): graph layout C (rows + one large braille chart of the selected
 check, threshold line, phase marks); a calibration mode with phases rest / allowed / must
 trigger; proposal rules as in C27 step 3.
+
+Open (C29, 2026-11-29):
+
+- Where the Secure Boot signing key lives on this machine for the devkit test (proposed:
+  `~/.local/share/panicor-hw/secure_boot_signing_key.pem`, outside the repo, 0600; you keep a
+  backup: losing it means no more updates for every dongle burnt with its digest).
+- When a new image counts as good (proposed: self-check at boot plus the first authenticated
+  session within 60 s of the update; otherwise the next reset rolls back).
+- Update while armed: never (proposed); the host disarms first, which leaves the machine
+  unprotected during the update (~30 s).

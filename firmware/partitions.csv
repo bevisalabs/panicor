@@ -1,6 +1,10 @@
 # Name,     Type, SubType,  Offset, Size,     Flags
 # Offsets are assigned automatically, so the table also fits after the larger
 # Secure Boot bootloader (CONFIG_PARTITION_TABLE_OFFSET in sdkconfig.defaults.release).
+# Two update slots (PLAN.md C29): an update is written into the slot that is not running and
+# booted "pending verify"; it stays only if it proves itself (docs/protocol.md).
 nvs,        data, nvs,      ,       0x6000,
 nvs_keys,   data, nvs_keys, ,       0x1000,   encrypted
-factory,    app,  factory,  ,       0x200000,
+otadata,    data, ota,      ,       0x2000,
+ota_0,      app,  ota_0,    ,       0x1C0000,
+ota_1,      app,  ota_1,    ,       0x1C0000,

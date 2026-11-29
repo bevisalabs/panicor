@@ -202,6 +202,16 @@ fn session_state<F: Read + Write + AsRawFd>(
     device: [u8; 32],
     epoch: EpochPin,
 ) -> Result<(DeviceCounters, [u8; 32]), String> {
+    session_state_full(io, host, device, epoch).map(|(st, after, _)| (st, after))
+}
+
+/// As `session_state`, plus the chain before this session.
+fn session_state_full<F: Read + Write + AsRawFd>(
+    io: Framed<F>,
+    host: &Identity,
+    device: [u8; 32],
+    epoch: EpochPin,
+) -> Result<(DeviceCounters, [u8; 32], [u8; 32]), String> {
     let tls = client_config(host, device, epoch).map_err(|e| e.to_string())?;
     let deadline = Instant::now() + TIMEOUT;
     let mut s = Session::connect(io, tls, deadline).map_err(|e| e.to_string())?;
@@ -212,7 +222,7 @@ fn session_state<F: Read + Write + AsRawFd>(
             Err("device reports tampering (tamper flag set); do not trust it".to_string())
         }
         Message::Status(st) if st.result == status_result::OK => {
-            Ok((st.state, chain_step(&st.chain_before, &nonce, st.state.boot_count)))
+            Ok((st.state, chain_step(&st.chain_before, &nonce, st.state.boot_count), st.chain_before))
         }
         Message::Status(st) => Err(format!("device: {}", status_result::describe(st.result))),
         _ => Err("expected STATUS".into()),
@@ -396,4 +406,138 @@ pub fn config_snippet(dir: &Path, record_dir: &Path, e: &Enrolled, device: &Path
         id = e.identity,
         r = record_dir.display(),
     )
+}
+
+// --- firmware update (PLAN.md C29) ------------------------------------------------------
+
+/// What the host reads from an ESP-IDF app image before sending it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageInfo {
+    pub size: u32,
+    pub secure_version: u32,
+    pub version: String,
+    pub project: String,
+    pub sha256: [u8; 32],
+}
+
+fn cstr(b: &[u8]) -> String {
+    let n = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+    String::from_utf8_lossy(&b[..n]).into_owned()
+}
+
+/// Image header (magic 0xE9), first segment header, then `esp_app_desc_t` at offset 32:
+/// magic 0xABCD5432, secure_version, 8 reserved bytes, version[32], project_name[32].
+pub fn image_info(img: &[u8]) -> Result<ImageInfo, String> {
+    if img.len() < 32 + 80 || img[0] != 0xE9 {
+        return Err("not an ESP-IDF app image (magic 0xE9)".into());
+    }
+    let le32 = |o: usize| u32::from_le_bytes(img[o..o + 4].try_into().expect("4"));
+    if le32(32) != 0xABCD_5432 {
+        return Err("no app description in the image (not an app image?)".into());
+    }
+    let size = u32::try_from(img.len()).map_err(|_| "image too large")?;
+    if size > update_slot_size() {
+        return Err(format!("image of {size} bytes does not fit the update slot"));
+    }
+    let digest = ring::digest::digest(&ring::digest::SHA256, img);
+    Ok(ImageInfo {
+        size,
+        secure_version: le32(36),
+        version: cstr(&img[48..80]),
+        project: cstr(&img[80..112]),
+        sha256: digest.as_ref().try_into().expect("32"),
+    })
+}
+
+/// The firmware's update slot (firmware/partitions.csv).
+fn update_slot_size() -> u32 {
+    0x1C_0000
+}
+
+/// Send `img` in an update session. Returns once the device accepted it (it reboots).
+pub fn send_update<F: Read + Write + AsRawFd>(
+    dir: &Path,
+    record_dir: &Path,
+    identity: &[u8; 32],
+    io: Framed<F>,
+    img: &[u8],
+    progress: &mut dyn FnMut(u32, u32),
+) -> Result<ImageInfo, String> {
+    use panicor_proto::app::update as u;
+    let info = image_info(img)?;
+    if info.project != "panicor" {
+        return Err(format!("image is for project {:?}, not panicor", info.project));
+    }
+    let host = host_identity(dir)?;
+    let record = Record::load(record_dir, identity)?;
+    let tls = client_config(&host, *identity, EpochPin::Expect(record.epoch)).map_err(|e| e.to_string())?;
+    let mut s = Session::connect(io, tls, Instant::now() + TIMEOUT).map_err(|e| e.to_string())?;
+    let ack = |s: &mut Session<F>, stage: u8, wait: Duration| -> Result<u32, String> {
+        match s.recv(Instant::now() + wait).map_err(|e| e.to_string())? {
+            Message::UpdateAck { stage: st, status, offset } if st == stage => {
+                if status == u::OK {
+                    Ok(offset)
+                } else {
+                    Err(format!("device refused the update: {}", u::describe(status)))
+                }
+            }
+            other => Err(format!("unexpected answer: {other:?}")),
+        }
+    };
+    s.send(&Message::UpdateBegin { size: info.size, secure_version: info.secure_version, sha256: info.sha256 })
+        .map_err(|e| e.to_string())?;
+    ack(&mut s, u::STAGE_BEGIN, TIMEOUT)?;
+    let chunks: Vec<&[u8]> = img.chunks(u::CHUNK).collect();
+    let (mut sent, mut acked) = (0usize, 0usize);
+    while acked < chunks.len() {
+        while sent < chunks.len() && sent - acked < u::WINDOW {
+            let offset = (sent * u::CHUNK) as u32;
+            s.send(&Message::UpdateData { offset, data: chunks[sent].to_vec() }).map_err(|e| e.to_string())?;
+            sent += 1;
+        }
+        let at = ack(&mut s, u::STAGE_DATA, TIMEOUT)?;
+        acked += 1;
+        let want = (acked * u::CHUNK).min(img.len()) as u32;
+        if at != want {
+            return Err(format!("device is at offset {at}, expected {want}"));
+        }
+        progress(at, info.size);
+    }
+    s.send(&Message::UpdateEnd).map_err(|e| e.to_string())?;
+    // the device checks the hash and the image (with Secure Boot: the signature) now
+    ack(&mut s, u::STAGE_END, Duration::from_secs(30))?;
+    s.close();
+    Ok(info)
+}
+
+/// After the update's reboot: one session that confirms the new image on the device (it
+/// marks itself valid) and the update's power-up in the record. Strict: the device must be
+/// exactly where the record left it, plus the one boot of the update. Anything else (another
+/// power-up, a session this host did not record) is refused: check, then `reconfirm`.
+pub fn confirm_update<F: Read + Write + AsRawFd>(
+    dir: &Path,
+    record_dir: &Path,
+    identity: &[u8; 32],
+    io: Framed<F>,
+) -> Result<Record, String> {
+    let host = host_identity(dir)?;
+    let mut record = Record::load(record_dir, identity)?;
+    let (state, chain_after, chain_before) = session_state_full(io, &host, *identity, EpochPin::Expect(record.epoch))?;
+    let expected_boot = record.boot_count + 1;
+    if state.boot_count != expected_boot || state.tamper_count != record.tamper_count || chain_before != record.chain {
+        return Err(format!(
+            "device state after the update is not explained by it (boot {} expected {}, tamper {} recorded {}{}): \
+             check the device, then `panicor-provision reconfirm`",
+            state.boot_count,
+            expected_boot,
+            state.tamper_count,
+            record.tamper_count,
+            if chain_before != record.chain { ", sessions this host did not record" } else { "" }
+        ));
+    }
+    let before = record.boot_count;
+    record.accept(&state, chain_after);
+    record.store(record_dir)?;
+    record.log(record_dir, &format!("firmware update accepted: boot {before}->{}", record.boot_count));
+    Ok(record)
 }

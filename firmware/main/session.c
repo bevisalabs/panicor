@@ -1,4 +1,6 @@
 #include "session.h"
+#include "tamper.h"
+#include "update.h"
 
 #include <stdatomic.h>
 #include <string.h>
@@ -26,6 +28,8 @@ static const char *TAG = "session";
 #define CONFIG_WAIT_MS 5000
 #define HANGUP_WAIT_MS 5000
 #define SEND_TIMEOUT_MS 1000
+/* An update session ends when the host sends nothing for this long. */
+#define UPDATE_IDLE_MS 10000
 
 static const int CIPHERSUITES[] = {
     MBEDTLS_TLS1_3_AES_128_GCM_SHA256,
@@ -238,10 +242,11 @@ static int write_all(tls_t *t, const uint8_t *b, size_t n)
     return 0;
 }
 
-/* Read until a full CONFIG arrived or the deadline passed (nothing else is accepted first). */
-static int read_config(tls_t *t, pc_config_t *cfg, uint8_t raw[PC_CONFIG_LEN])
+/* Read until the first message arrived (CONFIG or UPDATE_BEGIN) or the deadline passed;
+ * nothing else is accepted first, and nothing may follow it in the same read (the host
+ * waits for STATUS / UPDATE_ACK). */
+static int read_first(tls_t *t, pc_host_msg_t *m, pc_msg_rx_result_t *kind)
 {
-    pc_host_msg_t m;
     pc_msg_rx_t rx;
     pc_msg_rx_init(&rx);
     set_deadline_ms(CONFIG_WAIT_MS);
@@ -258,16 +263,99 @@ static int read_config(tls_t *t, pc_config_t *cfg, uint8_t raw[PC_CONFIG_LEN])
             return r == 0 ? MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY : r;
         }
         size_t used;
-        pc_msg_rx_result_t res = pc_msg_rx_push(&rx, buf, (size_t)r, &used, &m);
-        if (res == PC_MSG_RX_ERROR || res == PC_MSG_RX_CHALLENGE || (res == PC_MSG_RX_CONFIG && used != (size_t)r)) {
-            return MBEDTLS_ERR_SSL_BAD_INPUT_DATA; /* trailing bytes: CONFIG only once */
+        pc_msg_rx_result_t res = pc_msg_rx_push(&rx, buf, (size_t)r, &used, m);
+        if (res == PC_MSG_RX_MORE) {
+            continue;
         }
-        if (res == PC_MSG_RX_CONFIG) {
-            *cfg = m.config;
-            pc_config_encode(cfg, raw);
-            return 0;
+        if ((res != PC_MSG_RX_CONFIG && res != PC_MSG_RX_UPDATE_BEGIN) || used != (size_t)r) {
+            return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+        }
+        *kind = res;
+        return 0;
+    }
+}
+
+/* Keep the transport until the host hangs up, so the last message is not lost. */
+static void wait_hangup(tls_t *t)
+{
+    uint8_t b[16];
+    set_deadline_ms(HANGUP_WAIT_MS);
+    while (mbedtls_ssl_read(&t->ssl, b, sizeof(b)) == MBEDTLS_ERR_SSL_TIMEOUT &&
+           (int32_t)(s_bio.deadline - xTaskGetTickCount()) > 0) {
+    }
+}
+
+static int send_update_ack(tls_t *t, uint8_t stage, uint8_t status)
+{
+    uint8_t msg[2 + PC_UPDATE_ACK_LEN];
+    return write_all(t, msg, pc_msg_update_ack(stage, status, update_written(), msg));
+}
+
+/* An update session (docs/protocol.md "Firmware update"): BEGIN was read; DATA chunks in
+ * order, each answered, then END. Returns 0 only when the new image is set to boot. */
+static int serve_update(tls_t *t, const pc_update_begin_t *begin)
+{
+    uint8_t st = tamper_detected() ? PC_UPDATE_TAMPERED : update_begin(begin);
+    int r = send_update_ack(t, PC_UPDATE_STAGE_BEGIN, st);
+    if (r != 0 || st != PC_UPDATE_OK) {
+        update_abort();
+        if (r == 0) {
+            wait_hangup(t);
+        }
+        return r != 0 ? r : -1;
+    }
+    pc_msg_rx_t rx;
+    pc_msg_rx_init(&rx);
+    static pc_host_msg_t m; /* 300 bytes: not on the link task's stack */
+    uint8_t b[128];
+    for (;;) {
+        set_deadline_ms(UPDATE_IDLE_MS);
+        r = mbedtls_ssl_read(&t->ssl, b, sizeof(b));
+        if (r == MBEDTLS_ERR_SSL_TIMEOUT) {
+            if ((int32_t)(s_bio.deadline - xTaskGetTickCount()) <= 0) {
+                break;
+            }
+            continue;
+        }
+        if (r <= 0) {
+            r = r == 0 ? MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY : r;
+            break;
+        }
+        const uint8_t *p = b;
+        size_t n = (size_t)r;
+        r = 0;
+        while (n > 0 && r == 0) {
+            size_t used;
+            pc_msg_rx_result_t res = pc_msg_rx_push(&rx, p, n, &used, &m);
+            p += used;
+            n -= used;
+            if (res == PC_MSG_RX_MORE) {
+                continue;
+            }
+            if (res == PC_MSG_RX_UPDATE_DATA) {
+                st = update_write(m.data.offset, m.data.data, m.data.len);
+                r = send_update_ack(t, PC_UPDATE_STAGE_DATA, st);
+            } else if (res == PC_MSG_RX_UPDATE_END && n == 0) {
+                st = update_finish();
+                r = send_update_ack(t, PC_UPDATE_STAGE_END, st);
+                if (r == 0 && st == PC_UPDATE_OK) {
+                    return 0;
+                }
+            } else {
+                r = MBEDTLS_ERR_SSL_UNEXPECTED_MESSAGE;
+                st = PC_UPDATE_NOT_NOW;
+            }
+            if (r == 0 && st != PC_UPDATE_OK) {
+                wait_hangup(t);
+                r = -1;
+            }
+        }
+        if (r != 0) {
+            break;
         }
     }
+    update_abort();
+    return r != 0 ? r : MBEDTLS_ERR_SSL_TIMEOUT;
 }
 
 static int send_telemetry(tls_t *t, uint32_t seq)
@@ -346,14 +434,22 @@ static int send_response(tls_t *t)
     return n ? write_all(t, msg, n) : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
 }
 
-static int serve(tls_t *t)
+static int serve(tls_t *t, bool *updated)
 {
-    pc_config_t cfg;
-    uint8_t raw[PC_CONFIG_LEN];
-    int r = read_config(t, &cfg, raw);
+    static pc_host_msg_t first;
+    pc_msg_rx_result_t kind;
+    int r = read_first(t, &first, &kind);
     if (r != 0) {
         return r;
     }
+    if (kind == PC_MSG_RX_UPDATE_BEGIN) {
+        r = serve_update(t, &first.begin);
+        *updated = r == 0;
+        return r;
+    }
+    pc_config_t cfg = first.config;
+    uint8_t raw[PC_CONFIG_LEN];
+    pc_config_encode(&cfg, raw);
     pc_status_t st = {
         .firmware = {FW_VERSION_MAJOR, FW_VERSION_MINOR, FW_VERSION_PATCH},
         .boot_count = store_counter(STORE_CNT_BOOT),
@@ -379,15 +475,12 @@ static int serve(tls_t *t)
     r = write_all(t, msg, pc_msg_status(&st, msg));
     if (r != 0 || st.result != PC_STATUS_OK) {
         if (r == 0) {
-            /* Keep the transport until the host hangs up so the STATUS is not lost. */
-            uint8_t b[16];
-            set_deadline_ms(HANGUP_WAIT_MS);
-            while (mbedtls_ssl_read(&t->ssl, b, sizeof(b)) == MBEDTLS_ERR_SSL_TIMEOUT &&
-                   (int32_t)(s_bio.deadline - xTaskGetTickCount()) > 0) {
-            }
+            wait_hangup(t);
         }
         return r != 0 ? r : -1;
     }
+    /* An accepted session confirms a freshly updated image (PLAN.md C29). */
+    update_session_ok();
 
     const TickType_t period = pdMS_TO_TICKS(1000 / cfg.frame_rate_hz) ? pdMS_TO_TICKS(1000 / cfg.frame_rate_hz) : 1;
     uint32_t seq = 0;
@@ -431,6 +524,7 @@ static int serve(tls_t *t)
 bool session_run(void)
 {
     static tls_t t;
+    bool updated = false;
     memset(&s_bio, 0, sizeof(s_bio));
     mbedtls_ssl_init(&t.ssl);
     mbedtls_ssl_config_init(&t.conf);
@@ -450,7 +544,7 @@ bool session_run(void)
         } else if (r == 0) {
             ESP_LOGI(TAG, "handshake ok, %s", mbedtls_ssl_get_ciphersuite(&t.ssl));
             challenge_begin(&t.key);
-            r = serve(&t);
+            r = serve(&t, &updated);
             challenge_end();
         }
         if (r != 0 && s_bio.end == END_NONE && r != MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
@@ -469,5 +563,11 @@ bool session_run(void)
     mbedtls_x509_crt_free(&t.ca);
     mbedtls_pk_free(&t.key);
     mbedtls_platform_zeroize(&t, sizeof(t));
+    if (updated) {
+        /* TLS closed above; give the host a moment to read the close, then boot the image. */
+        ESP_LOGW(TAG, "rebooting into the updated image");
+        vTaskDelay(pdMS_TO_TICKS(300));
+        update_reboot();
+    }
     return s_bio.end == END_HELLO;
 }
