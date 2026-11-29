@@ -96,11 +96,14 @@ the eFuse key (`PLAN.md` C0b) before re-enrolment.
 |---|---|
 | `SECURE_BOOT_V2_ENABLED`, `SECURE_SIGNED_APPS_RSA_SCHEME` | RSA-3072 (PSS) signature check of bootloader and app. ESP-IDF 5.5 marks ECDSA-based Secure Boot on the H2 as insecure (`SECURE_BOOT_V2_ECDSA_INSECURE`: a hardware erratum, some inputs are not verified correctly) and offers it only as a forced insecure option, so RSA it is. This key only signs firmware images; the TLS device key stays P-256 |
 | `SECURE_BOOT_BUILD_SIGNED_BINARIES=n` | images are signed offline; the signing key never needs to be on the build machine |
-| `SECURE_BOOT_ENABLE_AGGRESSIVE_KEY_REVOKE` | a failed signature check with one key revokes it |
+| no `SECURE_BOOT_ENABLE_AGGRESSIVE_KEY_REVOKE` | with it, one failed signature check would revoke that key for good (C30: the board must stay updatable) |
+| no `SECURE_BOOT_ALLOW_UNUSED_DIGEST_SLOTS` | the first boot burns one digest per bootloader signature (primary, and the backup key if `PANICOR_SIGNING_KEY_BACKUP` is set) and revokes the unused slots: nobody can add a key later, and a revoked slot never comes back |
 | `SECURE_FLASH_ENC_ENABLED`, `SECURE_FLASH_ENCRYPTION_MODE_RELEASE` | XTS-AES-128 flash encryption (the H2's only mode) with a key generated on the chip, never readable; release mode also disables plaintext reflashing |
 | `SECURE_BOOT_ALLOW_JTAG` off (default) | the bootloader permanently disables JTAG on the first secure boot, including the JTAG part of USB-Serial-JTAG. The USB serial part stays, because it carries the panicor link (VERIFY that it remains usable) |
 | `NVS_ENCRYPTION` with `NVS_SEC_KEY_PROTECT_USING_FLASH_ENC` | provisioning data (certificates, host pin, committed flag, public key) encrypted with keys in the `nvs_keys` partition |
-| `SECURE_ENABLE_SECURE_ROM_DL_MODE` | ROM download mode only accepts a restricted command set (no flash or eFuse readout) |
+| `SECURE_DISABLE_ROM_DL_MODE` | ROM download mode permanently off (C30): no RAM loading, no flash access, no eFuse access, also no read-only check. Burnt at app start-up by the first `release` image; the first boot uses `release-stage` (download mode kept) so the eFuses can be checked first |
+| `BOOTLOADER_APP_ANTI_ROLLBACK`, secure version 1 | as in the development configuration (one numbering for all boards) |
+| `PANICOR_TAMPER_EFUSE_MARKER` on, except on devkits | `sdkconfig.defaults.devkit` comes last and switches it off: the devkit "mesh" is a GPIO13–GPIO14 wire, a loose wire would mark the die for good |
 | `PANICOR_KEYSTORE_EFUSE_ECDSA` (default on the H2) → `MBEDTLS_HARDWARE_ECDSA_SIGN` | TLS signs through the eFuse key; also in development builds |
 | `ESP_SYSTEM_PANIC_SILENT_REBOOT`, log level WARN | less information on the UART pins |
 
@@ -117,59 +120,51 @@ session within 60 s; a reset before that rolls back (verified on the devkit 2026
 | File | For |
 |---|---|
 | `sdkconfig.defaults.secure-dev` | development mode: Secure Boot v2, flash encryption *development*, NVS encryption, anti-rollback; JTAG, unused digest slots and plaintext ROM download (with encrypted writes) kept; eFuse tamper marker off |
-| `sdkconfig.defaults.release` | release: as above, but flash encryption release, secure download mode, digest slots revoked, JTAG off, tamper marker on |
+| `sdkconfig.defaults.release` | release: as above, but flash encryption release, ROM download mode off, digest slots revoked, JTAG off, tamper marker on (not on devkits) |
+| `sdkconfig.defaults.release-stage` | on top of `release`, only for the first boot of a blank board: ROM download mode kept |
 
 `firmware/tools/secure.sh` (settings in the gitignored `firmware/secure.env`, template
-`secure.env.example`): `keygen`, `build dev|release`, `sign dev|release`, `efuse-check`
+`secure.env.example`; one file per board via `PANICOR_ENV`): `keygen [backup]`,
+`build MODE`, `sign MODE` (the bootloader also with the backup key), `efuse-check`
 (read-only, then resets the chip into the app: `espefuse.py` alone leaves it in the ROM
-download mode), `flash-first dev|release` (checks that the chip is still unsecured, refuses a
-chip with another serial, lists what the first boot burns and needs the typed word `burn`,
-then shows the eFuses before/after), `update dev|release` (signed image over the link).
+download mode), `flash-first dev|release-stage` (checks that the chip is still unsecured,
+refuses a chip with another serial, refuses a one-key bootloader for release unless
+`PANICOR_NO_BACKUP_KEY=1`, lists what the first boot burns and needs the typed word `burn`,
+then shows the eFuses before/after), `update MODE` (signed image over the link; `release`
+asks first, because it burns `DIS_DOWNLOAD_MODE`). `build` always starts from the committed
+defaults.
 
-## Procedure (not executed by any script)
+## Release procedure for a blank board (PLAN.md C30)
 
-Each step that burns eFuses or locks something needs your explicit decision. Order:
+```mermaid
+flowchart TD
+  K["keygen, keygen backup<br/>(backup key offline afterwards)"] --> B["build + sign release-stage<br/>bootloader: 2 signatures"]
+  B --> F["flash-first release-stage<br/>typed 'burn'"]
+  F --> FB["first boot burns: Secure Boot, DIGEST0+1, slot 2 revoked,<br/>XTS key, flash encryption release, JTAG off"]
+  FB --> C1["efuse-check (still possible)"]
+  C1 --> E["enrol with the host's CA<br/>(burns the ECDSA key)"]
+  E --> U["build + sign + update release<br/>typed 'burn': DIS_DOWNLOAD_MODE at start-up"]
+  U --> V["from now on: signed updates over the session only;<br/>state only from the STATUS flags"]
+```
 
-1. **Signing key** (on an offline machine, keep a backup; the file name is gitignored):
-   ```
-   espsecure.py generate_signing_key --version 2 --scheme rsa3072 secure_boot_signing_key.pem
-   ```
-2. **Build** the release configuration:
-   ```
-   cd firmware
-   idf.py -B build-release -D SDKCONFIG=build-release/sdkconfig \
-          -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.release" build
-   ```
-3. **Sign** bootloader and app (offline machine):
-   ```
-   espsecure.py sign_data --version 2 --keyfile secure_boot_signing_key.pem \
-       --output bootloader-signed.bin build-release/bootloader/bootloader.bin
-   espsecure.py sign_data --version 2 --keyfile secure_boot_signing_key.pem \
-       --output panicor-signed.bin build-release/panicor.bin
-   ```
-4. **Flash** (device in ROM download mode). Take the offsets from `build-release/flash_args`:
-   ```
-   esptool.py --chip esp32h2 write_flash 0x0 bootloader-signed.bin \
-       <partition table offset> build-release/partition_table/partition-table.bin \
-       <app offset> panicor-signed.bin
-   ```
-5. **First boot — irreversible.** The bootloader:
-   - burns the Secure Boot key digest;
-   - generates the flash encryption key and encrypts the flash in place;
-   - disables JTAG;
-   - enables secure download mode.
+Key blocks on such a board: KEY0 = DIGEST0, KEY1 = DIGEST1 (backup), KEY2 = flash encryption,
+KEY3 = device key (enrolment), KEY4/KEY5 free, digest slot 2 revoked.
 
-   Do not unplug during this boot.
-6. **Enrol — irreversible.**
-   ```
-   panicor-provision enroll --dir /etc/panicor --port /dev/panicor --burn-ecdsa-key
-   ```
-   The firmware generates the P-256 key, burns it into a free key block (not KEY5) and keeps
-   only the public key. `COMMIT` then makes provisioning final.
-7. **Verify**:
-   - `panicor-provision info` reports "Committed (provisioning locked)";
-   - `espefuse.py summary` (in secure download mode) shows the burnt security eFuses and one
-     read-protected `ECDSA_KEY` block.
+```
+PANICOR_ENV=firmware/secure.env.<board> firmware/tools/secure.sh keygen backup   # once
+PANICOR_ENV=firmware/secure.env.<board> firmware/tools/secure.sh build release-stage
+PANICOR_ENV=firmware/secure.env.<board> firmware/tools/secure.sh sign release-stage
+PANICOR_ENV=firmware/secure.env.<board> firmware/tools/secure.sh flash-first release-stage
+panicor-provision enroll --dir <host CA dir> --port <port> --burn-ecdsa-key
+PANICOR_ENV=firmware/secure.env.<board> firmware/tools/secure.sh efuse-check     # last chance
+PANICOR_ENV=firmware/secure.env.<board> firmware/tools/secure.sh build release
+PANICOR_ENV=firmware/secure.env.<board> firmware/tools/secure.sh sign release
+PANICOR_ENV=firmware/secure.env.<board> firmware/tools/secure.sh update release
+```
+
+What stays possible: signed updates over the authenticated session (forever, with either
+key), logs on the UART pins at warning level (PLAN.md C31 open), the STATUS flags. What is gone:
+esptool/espefuse, JTAG, plaintext or manually encrypted flashing, a third signing key.
 
 ## Host side
 

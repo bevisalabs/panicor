@@ -4,16 +4,20 @@
 # secure.env.example). Every step that burns eFuses lists them, shows the chip's eFuses
 # read-only first, and needs the typed word "burn".
 #
-#   secure.sh keygen                 RSA-3072 signing key (refuses to overwrite)
-#   secure.sh build  dev|release     build-secure-<mode>/ (unsigned)
-#   secure.sh sign   dev|release     signed bootloader and app in build-secure-<mode>/signed/
+#   secure.sh keygen [backup]        RSA-3072 signing key, or the backup key (refuses to overwrite)
+#   secure.sh build  MODE            build-secure-<MODE>/ (unsigned)
+#   secure.sh sign   MODE            signed bootloader and app in build-secure-<MODE>/signed/
 #   secure.sh efuse-check            read-only eFuse summary (then the chip is reset into the app)
-#   secure.sh flash-first dev|release  erase + flash the signed images; the first boot burns
-#   secure.sh update dev|release     signed app over the authenticated link (panicor-provision)
+#   secure.sh flash-first dev|release-stage   erase + flash the signed images; the first boot burns
+#   secure.sh update MODE            signed app over the authenticated link (panicor-provision)
+#
+# MODE: dev (development devkit), release-stage (first boot of a release board, download mode
+# kept for checking), release (everything after it; its first update burns DIS_DOWNLOAD_MODE).
+# PANICOR_ENV selects another settings file (one per board), default firmware/secure.env.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
-env_file="$here/secure.env"
+env_file="${PANICOR_ENV:-$here/secure.env}"
 [ -f "$env_file" ] || { echo "missing $env_file (copy secure.env.example and fill it in)"; exit 2; }
 # shellcheck source=/dev/null
 . "$env_file"
@@ -25,13 +29,18 @@ state="$here/build-secure-state"
 mkdir -p "$state"
 
 mode_of() {
-    case "${1:-}" in dev|release) echo "$1" ;; *) echo "mode must be dev or release" >&2; exit 2 ;; esac
+    case "${1:-}" in dev|release|release-stage) echo "$1" ;; *) echo "mode must be dev, release-stage or release" >&2; exit 2 ;; esac
 }
 build_dir() { echo "$here/build-secure-$1"; }
 defaults() {
     local d="sdkconfig.defaults"
+    case "$1" in
+    dev) d="$d;sdkconfig.defaults.secure-dev" ;;
+    release) d="$d;sdkconfig.defaults.release" ;;
+    release-stage) d="$d;sdkconfig.defaults.release;sdkconfig.defaults.release-stage" ;;
+    esac
+    # board last: it overrides the mode (devkit: no eFuse tamper marker)
     [ "$PANICOR_BOARD" = devkit ] && d="$d;sdkconfig.defaults.devkit"
-    [ "$1" = dev ] && d="$d;sdkconfig.defaults.secure-dev" || d="$d;sdkconfig.defaults.release"
     echo "$d"
 }
 
@@ -67,13 +76,22 @@ field() { # $1 = summary file, $2 = eFuse name -> its value text
 cmd=${1:-}; shift || true
 case "$cmd" in
 keygen)
-    [ -e "$PANICOR_SIGNING_KEY" ] && { echo "$PANICOR_SIGNING_KEY exists; not overwritten"; exit 1; }
-    case "$PANICOR_SIGNING_KEY" in "$here"/*|"$(cd "$here/.." && pwd)"/*) echo "the key must not be inside the repository"; exit 1 ;; esac
-    mkdir -p "$(dirname "$PANICOR_SIGNING_KEY")"
-    (umask 077 && espsecure.py generate_signing_key --version 2 --scheme rsa3072 "$PANICOR_SIGNING_KEY")
-    chmod 600 "$PANICOR_SIGNING_KEY"
-    echo "signing key: $PANICOR_SIGNING_KEY  -- back it up offline now"
-    espsecure.py digest_sbv2_public_key --keyfile "$PANICOR_SIGNING_KEY" --output "$state/key-digest.bin" >/dev/null
+    k="$PANICOR_SIGNING_KEY"
+    if [ "${1:-}" = backup ]; then
+        k="${PANICOR_SIGNING_KEY_BACKUP:?set PANICOR_SIGNING_KEY_BACKUP in the settings file}"
+    fi
+    [ -e "$k" ] && { echo "$k exists; not overwritten"; exit 1; }
+    case "$k" in "$here"/*|"$(cd "$here/.." && pwd)"/*) echo "the key must not be inside the repository"; exit 1 ;; esac
+    mkdir -p "$(dirname "$k")"
+    (umask 077 && espsecure.py generate_signing_key --version 2 --scheme rsa3072 "$k")
+    chmod 600 "$k"
+    if [ "${1:-}" = backup ]; then
+        echo "backup signing key: $k  -- move it OFFLINE (other medium, other place) after the first"
+        echo "boot of the release board; it is only needed to sign the bootloader once and in an emergency"
+    else
+        echo "signing key: $k  -- back it up offline now"
+    fi
+    espsecure.py digest_sbv2_public_key --keyfile "$k" --output "$state/key-digest.bin" >/dev/null
     echo "public key digest: $(od -An -tx1 "$state/key-digest.bin" | tr -d ' \n')"
     ;;
 build)
@@ -91,7 +109,20 @@ sign)
     b=$(build_dir "$m")
     [ -f "$PANICOR_SIGNING_KEY" ] || { echo "no signing key (secure.sh keygen)"; exit 1; }
     mkdir -p "$b/signed"
-    espsecure.py sign_data --version 2 --keyfile "$PANICOR_SIGNING_KEY" --output "$b/signed/bootloader.bin" "$b/bootloader/bootloader.bin"
+    # The bootloader carries a signature per trusted key: the first boot burns a digest for each
+    # (DIGEST0 primary, DIGEST1 backup) and revokes the unused slots, so the backup key must sign
+    # it now or never. Apps are signed with the primary key only.
+    keys=("$PANICOR_SIGNING_KEY")
+    if [ "$m" != dev ] && [ -n "${PANICOR_SIGNING_KEY_BACKUP:-}" ]; then
+        [ -f "$PANICOR_SIGNING_KEY_BACKUP" ] || { echo "backup key $PANICOR_SIGNING_KEY_BACKUP missing (secure.sh keygen backup)"; exit 1; }
+        keys+=("$PANICOR_SIGNING_KEY_BACKUP")
+    fi
+    espsecure.py sign_data --version 2 --keyfile "${keys[@]}" --output "$b/signed/bootloader.bin" "$b/bootloader/bootloader.bin"
+    for k in "${keys[@]}"; do
+        espsecure.py verify_signature --version 2 --keyfile "$k" "$b/signed/bootloader.bin" >/dev/null \
+            || { echo "bootloader signature of $k does not verify"; exit 1; }
+    done
+    echo "bootloader signed with ${#keys[@]} key(s)"
     espsecure.py sign_data --version 2 --keyfile "$PANICOR_SIGNING_KEY" --output "$b/signed/panicor.bin" "$b/panicor.bin"
     espsecure.py verify_signature --version 2 --keyfile "$PANICOR_SIGNING_KEY" "$b/signed/panicor.bin"
     sha256sum "$b/signed/"*.bin
@@ -101,7 +132,17 @@ efuse-check)
     ;;
 flash-first)
     m=$(mode_of "${1:-}")
+    [ "$m" = release ] && { echo "a blank release board starts with 'release-stage' (eFuses checkable after the first boot)"; exit 2; }
     b=$(build_dir "$m")
+    if [ "$m" = release-stage ]; then
+        nsig=$(espsecure.py signature_info_v2 "$b/signed/bootloader.bin" 2>/dev/null | grep -c "^Signature block .* is valid" || true)
+        if [ "$nsig" -lt 2 ] && [ "${PANICOR_NO_BACKUP_KEY:-}" != 1 ]; then
+            echo "the bootloader is signed with $nsig key(s): the first boot revokes the unused digest slots, so a"
+            echo "backup key can never be added later. Set PANICOR_SIGNING_KEY_BACKUP and sign again, or"
+            echo "PANICOR_NO_BACKUP_KEY=1 to go on with one key."
+            exit 1
+        fi
+    fi
     for f in signed/bootloader.bin signed/panicor.bin partition_table/partition-table.bin; do
         [ -f "$b/$f" ] || { echo "missing $b/$f (build, then sign)"; exit 1; }
     done
@@ -114,7 +155,7 @@ flash-first)
     if [ "$m" = dev ]; then
         what="the first boot burns SECURE_BOOT_EN, the Secure Boot key digest of $PANICOR_SIGNING_KEY into the first free key block, a new flash encryption key (read-protected) into the next free key block, and SPI_BOOT_CRYPT_CNT=1 (development mode). JTAG, the other digest slots and the plaintext ROM download mode stay."
     else
-        what="RELEASE: the first boot burns Secure Boot (key digest, unused slots revoked), a flash encryption key, flash encryption in release mode (no plaintext reflash ever), JTAG off, secure download mode, and the eFuse tamper marker is enabled. The dongle can then only take signed updates over the panicor link."
+        what="RELEASE (stage): the first boot burns SECURE_BOOT_EN, DIS_DIRECT_BOOT, one Secure Boot digest per bootloader signature ($nsig) into the first free key blocks, revokes the unused digest slots, burns a new flash encryption key (read-protected), SPI_BOOT_CRYPT_CNT=0b111 + its write protection + DIS_DOWNLOAD_MANUAL_ENCRYPT (release: no plaintext reflash ever), DIS_PAD_JTAG, DIS_USB_JTAG, SOFT_DIS_JTAG. The ROM download mode stays until the first 'update release'. From then on the dongle only takes signed updates over the panicor link."
     fi
     echo "Flash erase-flash + bootloader (0x0), partition table ($pt), app (ota_0) to the chip with serial $PANICOR_SERIAL."
     echo "The device must be re-enrolled afterwards (new NVS layout)."
@@ -135,6 +176,9 @@ update)
     [ -f "$b/signed/panicor.bin" ] || { echo "missing $b/signed/panicor.bin (build, then sign)"; exit 1; }
     : "${PANICOR_DIR:?set PANICOR_DIR (panicor-provision --dir) in secure.env}" "${PANICOR_RECORD_DIR:?}"
     check_port
+    if [ "$m" = release ]; then
+        confirm_burn "a 'release' image burns DIS_DOWNLOAD_MODE at its start-up (if not burnt yet): no esptool or espefuse on this chip ever again, also not read-only. Run 'secure.sh efuse-check' before if you still need the eFuse summary."
+    fi
     "${PANICOR_PROVISION:-$here/../host/target/release/panicor-provision}" update --dir "$PANICOR_DIR" \
         --record-dir "$PANICOR_RECORD_DIR" --port "$PANICOR_PORT" --image "$b/signed/panicor.bin"
     ;;

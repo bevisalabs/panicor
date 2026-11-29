@@ -53,3 +53,5 @@ __pycache__/
 
 # firmware/tools/secure.sh: private settings (template firmware/secure.env.example)
 /firmware/secure.env
+/firmware/secure.env.*
+!/firmware/secure.env.example

@@ -3,3 +3,8 @@
 # idf.py -B build-devkit -D SDKCONFIG=build-devkit/sdkconfig \
 #   -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.swkey;sdkconfig.defaults.devkit" build
 CONFIG_PANICOR_DEVKIT_BNO_RST_GPIO=11
+# Devkits: no eFuse tamper marker, also in release builds (secure.sh applies this file last).
+# The devkit's "mesh" is a GPIO13-GPIO14 jumper wire: a loose wire would mark the die as
+# tampered for good. Enable it on a devkit only on purpose, by a signed update built without
+# this line.
+CONFIG_PANICOR_TAMPER_EFUSE_MARKER=n

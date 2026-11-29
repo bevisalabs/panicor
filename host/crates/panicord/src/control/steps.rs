@@ -81,7 +81,7 @@ pub fn build(f: &Facts, env: &Env) -> Vec<Step> {
 
     // Device
     v.push(step("init", "Device", "Create the host identity", if ok("pki") { State::Done } else { State::Open },
-        "The host's TLS identity and, unless --no-ca, a project CA that issues the dongles' identity certificates. Keep ca.key offline once the dongles are enrolled.",
+        "The host's TLS identity and, unless --no-ca, a project CA that issues the dongles' identity certificates, named after this host (asked; \"panicor CA <name>\"). A CA that enrols development boards (JTAG or download mode open) must not be trusted by a production host. Keep ca.key offline once the dongles are enrolled.",
         format!("panicor-provision init --dir {dir}"), Action::Init));
     let enrolled = ok("enrolment");
     v.push(Step {
@@ -254,6 +254,25 @@ fn run_cmd(io: &mut Io, args: &[String]) -> Result<String, String> {
     if st.success() { Ok("done".into()) } else { Err(format!("{} exited with {st}", args[0])) }
 }
 
+/// The `panicor-provision init` command line, from two questions: a CA at all, and its name
+/// (C30: production CAs are named after their host, "panicor CA <name>").
+fn init_args(env: &Env, io: &mut Io) -> Result<Vec<String>, String> {
+    let no_ca = io.ask("Project CA on this host? [Y/n] ").map_err(|e| e.to_string())?;
+    let mut a = vec!["panicor-provision".to_string(), "init".into(), "--dir".into(), "/etc/panicor".into()];
+    if no_ca.starts_with(['n', 'N']) {
+        a.push("--no-ca".into());
+        return Ok(a);
+    }
+    let host = fs::read_to_string(env.path("/proc/sys/kernel/hostname")).unwrap_or_default().trim().to_string();
+    let name = io.ask(&format!("CA name [{host}]: ")).map_err(|e| e.to_string())?;
+    let name = if name.is_empty() { host } else { name };
+    if name.is_empty() {
+        return Err("no CA name (and no hostname to default to)".into());
+    }
+    a.extend(["--ca-name".into(), name]);
+    Ok(a)
+}
+
 /// Run a step. Returns a one-line result.
 pub fn run(s: &Step, env: &Env, f: &Facts, io: &mut Io) -> Result<String, String> {
     if let Some(d) = &s.danger {
@@ -270,11 +289,7 @@ pub fn run(s: &Step, env: &Env, f: &Facts, io: &mut Io) -> Result<String, String
         }
         Action::Run(args) => run_cmd(io, args),
         Action::Init => {
-            let no_ca = io.ask("Project CA on this host? [Y/n] ").map_err(|e| e.to_string())?;
-            let mut a = vec!["panicor-provision".to_string(), "init".into(), "--dir".into(), "/etc/panicor".into()];
-            if no_ca.starts_with(['n', 'N']) {
-                a.push("--no-ca".into());
-            }
+            let a = init_args(env, io)?;
             run_cmd(io, &a)
         }
         Action::Enroll => enroll(env, io),
@@ -459,6 +474,27 @@ mod tests {
         assert!(get("sysrq").explain.contains("immediate reboot"));
         assert_eq!(recommended(&st).unwrap().key, "init"); // host identity first
         assert!(SECTIONS.iter().all(|s| *s == "Overview" || st.iter().any(|x| x.section == *s)));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn init_asks_for_the_ca_name_with_the_hostname_as_default() {
+        let (root, env) = fake("init-args");
+        fs::create_dir_all(env.path("/proc/sys/kernel")).unwrap();
+        fs::write(env.path("/proc/sys/kernel/hostname"), "fortress\n").unwrap();
+        let run = |answers: &str| {
+            let mut input = io::Cursor::new(answers.as_bytes().to_vec());
+            let mut out = Vec::new();
+            let r = init_args(&env, &mut Io { input: &mut input, out: &mut out });
+            (r, String::from_utf8(out).unwrap())
+        };
+        let (r, out) = run("\n\n");
+        assert!(out.contains("CA name [fortress]"), "{out}");
+        assert_eq!(r.unwrap()[4..], ["--ca-name".to_string(), "fortress".into()]);
+        assert_eq!(run("y\nlab-ca\n").0.unwrap()[4..], ["--ca-name".to_string(), "lab-ca".into()]);
+        let (r, out) = run("n\n");
+        assert_eq!(r.unwrap()[4..], ["--no-ca".to_string()]);
+        assert!(!out.contains("CA name"), "{out}");
         fs::remove_dir_all(&root).unwrap();
     }
 

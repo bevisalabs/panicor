@@ -66,12 +66,18 @@ fn arm(dir: &Path, rec: &Path, e: &Enrolled, sim: &SimHandle) -> Result<(), Stri
     }
 }
 
-fn enroll_then_arm(name: &str, with_ca: bool) {
+fn enroll_then_arm(name: &str, with_ca: bool, ca_name: &str) {
     let dir = tmp(name);
     let rec = dir.join("records");
-    panicor_provision::init(&dir, "test", with_ca).unwrap();
-    assert!(panicor_provision::init(&dir, "test", with_ca).is_err(), "init must not overwrite");
+    panicor_provision::init(&dir, "test", with_ca, ca_name).unwrap();
+    assert!(panicor_provision::init(&dir, "test", with_ca, ca_name).is_err(), "init must not overwrite");
     assert_eq!(dir.join("ca.key").exists(), with_ca);
+    if with_ca {
+        let cn = panicor_provision::ca_name(&dir).unwrap();
+        assert_eq!(cn, panicor_pki::ca_cn(ca_name));
+        let pem = std::fs::read_to_string(dir.join("ca.crt")).unwrap();
+        assert!(!pem.is_empty() && dir.join("ca.name").exists());
+    }
 
     let sim = panicor_sim::spawn(Store::default(), Quirks::default()).unwrap();
     let e = enroll(&dir, &rec, &sim, &EnrollOptions::default()).unwrap();
@@ -96,19 +102,25 @@ fn enroll_then_arm(name: &str, with_ca: bool) {
 
 #[test]
 fn enroll_then_arm_with_project_ca() {
-    enroll_then_arm("enroll", true);
+    enroll_then_arm("enroll", true, "");
+}
+
+#[test]
+fn enroll_then_arm_with_a_ca_named_after_the_host() {
+    // the issuer name of every certificate must be the named CA's subject, or the chain breaks
+    enroll_then_arm("enroll-named", true, "testhost");
 }
 
 #[test]
 fn enroll_then_arm_without_project_ca() {
-    enroll_then_arm("enroll-no-ca", false);
+    enroll_then_arm("enroll-no-ca", false, "");
 }
 
 #[test]
 fn reset_needs_re_enrolment() {
     let dir = tmp("enroll-reset");
     let rec = dir.join("records");
-    panicor_provision::init(&dir, "test", true).unwrap();
+    panicor_provision::init(&dir, "test", true, "").unwrap();
     let opts = EnrollOptions { burn_confirmed: true, ..Default::default() };
     // eFuse backend: the identity key survives the NVS erase.
     let sim = panicor_sim::spawn(Store::blank_efuse(), Quirks::default()).unwrap();
@@ -136,7 +148,7 @@ fn reset_needs_re_enrolment() {
 fn reconfirm_accepts_a_checked_boot_jump() {
     let dir = tmp("enroll-reconfirm");
     let rec = dir.join("records");
-    panicor_provision::init(&dir, "test", false).unwrap();
+    panicor_provision::init(&dir, "test", false, "").unwrap();
     let sim = panicor_sim::spawn(Store::default(), Quirks::default()).unwrap();
     let e = enroll(&dir, &rec, &sim, &EnrollOptions::default()).unwrap();
 
@@ -159,7 +171,7 @@ fn reconfirm_accepts_a_checked_boot_jump() {
 fn tamper_marker_needs_acceptance() {
     let dir = tmp("enroll-marker");
     let rec = dir.join("records");
-    panicor_provision::init(&dir, "test", true).unwrap();
+    panicor_provision::init(&dir, "test", true, "").unwrap();
     let store = Store { tamper_marker: true, ..Store::default() };
     let sim = panicor_sim::spawn(store, Quirks::default()).unwrap();
     let err = enroll(&dir, &rec, &sim, &EnrollOptions::default()).unwrap_err();
@@ -176,7 +188,7 @@ fn tamper_marker_needs_acceptance() {
 fn efuse_device_needs_burn_confirmation() {
     let dir = tmp("enroll-efuse");
     let rec = dir.join("records");
-    panicor_provision::init(&dir, "test", true).unwrap();
+    panicor_provision::init(&dir, "test", true, "").unwrap();
     let sim = panicor_sim::spawn(Store::blank_efuse(), Quirks::default()).unwrap();
 
     // Host side refuses before anything is written to the device.

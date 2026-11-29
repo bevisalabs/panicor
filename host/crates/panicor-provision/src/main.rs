@@ -9,7 +9,7 @@ use panicor_provision::{
 
 const USAGE: &str = "\
 usage:
-  panicor-provision init   --dir DIR [--host-name NAME] [--no-ca]
+  panicor-provision init   --dir DIR [--host-name NAME] [--ca-name NAME] [--no-ca]
       create the host identity in DIR: a project CA plus a CA-issued host certificate, or
       with --no-ca a self-signed host certificate (devices are then trusted by pinning only)
   panicor-provision enroll --dir DIR --port TTY [--record-dir RDIR] [--burn-ecdsa-key]
@@ -44,6 +44,7 @@ struct Args {
     identity: Option<String>,
     host_name: String,
     no_ca: bool,
+    ca_name: Option<String>,
     burn_ecdsa_key: bool,
     accept_tampered: bool,
     image: Option<PathBuf>,
@@ -61,6 +62,7 @@ fn parse() -> Result<Args, String> {
         identity: None,
         host_name: "default".into(),
         no_ca: false,
+        ca_name: None,
         burn_ecdsa_key: false,
         accept_tampered: false,
         image: None,
@@ -74,6 +76,7 @@ fn parse() -> Result<Args, String> {
             "--identity" => a.identity = Some(it.next().ok_or("--identity needs a value")?),
             "--host-name" => a.host_name = it.next().ok_or("--host-name needs a value")?,
             "--no-ca" => a.no_ca = true,
+            "--ca-name" => a.ca_name = Some(it.next().ok_or("--ca-name needs a value")?),
             "--burn-ecdsa-key" => a.burn_ecdsa_key = true,
             "--accept-tampered" => a.accept_tampered = true,
             "--image" => a.image = Some(it.next().ok_or("--image needs a path")?.into()),
@@ -94,11 +97,12 @@ fn run(a: Args) -> Result<(), String> {
     match a.cmd.as_str() {
         "init" => {
             let dir = need(&a.dir, "--dir")?;
-            init(&dir, &a.host_name, !a.no_ca)?;
+            let ca_name = a.ca_name.clone().unwrap_or_else(hostname);
+            init(&dir, &a.host_name, !a.no_ca, &ca_name)?;
             if a.no_ca {
                 println!("created a self-signed host identity in {} (no project CA)", dir.display());
             } else {
-                println!("created CA and host identity in {}", dir.display());
+                println!("created CA \"{}\" and host identity in {}", panicor_provision::ca_name(&dir)?, dir.display());
                 println!(
                     "WARNING: {} is the root of trust. Keep it offline once devices are enrolled.",
                     dir.join(CA_KEY).display()
@@ -230,4 +234,9 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// This machine's hostname (the default CA name, C30), empty if unknown.
+fn hostname() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname").map(|s| s.trim().to_string()).unwrap_or_default()
 }

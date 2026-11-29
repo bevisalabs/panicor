@@ -17,7 +17,7 @@ use panicor_link::record::{chain_step, new_nonce, Record};
 use panicor_link::session::Session;
 use panicor_link::tls::{client_config, EpochPin, Identity};
 use panicor_link::LinkError;
-use panicor_pki::{create_ca, self_signed_host, Ca};
+use panicor_pki::{ca_cn, create_ca_named, self_signed_host, Ca, DEFAULT_CA_CN};
 use panicor_proto::app::{state_flag, status_result, DeviceCounters, Message};
 use panicor_proto::link::{Kind, Mode};
 use panicor_proto::prov::{self, DeviceProvState, Info};
@@ -26,6 +26,8 @@ use rustls_pki_types::CertificateDer;
 
 pub const CA_CERT: &str = "ca.crt";
 pub const CA_KEY: &str = "ca.key";
+/// Common name of the CA (C30, named after its host); absent: [`DEFAULT_CA_CN`].
+pub const CA_NAME: &str = "ca.name";
 pub const HOST_CERT: &str = "host.crt";
 pub const HOST_KEY: &str = "host.key";
 
@@ -43,17 +45,24 @@ fn write_new(path: &Path, data: &str, mode: u32) -> Result<(), String> {
 
 /// Create the host identity in `dir`, under a new project CA (`with_ca`) or self-signed.
 /// Refuses to overwrite existing files.
-pub fn init(dir: &Path, host_name: &str, with_ca: bool) -> Result<(), String> {
+/// Create the host identity in `dir`, with a CA named `ca_name` (CN "panicor CA <name>"; empty:
+/// "panicor CA") unless `with_ca` is false.
+pub fn init(dir: &Path, host_name: &str, with_ca: bool, ca_name: &str) -> Result<(), String> {
+    if ca_name.chars().any(|c| c.is_control()) || ca_name.len() > 48 {
+        return Err("CA name: at most 48 characters, no control characters".into());
+    }
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    for n in [CA_CERT, CA_KEY, HOST_CERT, HOST_KEY] {
+    for n in [CA_CERT, CA_KEY, CA_NAME, HOST_CERT, HOST_KEY] {
         if dir.join(n).exists() {
             return Err(format!("{} already exists; refusing to overwrite", dir.join(n).display()));
         }
     }
     let host = if with_ca {
-        let ca = create_ca().map_err(|e| e.to_string())?;
-        let issuer = Ca::from_key_pem(ca.key_pem.as_deref().expect("ca key")).map_err(|e| e.to_string())?;
+        let cn = ca_cn(ca_name.trim());
+        let ca = create_ca_named(&cn).map_err(|e| e.to_string())?;
+        let issuer = Ca::from_key_pem_named(ca.key_pem.as_deref().expect("ca key"), &cn).map_err(|e| e.to_string())?;
         write_new(&dir.join(CA_KEY), ca.key_pem.as_deref().expect("ca key"), 0o600)?;
+        write_new(&dir.join(CA_NAME), &format!("{cn}\n"), 0o644)?;
         write_new(&dir.join(CA_CERT), &ca.cert_pem, 0o644)?;
         issuer.issue_host(host_name).map_err(|e| e.to_string())?
     } else {
@@ -62,6 +71,15 @@ pub fn init(dir: &Path, host_name: &str, with_ca: bool) -> Result<(), String> {
     write_new(&dir.join(HOST_KEY), host.key_pem.as_deref().expect("host key"), 0o600)?;
     write_new(&dir.join(HOST_CERT), &host.cert_pem, 0o644)?;
     Ok(())
+}
+
+/// The CA's common name: `ca.name`, or the name of the CAs from before it existed.
+pub fn ca_name(dir: &Path) -> Result<String, String> {
+    match fs::read_to_string(dir.join(CA_NAME)) {
+        Ok(s) => Ok(s.trim().to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(DEFAULT_CA_CN.to_string()),
+        Err(e) => Err(format!("{CA_NAME}: {e}")),
+    }
 }
 
 /// Whether `dir` holds a project CA (then devices get CA-issued identity certificates).
@@ -246,7 +264,7 @@ pub fn enroll<F: Read + Write + AsRawFd>(
     let host = host_identity(dir)?;
     let host_der = host.chain[0].clone();
     let ca = if has_ca(dir) {
-        let issuer = Ca::from_key_pem(&read(&dir.join(CA_KEY))?).map_err(|e| e.to_string())?;
+        let issuer = Ca::from_key_pem_named(&read(&dir.join(CA_KEY))?, &ca_name(dir)?).map_err(|e| e.to_string())?;
         let der = CertificateDer::from_pem_file(dir.join(CA_CERT)).map_err(|e| format!("{CA_CERT}: {e}"))?;
         if der.len() > prov::MAX_CERT_LEN {
             return Err("CA certificate too large for the device".into());

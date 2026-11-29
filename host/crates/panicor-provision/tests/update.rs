@@ -46,7 +46,7 @@ fn image(secure_version: u32, project: &str, len: usize) -> Vec<u8> {
 fn setup(name: &str) -> (PathBuf, PathBuf, SimHandle, Enrolled) {
     let dir = tmp(name);
     let rec = dir.join("records");
-    panicor_provision::init(&dir, "test", true).unwrap();
+    panicor_provision::init(&dir, "test", true, "").unwrap();
     let sim = panicor_sim::spawn(Store::default(), Quirks::default()).unwrap();
     let e = panicor_provision::enroll(&dir, &rec, || Ok(open(&sim.path)), &EnrollOptions::default()).unwrap();
     (dir, rec, sim, e)

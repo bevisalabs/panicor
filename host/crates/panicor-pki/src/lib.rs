@@ -65,9 +65,17 @@ fn dn(cn: &str) -> DistinguishedName {
     dn
 }
 
-fn ca_params() -> CertificateParams {
+/// Common name of a CA created without a name (the CAs from before C30 keep it).
+pub const DEFAULT_CA_CN: &str = "panicor CA";
+
+/// Common name of a named CA (C30: production CAs are named after their host).
+pub fn ca_cn(name: &str) -> String {
+    if name.is_empty() { DEFAULT_CA_CN.to_string() } else { format!("{DEFAULT_CA_CN} {name}") }
+}
+
+fn ca_params(cn: &str) -> CertificateParams {
     let mut p = CertificateParams::default();
-    p.distinguished_name = dn("panicor CA");
+    p.distinguished_name = dn(cn);
     // pathLen 1: the CA issues IK certificates, which issue EK certificates.
     p.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
     p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::DigitalSignature];
@@ -123,8 +131,13 @@ fn host_params(name: &str) -> CertificateParams {
 
 /// Create a new CA key and self-signed CA certificate.
 pub fn create_ca() -> Result<Issued, Error> {
+    create_ca_named(DEFAULT_CA_CN)
+}
+
+/// As [`create_ca`], with the common name `cn` (see [`ca_cn`]).
+pub fn create_ca_named(cn: &str) -> Result<Issued, Error> {
     let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
-    let cert = ca_params().self_signed(&key)?;
+    let cert = ca_params(cn).self_signed(&key)?;
     Ok(Issued::from(cert, Some(&key)))
 }
 
@@ -142,8 +155,14 @@ pub struct Ca {
 
 impl Ca {
     pub fn from_key_pem(key_pem: &str) -> Result<Self, Error> {
+        Self::from_key_pem_named(key_pem, DEFAULT_CA_CN)
+    }
+
+    /// The issuer of a CA created with [`create_ca_named`]`(cn)`: its certificates then name
+    /// that CA as issuer (the key identifier comes from the key).
+    pub fn from_key_pem_named(key_pem: &str, cn: &str) -> Result<Self, Error> {
         let key = KeyPair::from_pem(key_pem)?;
-        Ok(Self { issuer: Issuer::new(ca_params(), key) })
+        Ok(Self { issuer: Issuer::new(ca_params(cn), key) })
     }
 
     /// New host key pair and client certificate.
