@@ -114,6 +114,7 @@ Record the results in `hardware-tests.md` (sections 1.5 and 1.7; one row per tes
 | 5 | `system.watchdog` set, `kill -STOP` while armed | reset after `watchdog_timeout_s` |
 | 6 | Close the lid / `systemctl suspend` while armed | no suspend (with the lid step done); without it: the resume triggers. Note: closing the lid usually triggers by itself (the lid magnets change the field at the dongle) |
 | 7 | `trigger.on_hotplug = true`, plug a USB stick while armed | trigger (hotplug) |
+| 7b | `trigger.on_hotplug = true`, unplug a USB device that was there at arming (the mouse), plug another into the same port | trigger (hotplug, "replaced"); unplugging alone: no trigger |
 | 8 | `system.red_mode = true`, boot without the dongle | trigger at boot; recovery below |
 | 9 | `panicorctl reboot` / `poweroff` | coordinated: keys wiped by the shutdown hook, no trigger |
 | 9b | Power button while armed (any press) | trigger ("power button pressed while armed"): key wipe and power-off at once |
