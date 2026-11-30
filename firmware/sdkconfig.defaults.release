@@ -56,3 +56,8 @@ CONFIG_ESP_SYSTEM_PANIC_SILENT_REBOOT=y
 # Tamper mesh check (PLAN.md C11): always on in release builds
 CONFIG_PANICOR_TAMPER_MESH=y
 CONFIG_PANICOR_TAMPER_EFUSE_MARKER=y
+# Ride out host-reboot supply dips in deep sleep (PLAN.md C35, tested on the test machine
+# 2026-11-30): without it a VBUS dip ends in a power-on reset with the boot straps read as
+# "USB download", which the eFuse disables: a ROM restart loop until the next real power-up.
+CONFIG_PANICOR_BROWNOUT_SLEEP=y
+CONFIG_ESP_BROWNOUT_DET_LVL_SEL_7=y

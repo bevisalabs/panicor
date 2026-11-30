@@ -51,7 +51,7 @@ menu "panicor"
         default 200
 
     config PANICOR_BROWNOUT_SLEEP
-        bool "Ride out supply dips in deep sleep (experimental)"
+        bool "Ride out supply dips in deep sleep"
         default n
         help
             PLAN.md C35: a host reboot dips VBUS; the chip makes a power-on reset at low
@@ -61,6 +61,7 @@ menu "panicor"
             milliamps, so the supply capacitors may bridge the dip, and the deep-sleep wake
             (PANICOR_BROWNOUT_SLEEP_MS later) is no power-on reset. Combine with the highest
             brownout level (ESP_BROWNOUT_DET_LVL_SEL_7, 2.94 V) for the earliest reaction.
+            On in release builds (sdkconfig.defaults.release).
 
     config PANICOR_BROWNOUT_SLEEP_MS
         int "Deep sleep after a brownout (ms)"

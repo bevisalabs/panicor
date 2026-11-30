@@ -1418,6 +1418,9 @@ flowchart LR
        dipping supplies): voltage supervisor U5 (APX803S-29, 2.93 V, open-drain, ~240 ms) on
        EN in design.py, R1/C5 kept; R13 removed again. Schematic regenerated; layout, ERC/DRC
        with KiCad and the devkit retrofit (a supervisor bodged onto 3V3/GND/EN) open.
+       Software fix (row 19): the brownout interrupt puts the chip into deep sleep instead of
+       restarting (PANICOR_BROWNOUT_SLEEP, detector at 2.94 V): 4/4 warm reboots passed, on
+       in release builds. Open: the same without the GPIO9 resistor (user removes it).
     8. [ ] **Test machine reboot hung after the shutdown hook** (row 16): "watchdog did not
        stop", final key wipe, page cache dropped, then nothing. Find what blocks after the
        wipe (sync or the DM detach on the wiped root, cf. the VM finding) and make the hook
