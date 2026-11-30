@@ -270,6 +270,19 @@ fn a_suspend_while_armed_triggers_before_the_hook_returns() {
     assert_eq!(n, 1);
 }
 
+/// PLAN.md C37: Ctrl-Alt-Del while armed triggers like the power button, answered after it ran.
+#[test]
+fn ctrl_alt_del_while_armed_triggers() {
+    let name = "ctrl-alt-del";
+    let r = armed(name);
+    settle(&r);
+    let reply = ctl::request_within(&state_dir(name), "ctrl-alt-del", Duration::from_secs(8));
+    assert_eq!(reply.as_deref(), Some("triggered"));
+    let (res, n) = outcome(r);
+    assert_eq!(res.unwrap(), Outcome::Triggered(Reason::CtrlAltDel));
+    assert_eq!(n, 1);
+}
+
 #[test]
 fn a_suspend_while_disarmed_goes_ahead() {
     let name = "suspend-disarmed";

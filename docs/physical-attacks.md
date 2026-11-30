@@ -68,8 +68,8 @@ the IOMMU, which `--check` does not inspect; `kernel.sysrq=438` allows Alt+SysRq
 
 **Covered.** Unplug/replug (EOF/EIO at once, the dongle reboots, the session is gone); a
 clone without fault injection (die-bound eFuse key); VBUS sag (reboot → link loss); daemon
-kill (armed marker, OOMScoreAdjust, optional watchdog); short power-button press and
-Ctrl-Alt-Del (coordinated or trigger).
+kill (armed marker, OOMScoreAdjust, optional watchdog); the power button and
+Ctrl-Alt-Del (trigger while armed, C37).
 
 ## Countermeasures
 

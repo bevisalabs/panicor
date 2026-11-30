@@ -115,8 +115,9 @@ Record the results in `hardware-tests.md` (sections 1.5 and 1.7; one row per tes
 | 6 | Close the lid / `systemctl suspend` while armed | no suspend (with the lid step done); without it: the resume triggers. Note: closing the lid usually triggers by itself (the lid magnets change the field at the dongle) |
 | 7 | `trigger.on_hotplug = true`, plug a USB stick while armed | trigger (hotplug) |
 | 8 | `system.red_mode = true`, boot without the dongle | trigger at boot; recovery below |
-| 9 | Ctrl-Alt-Del, `panicorctl reboot` / `poweroff` | coordinated: keys wiped by the shutdown hook, no trigger |
+| 9 | `panicorctl reboot` / `poweroff` | coordinated: keys wiped by the shutdown hook, no trigger |
 | 9b | Power button while armed (any press) | trigger ("power button pressed while armed"): key wipe and power-off at once |
+| 9d | Ctrl-Alt-Del while armed / not armed | armed: trigger ("Ctrl-Alt-Del pressed while armed"); not armed: reboot |
 | 9c | `systemctl suspend -i` while armed (ignores the block) | the systemd-sleep hook holds the suspend, panicord triggers ("suspend started while armed") |
 | 10 | Power cut 1 s after ARMED (`echo o > /proc/sysrq-trigger`; the button triggers), boot, arm again | arms without `reconfirm` (the pending nonce explains the session) |
 | 11 | After a trigger: boot, check the disk key is gone from RAM | `hardening.md`: what stays in RAM (needs init_on_free=1) |

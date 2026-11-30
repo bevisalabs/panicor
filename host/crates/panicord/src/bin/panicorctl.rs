@@ -1,7 +1,7 @@
 //! panicorctl: coordinated reboot and power-off while panicord is armed (PLAN.md C20/C21).
 //!
 //!   panicorctl reboot | poweroff    announce to panicord (root only), then systemctl
-//!   panicorctl ctrl-alt-del         armed: coordinated power-off; otherwise reboot
+//!   panicorctl ctrl-alt-del         armed: trigger; otherwise reboot
 //!   panicorctl status [--json]      what this machine is configured for (read-only)
 //!   panicorctl control [--lines]    overview and adopting the configuration (root)
 //!   panicorctl tune [...]           live detection values, calibration, threshold proposal
@@ -52,10 +52,11 @@ fn main() -> ExitCode {
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["reboot"] => coordinated(ctl::Kind::Reboot),
         ["poweroff"] => coordinated(ctl::Kind::Poweroff),
-        ["ctrl-alt-del"] => {
-            let armed = ctl::request(Path::new(STATE_DIR), "status").as_deref() == Some("armed");
-            coordinated(if armed { ctl::Kind::Poweroff } else { ctl::Kind::Reboot })
-        }
+        // Armed: a trigger (C37), the reply comes once it ran. Otherwise a plain reboot.
+        ["ctrl-alt-del"] => match physical(ctl::Physical::CtrlAltDel) {
+            None | Some("disarmed") => coordinated(ctl::Kind::Reboot),
+            Some(_) => ExitCode::SUCCESS,
+        },
         ["status", rest @ ..] => {
             let env = panicord::control::facts::Env::system(config_arg(rest));
             let f = panicord::control::facts::gather(&env);
@@ -258,18 +259,30 @@ fn hook_action(arg: &str) -> String {
 /// while the machine sleeps). Waits for the trigger, so the suspend does not go ahead first;
 /// for real the machine is off before the reply.
 fn sleep_hook() -> ExitCode {
+    physical(ctl::Physical::Suspend);
+    ExitCode::SUCCESS
+}
+
+/// Report a physical event to panicord and wait for the trigger it starts while armed. The
+/// reply: None (not running), "disarmed", "triggered", "still armed", or "" (panicord ended
+/// with the trigger before it answered: a dry run; for real the machine is off by then).
+fn physical(ev: ctl::Physical) -> Option<&'static str> {
     let dir = panicord::config::Config::load(&config_arg(&[]))
         .map(|c| c.system.state_dir)
         .unwrap_or_else(|_| STATE_DIR.into());
     let mut k = OpenOptions::new().write(true).open("/dev/kmsg").ok();
-    match ctl::request_within(&dir, "suspend", ctl::SUSPEND_WAIT + std::time::Duration::from_secs(2)).as_deref() {
-        None | Some("disarmed") => {}
-        // panicord ended with the trigger before it could answer (a dry run; for real the
-        // machine is off by then)
-        Some("") => kmsg(&mut k, "suspend while armed: triggered (panicord ended)"),
-        Some(r) => kmsg(&mut k, &format!("suspend while armed: {r}")),
+    let r = ctl::request_within(&dir, ev.as_str(), ctl::PHYSICAL_WAIT + std::time::Duration::from_secs(2));
+    let r: Option<&'static str> = match r.as_deref() {
+        None => None,
+        Some("disarmed") => Some("disarmed"),
+        Some("") => Some("triggered (panicord ended)"),
+        Some("triggered") => Some("triggered"),
+        Some(_) => Some("still armed"),
+    };
+    if let Some(r) = r.filter(|r| *r != "disarmed") {
+        kmsg(&mut k, &format!("{} while armed: {r}", ev.what()));
     }
-    ExitCode::SUCCESS
+    r
 }
 
 fn shutdown_hook(action: &str) -> ExitCode {

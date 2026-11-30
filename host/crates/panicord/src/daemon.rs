@@ -530,9 +530,13 @@ fn run_inner(
             log::warn("coordinated shutdown takes too long (system.shutdown_cap_s)");
             return fire(Reason::ShutdownTimeout);
         }
-        if coord.suspend_requested() {
-            log::warn("suspend started while armed: triggering");
-            return fire(Reason::Suspend);
+        if let Some(p) = coord.physical() {
+            let reason = match p {
+                crate::ctl::Physical::Suspend => Reason::Suspend,
+                crate::ctl::Physical::CtrlAltDel => Reason::CtrlAltDel,
+            };
+            log::warn(&format!("{}: triggering", reason.as_str()));
+            return fire(reason);
         }
         if let Some(r) = trigger.fired() {
             // The monitor thread fired (timeout): wait for the power-off like any caller (for

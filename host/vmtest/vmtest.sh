@@ -19,7 +19,7 @@
 #   9 --load: a file written right before the trigger survives in demo mode
 #   --coord (PLAN.md C20-C22): refused plain reboots, panicorctl reboot/poweroff with a
 #     workload service, motion during the shutdown, unannounced reboot, power button,
-#     Ctrl-Alt-Del, shutdown cap, the hook without panicord, removal/purge/reinstall
+#     Ctrl-Alt-Del (armed: trigger), shutdown cap, the hook without panicord, removal/purge/reinstall
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
@@ -274,21 +274,20 @@ if [ "$real" = --coord ]; then
     serial_since "$off" "unannounced\|stop signal during" >/dev/null && ok "serial: reason unannounced shutdown" || bad "serial: reason not seen"
     restart; armed_within 60 >/dev/null
 
-    step "C6 power button while armed"
+    step "C6/C37 power button while armed: trigger"
     off=$(mark)
     "$vmctl" "$name" qmp '{"execute":"system_powerdown"}' >/dev/null
     res=$(outcome_of 120)
-    [ "$res" = off ] && ok "power button: coordinated power-off" || bad "power button: $res"
-    serial_since "$off" "panicor: TRIGGER" >/dev/null && bad "power button: a trigger fired" || ok "power button: no trigger"
-    restart; sud "journalctl -b -1 -u panicord --no-pager | grep -q 'power button while armed'" 30 && ok "journal: power button handled by panicord" || bad "journal: power button not seen by panicord"
-    armed_within 60 >/dev/null
+    [ "$res" = off ] && ok "power button: powered off" || bad "power button: $res"
+    serial_since "$off" "panicor: TRIGGER" >/dev/null && ok "power button: trigger" || bad "power button: no trigger"
+    restart; armed_within 60 >/dev/null
 
-    step "C7 Ctrl-Alt-Del: armed -> power-off, not armed -> reboot"
+    step "C7/C37 Ctrl-Alt-Del: armed -> trigger, not armed -> reboot"
     off=$(mark)
     "$vmctl" "$name" key ctrl+alt+delete >/dev/null
     res=$(outcome_of 120)
-    [ "$res" = off ] && ok "Ctrl-Alt-Del while armed: coordinated power-off" || bad "Ctrl-Alt-Del armed: $res"
-    serial_since "$off" "panicor: TRIGGER" >/dev/null && bad "Ctrl-Alt-Del: a trigger fired" || ok "Ctrl-Alt-Del: no trigger"
+    [ "$res" = off ] && ok "Ctrl-Alt-Del while armed: powered off" || bad "Ctrl-Alt-Del armed: $res"
+    serial_since "$off" "panicor: TRIGGER" >/dev/null && ok "Ctrl-Alt-Del: trigger" || bad "Ctrl-Alt-Del: no trigger"
     restart
     sud "systemctl stop panicord" 60 >/dev/null
     off=$(mark)

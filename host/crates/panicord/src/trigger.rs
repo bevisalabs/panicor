@@ -57,6 +57,8 @@ pub enum Reason {
     Suspend = 21,
     /// The power button pressed while armed (C37: every press, a hold cannot be told apart).
     PowerKey = 22,
+    /// Ctrl-Alt-Del while armed (C37: a keyboard is physical access too).
+    CtrlAltDel = 23,
 }
 
 impl Reason {
@@ -84,6 +86,7 @@ impl Reason {
             Self::Hotplug => "device plugged in while armed",
             Self::Suspend => "suspend started while armed",
             Self::PowerKey => "power button pressed while armed",
+            Self::CtrlAltDel => "Ctrl-Alt-Del pressed while armed",
         }
     }
 
@@ -111,6 +114,7 @@ impl Reason {
             20 => Self::Hotplug,
             21 => Self::Suspend,
             22 => Self::PowerKey,
+            23 => Self::CtrlAltDel,
             _ => return None,
         })
     }

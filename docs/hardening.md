@@ -265,7 +265,8 @@ the power cut, without decay.
   after ~4 s with the keys in RAM, cannot be told apart), suspend (blocked by
   default, the lid switch respects the block through the package's logind drop-in, a suspend
   that ignores the block triggers through the systemd-sleep hook; C36), Ctrl-Alt-Del (`ctrl-alt-del.target` runs
-  `panicorctl ctrl-alt-del`: armed = power-off, otherwise reboot; `CtrlAltDelBurstAction=none`).
+  `panicorctl ctrl-alt-del`: armed = trigger, C37, otherwise reboot; `CtrlAltDelBurstAction=none`).
+  While armed the coordinated power-off is only `panicorctl poweroff` / `reboot` (root).
   Not catchable: Alt+SysRq+B (`--check` warns if `kernel.sysrq` allows it; Debian's default
   438 does).
 - RAM after the shutdown with the hook installed (`ramdump-exp.sh`, PKG=1), Debian and Arch:
@@ -280,7 +281,7 @@ the power cut, without decay.
 - Tested in the VMs (`vmtest.sh NAME --coord`, 43/43 on both): coordinated reboot and power-off with a
   workload service (stopped in order, data written right before intact, no fsck errors,
   re-armed after the boot), motion during the shutdown, the PID 1 bypass, power button,
-  Ctrl-Alt-Del armed and not armed, the cap, the hook without panicord, removal while armed,
+  Ctrl-Alt-Del armed (trigger) and not armed, the cap, the hook without panicord, removal while armed,
   purge and reinstall.
 
 ### Emptying the page cache in the trigger (PLAN.md C24, C26: implemented, `trigger.drop_cache`)

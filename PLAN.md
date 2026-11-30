@@ -1468,8 +1468,12 @@ flowchart LR
        hardware (ESP-IDF docs), descriptors in silicon, no USB OTG on either chip. Options: a
        USB-UART bridge with programmable descriptors (e.g. CP2102N, FT230X) and the link over
        UART; a chip with USB OTG and an ECDSA peripheral (ESP32-P4: too large); host side
-       only: udev properties (ID_VENDOR/ID_MODEL "panicor", the by-id name). Decision open.
-  - Open: Ctrl-Alt-Del while armed (a keyboard is physical access too): trigger as well?
+       only: udev properties (ID_VENDOR/ID_MODEL "panicor", the by-id name). Not pursued for now.
+    4. [x] Ctrl-Alt-Del while armed triggers too (user 2026-11-30: a keyboard is physical
+       access); `ctrl-alt-del.target` → `panicorctl ctrl-alt-del` → control socket
+       `ctrl-alt-del` (like the sleep hook's `suspend`), reason 23; not armed: reboot.
+    5. [ ] On the test machine: power button and Ctrl-Alt-Del while armed (dry run).
+  - USB identity: none of the options for now (user 2026-11-30).
 
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch

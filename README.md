@@ -133,8 +133,9 @@ sudo panicorctl poweroff
 systemd stops every service in order (Docker and the like included), unmounts the filesystems,
 and the shutdown hook wipes the disk keys at the very end; panicord stays armed until it is
 stopped last, so moving the machine meanwhile still triggers. While armed, a plain
-`systemctl reboot` or the desktop's Restart is refused (logind inhibitor); Ctrl-Alt-Del runs
-the coordinated power-off. **The power button triggers** (key wipe and power-off within
-milliseconds): on laptops a tap and a hold look the same to the system, and a hold ends in the
-machine's own power cut after about 4 s with the keys in RAM. Suspend is blocked while armed
+`systemctl reboot` or the desktop's Restart is refused (logind inhibitor); the coordinated
+power-off is `panicorctl poweroff` / `reboot` (root, e.g. over SSH). **The power button and
+Ctrl-Alt-Del trigger** (key wipe and power-off within milliseconds): both are physical access,
+and on laptops a tap and a hold of the power button look the same to the system, while a hold
+ends in the machine's own power cut after about 4 s with the keys in RAM. Suspend is blocked while armed
 (also the lid), and a suspend that starts anyway triggers. A shutdown that bypasses all of that triggers too. Details: [docs/hardening.md](docs/hardening.md).

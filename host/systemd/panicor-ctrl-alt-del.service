@@ -1,5 +1,5 @@
 [Unit]
-Description=panicor: Ctrl-Alt-Del (coordinated power-off while armed, reboot otherwise)
+Description=panicor: Ctrl-Alt-Del (trigger while armed, reboot otherwise)
 DefaultDependencies=no
 
 [Service]
