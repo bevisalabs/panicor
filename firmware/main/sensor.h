@@ -16,6 +16,9 @@
  * SENSOR_FAULT. */
 esp_err_t sensor_init(void (*on_latch)(void));
 
+/* The board has a switch-loop input (CONFIG input PC_INPUT_SWITCH). */
+bool sensor_has_switch(void);
+
 /* Start a detection run with `cfg` (already validated). Blocks until the sensor is
  * configured; ESP_OK when reports are enabled. */
 esp_err_t sensor_start(const pc_config_t *cfg);

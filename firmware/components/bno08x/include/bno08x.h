@@ -43,6 +43,9 @@ esp_err_t bno08x_standby(bno08x_t *b);
 /* Enable an input report at the given interval. Packets received meanwhile are dropped. */
 esp_err_t bno08x_enable_report(bno08x_t *b, uint8_t report_id, uint32_t interval_us);
 
+/* Read FRS record `type` (bnoc_frs_read); ESP_OK with `*n` words, 0 = empty. */
+esp_err_t bno08x_frs_read(bno08x_t *b, uint16_t type, uint32_t *words, size_t cap, size_t *n);
+
 /* Wait up to `timeout` for H_INTN and read one packet. On ESP_OK, `hdr` and `cargo` hold
  * it (cargo truncated to `cap`; `*cargo_len` is the stored length). ESP_ERR_TIMEOUT when
  * the sensor did not signal. */

@@ -19,6 +19,8 @@ static const char *TAG = "sensor";
 #define READ_SLICE_MS 5
 #define CMD_START 1
 #define CMD_STOP 2
+/* An open switch loop counts after this long (contact bounce, EMI on a long wire). */
+#define SWITCH_DEBOUNCE_US 20000
 
 static bno08x_t *s_bno;
 static TaskHandle_t s_task;
@@ -39,6 +41,7 @@ static pc_detect_t s_det;
 static sh2_values_t s_vals;
 static int64_t s_last_sample_us;
 static atomic_bool s_tampered;
+static int64_t s_switch_open_since; /* sensor task only; 0 = closed */
 
 /* Called with s_lock held. Returns true if the state just latched. */
 static bool latch_check(pc_state_t before)
@@ -64,6 +67,44 @@ static void fault(uint16_t reason)
     }
 }
 
+bool sensor_has_switch(void)
+{
+#ifdef BOARD_HAS_SWITCH
+    return true;
+#else
+    return false;
+#endif
+}
+
+/* The switch loop (C34 #5), from the sensor task: s_running and s_cfg are written only by this
+ * task, so they are read here without the lock. */
+static void check_switch(void)
+{
+#ifdef BOARD_HAS_SWITCH
+    if (!s_running || !(s_cfg.inputs & PC_INPUT_SWITCH) || gpio_get_level(BOARD_SWITCH) == 0) {
+        s_switch_open_since = 0;
+        return;
+    }
+    int64_t now = esp_timer_get_time();
+    if (s_switch_open_since == 0) {
+        s_switch_open_since = now;
+        return;
+    }
+    if (now - s_switch_open_since < SWITCH_DEBOUNCE_US) {
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    pc_state_t before = s_det.state;
+    pc_detect_motion(&s_det, PC_REASON_SWITCH);
+    bool notify = latch_check(before);
+    xSemaphoreGive(s_lock);
+    if (notify) {
+        ESP_LOGW(TAG, "switch loop open");
+        s_on_latch();
+    }
+#endif
+}
+
 static void on_report(void *ctx, uint8_t id, const sh2_values_t *v)
 {
     bool *latched = ctx;
@@ -83,12 +124,35 @@ static void on_report(void *ctx, uint8_t id, const sh2_values_t *v)
     *latched |= latch_check(before);
 }
 
+/* PLAN.md C34 #3 (spike): does this BNO085 carry a per-unit serial number, and what is in
+ * the user record? Read once per boot after the first reset and logged as a warning, so the
+ * host sees it in a release build too. A label, not a secret: anyone on the SPI bus can read
+ * and write both records. */
+static void log_fingerprint(const bno08x_product_id_t *id)
+{
+    static bool done;
+    if (done) {
+        return;
+    }
+    done = true;
+    uint32_t serial = 0, user[4] = {0};
+    size_t ns = 0, nu = 0;
+    esp_err_t es = bno08x_frs_read(s_bno, SH2_FRS_SERIAL_NUMBER, &serial, 1, &ns);
+    esp_err_t eu = bno08x_frs_read(s_bno, SH2_FRS_USER_RECORD, user, 4, &nu);
+    ESP_LOGW(TAG, "BNO08x sw %u.%u.%u part %lu build %lu; FRS serial %s 0x%08lx; user record %s %u word(s) %08lx %08lx",
+             id->sw_major, id->sw_minor, id->sw_patch, (unsigned long)id->sw_part, (unsigned long)id->sw_build,
+             es != ESP_OK ? esp_err_to_name(es) : ns ? "set" : "empty", (unsigned long)serial,
+             eu != ESP_OK ? esp_err_to_name(eu) : nu ? "set" : "empty", (unsigned)nu, (unsigned long)user[0],
+             (unsigned long)user[1]);
+}
+
 static esp_err_t configure(const pc_config_t *cfg)
 {
     bno08x_product_id_t id;
     ESP_RETURN_ON_ERROR(bno08x_reset(s_bno, &id), TAG, "reset");
     ESP_LOGI(TAG, "BNO08x sw %u.%u.%u part %lu build %lu, reset cause %u", id.sw_major, id.sw_minor,
              id.sw_patch, (unsigned long)id.sw_part, (unsigned long)id.sw_build, id.reset_cause);
+    log_fingerprint(&id);
     uint32_t us = 1000000u / cfg->sensor_rate_hz;
     uint32_t mag_us = cfg->sensor_rate_hz > MAG_MAX_HZ ? 1000000u / MAG_MAX_HZ : us;
     /* The gyro report is the sample clock, so enable it last: all other values are present
@@ -205,6 +269,7 @@ static void sensor_task(void *arg)
         if (stale) {
             fault(PC_REASON_SENSOR_TIMEOUT); /* reports arrive, but no gyro samples */
         }
+        check_switch();
     }
 }
 
@@ -227,6 +292,16 @@ esp_err_t sensor_init(void (*on_latch)(void))
         .clock_hz = BOARD_BNO_SPI_HZ,
     };
     ESP_RETURN_ON_ERROR(bno08x_create(&pins, &s_bno), TAG, "bno08x");
+#ifdef BOARD_HAS_SWITCH
+    const gpio_config_t sw = {
+        .pin_bit_mask = 1ULL << BOARD_SWITCH,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    ESP_RETURN_ON_ERROR(gpio_config(&sw), TAG, "switch input");
+#endif
     BaseType_t ok = xTaskCreate(sensor_task, "sensor", 4096, NULL, 6, &s_task);
     ESP_RETURN_ON_FALSE(ok == pdPASS, ESP_ERR_NO_MEM, TAG, "task");
     /* Without NRST the sensor runs from power-up on: the caller puts it to sleep
@@ -235,10 +310,11 @@ esp_err_t sensor_init(void (*on_latch)(void))
 }
 
 /* Worst case of START: draining the old reports (64 x 20 ms), the reset command (0.2 s), the
- * reset itself (1.5 s + 0.3 s), the product ID (0.6 s) and six Set Feature writes (0.2 s
- * each): about 5.1 s. The host test (test_sensor.c) shortens it. */
+ * reset itself (1.5 s + 0.3 s), the product ID (0.6 s), once per boot two FRS reads (0.5 s
+ * each) and six Set Feature writes (0.2 s each): about 6.1 s. The host test (test_sensor.c)
+ * shortens it. */
 #ifndef COMMAND_TIMEOUT_MS
-#define COMMAND_TIMEOUT_MS 6000
+#define COMMAND_TIMEOUT_MS 7000
 #endif
 
 static esp_err_t command(int cmd, const pc_config_t *cfg)

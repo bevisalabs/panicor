@@ -60,5 +60,10 @@
 #define BOARD_HAS_MESH          1
 #define BOARD_MESH_OUT          GPIO_NUM_13   /* MINI-1 pin 12 */
 #define BOARD_MESH_IN           GPIO_NUM_14   /* MINI-1 pin 13 */
+/* Switch loop (PLAN.md C34 #5): normally-closed switches in series to GND, internal pull-up;
+ * high = a switch open or the wire cut. MINI-1 pin 24 (free in design.py; pads or connector
+ * on the PCB still to be decided). */
+#define BOARD_HAS_SWITCH        1
+#define BOARD_SWITCH            GPIO_NUM_22
 
 #endif

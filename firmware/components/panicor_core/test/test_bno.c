@@ -56,7 +56,11 @@ typedef struct {
     int generation;
     bool strap_ok;
     /* what the host did */
-    int reset_cmds, sleep_cmds, set_features, id_requests;
+    int reset_cmds, sleep_cmds, set_features, id_requests, frs_reads;
+    /* FRS: the serial number record (0: empty) and a user record of up to 3 words */
+    uint32_t serial;
+    uint32_t user[3];
+    uint8_t user_len;
     int id_request_generation;
     uint8_t last_feature;
     uint32_t last_interval;
@@ -139,6 +143,41 @@ static void host_packet(hub_t *h, uint8_t ch, const uint8_t *c, size_t n)
         h->id_request_generation = h->generation;
         uint8_t r[16] = {SH2_PRODUCT_ID_RESPONSE, h->cause, 3, 2, 0x78, 0x56, 0x34, 0x12, 9, 0, 0, 0, 7, 0};
         push(h, SHTP_CH_CONTROL, r, sizeof(r));
+    } else if (ch == SHTP_CH_CONTROL && n >= 8 && c[0] == SH2_FRS_READ_REQUEST) {
+        h->frs_reads++;
+        uint16_t type = (uint16_t)(c[4] | c[5] << 8);
+        const uint32_t *w = NULL;
+        uint8_t count = 0;
+        uint8_t fail = 0;
+        if (type == SH2_FRS_SERIAL_NUMBER) {
+            w = &h->serial;
+            count = h->serial ? 1 : 0;
+        } else if (type == SH2_FRS_USER_RECORD) {
+            w = h->user;
+            count = h->user_len;
+        } else {
+            fail = 1; /* unrecognized type */
+        }
+        /* a packet the host must skip first */
+        static const uint8_t noise[10] = {SH2_GYRO_CAL};
+        push(h, SHTP_CH_REPORTS, noise, sizeof(noise));
+        uint8_t off = 0;
+        do {
+            uint8_t k = (uint8_t)(count - off > 2 ? 2 : count - off);
+            uint8_t status = fail ? 1 : count == 0 ? 5 : off + k >= count ? 3 : 0;
+            uint8_t r[16] = {SH2_FRS_READ_RESPONSE, (uint8_t)(k << 4 | status), off, 0};
+            for (uint8_t i = 0; i < k; i++) {
+                uint32_t v = w[off + i];
+                r[4 + 4 * i] = (uint8_t)v;
+                r[5 + 4 * i] = (uint8_t)(v >> 8);
+                r[6 + 4 * i] = (uint8_t)(v >> 16);
+                r[7 + 4 * i] = (uint8_t)(v >> 24);
+            }
+            r[12] = (uint8_t)type;
+            r[13] = (uint8_t)(type >> 8);
+            push(h, SHTP_CH_CONTROL, r, sizeof(r));
+            off = (uint8_t)(off + k);
+        } while (off < count);
     } else if (ch == SHTP_CH_CONTROL && n >= 9 && c[0] == SH2_SET_FEATURE) {
         h->set_features++;
         h->last_feature = c[1];
@@ -365,6 +404,31 @@ static void test_reset_complete_never_comes(void)
     CHECK(bnoc_reset(&b, &id) == BNOC_TIMEOUT);
 }
 
+static void test_frs_read(void)
+{
+    hub_t h;
+    hub_init(&h);
+    bnoc_t b = driver(&h, false);
+    uint32_t w[4] = {0};
+    size_t n = 99;
+    /* a factory part with an empty serial record */
+    CHECK(bnoc_frs_read(&b, SH2_FRS_SERIAL_NUMBER, w, 4, &n) == BNOC_OK && n == 0);
+    h.serial = 0xC0FFEE42u;
+    CHECK(bnoc_frs_read(&b, SH2_FRS_SERIAL_NUMBER, w, 4, &n) == BNOC_OK && n == 1 && w[0] == 0xC0FFEE42u);
+    /* three words in two responses */
+    h.user[0] = 1, h.user[1] = 2, h.user[2] = 0xA5A5A5A5u, h.user_len = 3;
+    memset(w, 0, sizeof(w));
+    CHECK(bnoc_frs_read(&b, SH2_FRS_USER_RECORD, w, 4, &n) == BNOC_OK && n == 3 && w[0] == 1 && w[1] == 2 &&
+          w[2] == 0xA5A5A5A5u);
+    /* truncated to the buffer */
+    memset(w, 0, sizeof(w));
+    CHECK(bnoc_frs_read(&b, SH2_FRS_USER_RECORD, w, 2, &n) == BNOC_OK && n == 2 && w[2] == 0);
+    CHECK(bnoc_frs_read(&b, 0x1234, w, 4, &n) == BNOC_BAD_RESPONSE);
+    CHECK(h.frs_reads == 5);
+    h.dead = true;
+    CHECK(bnoc_frs_read(&b, SH2_FRS_SERIAL_NUMBER, w, 4, &n) != BNOC_OK);
+}
+
 int main(void)
 {
     test_soft_reset_with_stale_messages();
@@ -373,6 +437,7 @@ int main(void)
     test_hardware_reset_line();
     test_dead_sensor();
     test_reset_complete_never_comes();
+    test_frs_read();
     printf("bno08x driver: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

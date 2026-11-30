@@ -151,6 +151,7 @@ static pc_config_t vector_config(void)
         .baseline_samples = 50,
         .sensor_timeout_ms = 200,
         .mag_delta_cut = 1000,
+        .inputs = PC_INPUT_SWITCH,
     };
     for (int i = 0; i < PC_NONCE_LEN; i++) {
         c.nonce[i] = (uint8_t)(0xA0 + i);
@@ -418,6 +419,9 @@ static void test_config_validation(void)
         CHECK(pc_config_valid(&c));                                                                \
     } while (0)
 
+    BAD(inputs, 2u);
+    BAD(inputs, 0x80000000u);
+    GOOD(inputs, 0u);
     BAD(frame_rate_hz, 0);
     BAD(frame_rate_hz, 201);
     GOOD(frame_rate_hz, 1);

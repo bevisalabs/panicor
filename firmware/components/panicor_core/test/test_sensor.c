@@ -11,6 +11,7 @@
 #include "bno08x_proto.h"
 #include "fake_bno.h"
 #include "pc_app.h"
+#include "board.h"
 #include "sensor.h"
 
 static int failures, checks;
@@ -196,6 +197,45 @@ static void *start_thread(void *arg)
     return NULL;
 }
 
+/* C34 #5: the switch loop. Closed (low) is quiet; open (high) for longer than the debounce
+ * latches MOTION with PC_REASON_SWITCH, but only when CONFIG asks for it. */
+static void test_switch_loop(void)
+{
+    CHECK(sensor_has_switch());
+    pc_config_t cfg = config();
+    cfg.sensor_timeout_ms = 5000; /* no sensor samples needed here: no stale fault meanwhile */
+    int l = atomic_load(&latches);
+
+    /* not requested: an open input (nothing wired, pulled up) is ignored */
+    fake_gpio_set(BOARD_SWITCH, 1);
+    CHECK(sensor_start(&cfg) == ESP_OK);
+    push_gyro(0);
+    sleep_ms(100);
+    CHECK(atomic_load(&latches) == l);
+    CHECK(sensor_stop() == ESP_OK);
+
+    /* requested, loop closed: quiet; a 5 ms bounce does not count */
+    cfg.inputs = PC_INPUT_SWITCH;
+    fake_gpio_set(BOARD_SWITCH, 0);
+    CHECK(sensor_start(&cfg) == ESP_OK);
+    push_gyro(0);
+    sleep_ms(60);
+    fake_gpio_set(BOARD_SWITCH, 1);
+    sleep_ms(5);
+    fake_gpio_set(BOARD_SWITCH, 0);
+    sleep_ms(60);
+    CHECK(atomic_load(&latches) == l);
+    CHECK(snapshot().state != PC_STATE_MOTION);
+
+    /* opened for good */
+    fake_gpio_set(BOARD_SWITCH, 1);
+    CHECK(wait_latches(l + 1, 1000));
+    pc_telemetry_t t = snapshot();
+    CHECK(t.state == PC_STATE_MOTION && (t.reasons & PC_REASON_SWITCH));
+    CHECK(sensor_stop() == ESP_OK);
+    fake_gpio_set(BOARD_SWITCH, 0);
+}
+
 /* F2: a tamper event while the sensor is being configured latches as soon as the run starts. */
 static void test_tamper_during_configure(void)
 {
@@ -235,6 +275,7 @@ int main(void)
     test_faults();
     test_configure_failure_sleeps_the_sensor();
     test_late_completion_does_not_answer_the_next_command();
+    test_switch_loop();
     test_tamper_during_configure();
     printf("test_sensor: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

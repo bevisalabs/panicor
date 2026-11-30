@@ -32,7 +32,7 @@ enum {
 #define PC_RECENT_BOOTS 8
 #define PC_CHALLENGE_LEN 32
 #define PC_SIG_MAX 72 /* DER ECDSA P-256 */
-#define PC_CONFIG_LEN 48
+#define PC_CONFIG_LEN 52
 #define PC_STATUS_LEN (4 + PC_CONFIG_LEN + 16 + PC_CHAIN_LEN + 4 * PC_RECENT_BOOTS)
 #define PC_TELEMETRY_LEN 80
 #define PC_RESPONSE_LEN (1 + PC_SIG_MAX)
@@ -85,6 +85,7 @@ enum {
     PC_REASON_SENSOR_ERROR = 1 << 6,
     PC_REASON_TAMPER = 1 << 7,   /* tamper mesh cut or shorted (PLAN.md C11) */
     PC_REASON_MAGNETIC = 1 << 8, /* magnetic field changed against the baseline (C13) */
+    PC_REASON_SWITCH = 1 << 9,   /* a switch of the switch loop opened or its wire was cut (C34) */
 };
 
 typedef struct {
@@ -99,7 +100,14 @@ typedef struct {
     uint32_t sensor_timeout_ms;
     uint32_t mag_delta_cut; /* 0.01 uT, 0 = off */
     uint8_t nonce[PC_NONCE_LEN]; /* session nonce, folded into the session chain (C17) */
+    uint32_t inputs;             /* PC_INPUT_* (protocol v9) */
 } pc_config_t;
+
+/* CONFIG inputs */
+enum {
+    PC_INPUT_SWITCH = 1 << 0, /* NC switch loop to GND on the switch GPIO: open = motion (C34) */
+    PC_INPUT_ALL = PC_INPUT_SWITCH,
+};
 
 /* STATUS device state flags (docs/protocol.md). */
 enum {

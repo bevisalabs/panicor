@@ -103,6 +103,9 @@ pub struct Detection {
     /// Host only: magnetometer or linear acceleration unchanged this long = frozen sensor
     /// (0 = off; the tuning's rest phase measures the location and proposes a value).
     pub frozen_ms: u32,
+    /// Normally-closed switches in series on the dongle's switch input (PLAN.md C34 #5): an
+    /// open switch or a cut wire counts as motion. Only with a loop wired (else it triggers).
+    pub switch_loop: bool,
 }
 
 impl Default for Detection {
@@ -121,6 +124,7 @@ impl Default for Detection {
             mag_min_ut: 15,
             mag_max_ut: 150,
             frozen_ms: 0,
+            switch_loop: false,
         }
     }
 }
@@ -340,6 +344,7 @@ impl Config {
             sensor_timeout_ms: d.sensor_timeout_ms,
             mag_delta_cut: d.mag_delta_cut,
             nonce,
+            inputs: if d.switch_loop { panicor_proto::app::input::SWITCH } else { 0 },
         }
     }
 

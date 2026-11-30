@@ -52,6 +52,8 @@ mag_min_ut = 15            # plausible magnetic field strength at arming and whi
 mag_max_ut = 150           # outside = saturated or shielded magnetometer (Earth: 25..65 uT)
 frozen_ms = 0              # magnetometer or acceleration values unchanged this long = frozen
                            # sensor; 0 = off. The tuning's rest phase measures and proposes it.
+switch_loop = false        # normally-closed switches in series on the dongle's switch input
+                           # (to GND): one opening or the wire cut counts as motion
 
 [trigger]
 # "all" = every dm-crypt device (also ones opened while armed), "none", or a list: ["cryptroot"]

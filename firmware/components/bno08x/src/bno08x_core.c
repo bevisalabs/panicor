@@ -179,3 +179,56 @@ int bnoc_enable_report(bnoc_t *b, uint8_t report_id, uint32_t interval_us)
     sh2_set_feature(report_id, interval_us, cmd);
     return send(b, SHTP_CH_CONTROL, cmd, sizeof(cmd));
 }
+
+#define FRS_WAIT_MS 500
+
+int bnoc_frs_read(bnoc_t *b, uint16_t type, uint32_t *words, size_t cap, size_t *n)
+{
+    const bnoc_io_t *io = &b->io;
+    /* offset 0, block size 0 = the whole record */
+    uint8_t req[8] = {SH2_FRS_READ_REQUEST, 0, 0, 0, (uint8_t)type, (uint8_t)(type >> 8), 0, 0};
+    int err = send(b, SHTP_CH_CONTROL, req, sizeof(req));
+    if (err != BNOC_OK) {
+        return err;
+    }
+    *n = 0;
+    shtp_header_t hdr;
+    uint8_t cargo[SHTP_MAX_CARGO];
+    size_t len;
+    uint32_t end = io->now_ms(io->ctx) + FRS_WAIT_MS;
+    while (before(io->now_ms(io->ctx), end)) {
+        if (bnoc_read(b, 100, &hdr, cargo, sizeof(cargo), &len) != BNOC_OK) {
+            continue;
+        }
+        if (hdr.channel != SHTP_CH_CONTROL || len < 16 || cargo[0] != SH2_FRS_READ_RESPONSE ||
+            (cargo[12] | cargo[13] << 8) != type) {
+            continue;
+        }
+        uint8_t status = cargo[1] & 0x0F;
+        size_t count = cargo[1] >> 4; /* 0..2 data words in this response */
+        size_t offset = (size_t)(cargo[2] | cargo[3] << 8);
+        for (size_t i = 0; i < count && i < 2; i++) {
+            const uint8_t *w = cargo + 4 + 4 * i;
+            if (offset + i < cap) {
+                words[offset + i] = w[0] | w[1] << 8 | w[2] << 16 | (uint32_t)w[3] << 24;
+            }
+            if (offset + i + 1 > *n && offset + i < cap) {
+                *n = offset + i + 1;
+            }
+        }
+        switch (status) {
+        case 0: /* more to come */
+            break;
+        case 3: /* record completed */
+        case 6: /* block completed (deprecated) */
+        case 7: /* block and record completed (deprecated) */
+            return BNOC_OK;
+        case 5: /* record empty */
+            *n = 0;
+            return BNOC_OK;
+        default: /* 1 unknown type, 2 busy, 4 offset out of range, 8 device error */
+            return BNOC_BAD_RESPONSE;
+        }
+    }
+    return BNOC_TIMEOUT;
+}

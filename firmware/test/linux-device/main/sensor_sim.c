@@ -132,3 +132,9 @@ void sensor_snapshot(pc_telemetry_t *t)
     pc_detect_snapshot(&s_det, t);
     xSemaphoreGive(s_lock);
 }
+
+/* No switch loop on the simulated board: CONFIG with PC_INPUT_SWITCH is refused. */
+bool sensor_has_switch(void)
+{
+    return false;
+}

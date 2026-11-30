@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -220,6 +221,36 @@ uint32_t ulTaskNotifyTake(BaseType_t clear, TickType_t ticks)
     return v;
 }
 
+/* ---- GPIO: levels set by the test (pulled up: 1 until set) ---- */
+
+static atomic_int gpio_level[32];
+static atomic_int gpio_configured[32];
+
+int gpio_config(const gpio_config_t *c)
+{
+    for (int i = 0; i < 32; i++) {
+        if (c->pin_bit_mask & (1ULL << i)) {
+            atomic_store(&gpio_configured[i], 1);
+            if (c->pull_up_en) {
+                atomic_store(&gpio_level[i], 1);
+            }
+        }
+    }
+    return 0;
+}
+
+int gpio_get_level(gpio_num_t n)
+{
+    return n >= 0 && n < 32 && atomic_load(&gpio_configured[n]) ? atomic_load(&gpio_level[n]) : 0;
+}
+
+void fake_gpio_set(gpio_num_t n, int level)
+{
+    if (n >= 0 && n < 32) {
+        atomic_store(&gpio_level[n], level);
+    }
+}
+
 /* ---- fake bno08x driver ---- */
 
 #define QUEUE_MAX 32
@@ -300,6 +331,13 @@ esp_err_t bno08x_enable_report(bno08x_t *b, uint8_t report_id, uint32_t interval
     esp_err_t err = fb.enable_err;
     pthread_mutex_unlock(&fb.m);
     return err;
+}
+
+esp_err_t bno08x_frs_read(bno08x_t *b, uint16_t type, uint32_t *words, size_t cap, size_t *n)
+{
+    (void)b, (void)type, (void)words, (void)cap;
+    *n = 0; /* an empty record, as on a factory part */
+    return ESP_OK;
 }
 
 static bool queued(void *arg)

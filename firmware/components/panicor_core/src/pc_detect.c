@@ -65,6 +65,14 @@ void pc_detect_fault(pc_detect_t *d, uint16_t reason)
     }
 }
 
+void pc_detect_motion(pc_detect_t *d, uint16_t reason)
+{
+    d->reasons |= reason;
+    if (d->state != PC_STATE_SENSOR_FAULT) {
+        d->state = PC_STATE_MOTION;
+    }
+}
+
 static void finish_baseline(pc_detect_t *d)
 {
     float n = (float)d->baseline_n;

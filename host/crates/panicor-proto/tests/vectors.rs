@@ -41,7 +41,7 @@ fn one_message(name: &str) -> Message {
 #[test]
 fn link_vectors() {
     let v = panicor_proto::PROTOCOL_VERSION;
-    assert_eq!(v, 8);
+    assert_eq!(v, 9);
     assert_eq!(one_frame("link_hello_session"), (Kind::Hello, vec![v, 1]));
     assert_eq!(one_frame("link_hello_provision"), (Kind::Hello, vec![v, 2]));
     assert_eq!(one_frame("link_hello_ack_ok"), (Kind::HelloAck, vec![v, 1, 0]));
@@ -65,7 +65,9 @@ fn message_vectors() {
     assert_eq!(c.mag_delta_cut, 1000);
     assert_eq!(c.nonce[0], 0xA0);
     assert_eq!(c.nonce[15], 0xAF);
+    assert_eq!(c.inputs, panicor_proto::app::input::SWITCH);
     assert!(c.validate().is_ok());
+    assert!(panicor_proto::app::Config { inputs: 2, ..c }.validate().is_err());
 
     let Message::Status(s) = one_message("msg_status") else { panic!() };
     assert_eq!(s.firmware, [1, 2, 3]);

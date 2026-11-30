@@ -281,6 +281,7 @@ fn probe_config(nonce: [u8; 16]) -> panicor_proto::app::Config {
         sensor_timeout_ms: 1000,
         mag_delta_cut: 1000,
         nonce,
+        inputs: 0,
     }
 }
 

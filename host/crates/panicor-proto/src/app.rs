@@ -93,10 +93,20 @@ pub struct Config {
     /// Session nonce (random, written to the host's record before HELLO); the device folds it
     /// into its session chain.
     pub nonce: [u8; 16],
+    /// Extra inputs (`input::*`, protocol v9): bit 0 the switch loop.
+    pub inputs: u32,
+}
+
+/// Bits of [`Config::inputs`].
+pub mod input {
+    /// Normally-closed switches in series from the switch GPIO to GND: open = motion
+    /// (reason SWITCH, PLAN.md C34 #5).
+    pub const SWITCH: u32 = 1 << 0;
+    pub const ALL: u32 = SWITCH;
 }
 
 impl Config {
-    pub const LEN: usize = 48;
+    pub const LEN: usize = 52;
 
     pub fn validate(&self) -> Result<(), ProtoError> {
         let in_range = |v: u32, lo: u32, hi: u32| (lo..=hi).contains(&v);
@@ -130,6 +140,9 @@ impl Config {
         if !in_range(self.sensor_timeout_ms, 10, 10_000) {
             return Err(ProtoError::InvalidConfig("sensor_timeout_ms must be 10..=10000"));
         }
+        if self.inputs & !input::ALL != 0 {
+            return Err(ProtoError::InvalidConfig("inputs: unknown bits"));
+        }
         Ok(())
     }
 
@@ -146,6 +159,7 @@ impl Config {
         b[24..28].copy_from_slice(&self.sensor_timeout_ms.to_le_bytes());
         b[28..32].copy_from_slice(&self.mag_delta_cut.to_le_bytes());
         b[32..48].copy_from_slice(&self.nonce);
+        b[48..52].copy_from_slice(&self.inputs.to_le_bytes());
         b
     }
 
@@ -164,6 +178,7 @@ impl Config {
             sensor_timeout_ms: rd_u32(b, 24),
             mag_delta_cut: rd_u32(b, 28),
             nonce: b[32..48].try_into().expect("16 bytes"),
+            inputs: rd_u32(b, 48),
         })
     }
 }
@@ -330,8 +345,10 @@ pub mod reason {
     pub const TAMPER: u16 = 1 << 7;
     /// Magnetic field changed against the baseline (moved without rotating).
     pub const MAGNETIC: u16 = 1 << 8;
+    /// A switch of the switch loop opened, or its wire was cut (PLAN.md C34 #5).
+    pub const SWITCH: u16 = 1 << 9;
 
-    const NAMES: [&str; 9] = [
+    const NAMES: [&str; 10] = [
         "gyro",
         "accel",
         "tilt",
@@ -341,6 +358,7 @@ pub mod reason {
         "sensor-error",
         "tamper",
         "magnetic",
+        "switch",
     ];
 
     pub fn describe(bits: u16) -> String {
@@ -746,6 +764,7 @@ mod tests {
             sensor_timeout_ms: 200,
             mag_delta_cut: 1000,
             nonce: [0xA5; 16],
+            inputs: 0,
         }
     }
 

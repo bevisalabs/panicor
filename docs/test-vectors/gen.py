@@ -31,14 +31,14 @@ CONFIG = struct.pack(
     50,      # baseline_samples
     200,     # sensor_timeout_ms
     1000,    # mag_delta_cut (0.01 uT)
-) + bytes(range(0xA0, 0xB0))  # session nonce
-assert len(CONFIG) == 48
+) + bytes(range(0xA0, 0xB0)) + struct.pack("<I", 1)  # session nonce, inputs (switch loop)
+assert len(CONFIG) == 52
 
 STATE = struct.pack("<IIIHxx", 7, 42, 0, 0x003E)  # boot, session, tamper, flags
 CHAIN = bytes(range(0x40, 0x60))  # chain before this session
 RECENT = struct.pack("<8I", 0, 0, 5, 6, 6, 6, 7, 7)  # boot counts of the last sessions
 STATUS = struct.pack("<B3B", 0, 1, 2, 3) + CONFIG + STATE + CHAIN + RECENT
-assert len(STATUS) == 132
+assert len(STATUS) == 136
 STATUS_TAMPERED = (struct.pack("<B3B", 3, 1, 2, 3) + CONFIG + struct.pack("<IIIHxx", 7, 43, 1, 0x003F)
                    + bytes(32) + bytes(32))
 
@@ -71,7 +71,7 @@ TELEMETRY_TAMPER = telemetry(78, 9020, 3, 0x80, 2, (3, 10, 50, 80, 0),
 TELEMETRY_MAGNETIC = telemetry(79, 9040, 2, 0x0100, 2, (3, 10, 50, 80, 1234),
                                (1, -2, 3), (4, -5, 6), (2600, -300, 4100), (0, 0, 0, 16384))
 
-VERSION = 8
+VERSION = 9
 
 # Firmware update (C29)
 UPD_SHA = bytes(range(0xA0, 0xC0))

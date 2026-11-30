@@ -48,7 +48,7 @@ bool pc_config_valid(const pc_config_t *c)
         return false;
     }
     return in_range(c->debounce_samples, 1, 1000) && in_range(c->baseline_samples, 1, 1000) &&
-           in_range(c->sensor_timeout_ms, 10, 10000);
+           in_range(c->sensor_timeout_ms, 10, 10000) && (c->inputs & ~(uint32_t)PC_INPUT_ALL) == 0;
 }
 
 void pc_config_encode(const pc_config_t *c, uint8_t b[PC_CONFIG_LEN])
@@ -64,6 +64,7 @@ void pc_config_encode(const pc_config_t *c, uint8_t b[PC_CONFIG_LEN])
     w32(b + 24, c->sensor_timeout_ms);
     w32(b + 28, c->mag_delta_cut);
     memcpy(b + 32, c->nonce, PC_NONCE_LEN);
+    w32(b + 48, c->inputs);
 }
 
 void pc_config_decode(const uint8_t b[PC_CONFIG_LEN], pc_config_t *c)
@@ -79,6 +80,7 @@ void pc_config_decode(const uint8_t b[PC_CONFIG_LEN], pc_config_t *c)
     c->sensor_timeout_ms = r32(b + 24);
     c->mag_delta_cut = r32(b + 28);
     memcpy(c->nonce, b + 32, PC_NONCE_LEN);
+    c->inputs = r32(b + 48);
 }
 
 void pc_status_encode(const pc_status_t *s, uint8_t b[PC_STATUS_LEN])

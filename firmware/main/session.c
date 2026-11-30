@@ -520,7 +520,7 @@ static int serve(tls_t *t)
         return r;
     }
     memcpy(st.config_echo, raw, PC_CONFIG_LEN);
-    if (!pc_config_valid(&cfg)) {
+    if (!pc_config_valid(&cfg) || ((cfg.inputs & PC_INPUT_SWITCH) && !sensor_has_switch())) {
         st.result = PC_STATUS_INVALID_CONFIG;
     } else {
         atomic_store(&s_latched, false);

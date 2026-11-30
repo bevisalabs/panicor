@@ -224,7 +224,9 @@ if arm "$work/other.toml" "$work/d-other.log"; then
     kill "$daemon_pid"
 else
     wait_exit "$daemon_pid" 10
-    [ "$rc" = 2 ] && grep -q "session failed" "$work/device.log" && ok "foreign host identity refused by the device" || { bad "foreign host (rc=$rc)"; tail -5 "$work/d-other.log"; }
+    # refused by the device; a failed authentication is evidence: the service triggers (C34, dry run: rc 3)
+    [ "$rc" = 3 ] && grep -q "session failed" "$work/device.log" && grep -q "arming failed: .*triggering" "$work/d-other.log" \
+        && ok "foreign host identity refused by the device, arming failure triggers" || { bad "foreign host (rc=$rc)"; tail -5 "$work/d-other.log"; }
 fi
 
 # 7b. Same CA, but not the pinned host certificate -> refused by the device's pin check
@@ -245,7 +247,7 @@ if arm "$work/twin.toml" "$work/d-twin.log"; then
 else
     wait_exit "$daemon_pid" 10
     after=$(grep -ac "session failed" "$work/device.log" || true)
-    [ "$rc" = 2 ] && [ "$after" -gt "$before" ] && ok "same-CA host certificate without pin refused by the device" \
+    [ "$rc" = 3 ] && [ "$after" -gt "$before" ] && ok "same-CA host certificate without pin refused by the device, arming failure triggers" \
         || { bad "twin host (rc=$rc)"; tail -5 "$work/d-twin.log"; }
 fi
 

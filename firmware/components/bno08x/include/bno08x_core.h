@@ -59,6 +59,11 @@ int bnoc_standby(bnoc_t *b);
 
 int bnoc_enable_report(bnoc_t *b, uint8_t report_id, uint32_t interval_us);
 
+/* Read FRS record `type` (SH2_FRS_*), at most `cap` words. BNOC_OK with `*n` words (0: the
+ * record is empty), BNOC_BAD_RESPONSE for an unknown type or a device error. Other packets
+ * meanwhile are dropped. */
+int bnoc_frs_read(bnoc_t *b, uint16_t type, uint32_t *words, size_t cap, size_t *n);
+
 #ifdef __cplusplus
 }
 #endif

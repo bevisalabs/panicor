@@ -31,6 +31,8 @@ enum {
     SH2_GRAVITY = 0x06,
     SH2_GAME_ROTATION_VECTOR = 0x08,
     SH2_MAG_UNCAL = 0x0F,
+    SH2_FRS_READ_RESPONSE = 0xF3,
+    SH2_FRS_READ_REQUEST = 0xF4,
     SH2_PRODUCT_ID_RESPONSE = 0xF8,
     SH2_PRODUCT_ID_REQUEST = 0xF9,
     SH2_TIMESTAMP_REBASE = 0xFA,
@@ -38,6 +40,10 @@ enum {
     SH2_GET_FEATURE_RESPONSE = 0xFC,
     SH2_SET_FEATURE = 0xFD,
 };
+
+/* FRS (flash record) types, SH-2 reference manual 1000-3625 section 4.3 */
+#define SH2_FRS_SERIAL_NUMBER 0x4B4Bu /* one word: "a 32-bit number to identify a device" */
+#define SH2_FRS_USER_RECORD 0x74B4u   /* host-writable, up to 64 words */
 
 #define SHTP_EXEC_RESET_COMPLETE 1 /* hub -> host on channel 1 */
 /* host -> hub commands on channel 1 (executable) */
