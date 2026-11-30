@@ -1483,7 +1483,8 @@ flowchart LR
   presentation (effect / protects / costs / recommendation), the remaining commands, rules,
   phases. Supersedes the first proposal (paths only).
   - Steps: the 7 phases in the concept, section 9 (not started).
-  - Open: the concept's section 10 (name, `setup --answers`, dry-run time, removal scope).
+  - Decided (concept section 10): name `panicorctl`, `setup --answers`, dry run recommended
+    (5 min), removal keeps identity and records.
 
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch

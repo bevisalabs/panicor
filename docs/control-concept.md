@@ -97,7 +97,7 @@ flowchart TD
 | 8 | Trigger | Which disk keys (all dm-crypt devices, also ones opened later), page cache measurement (`drop_cache`), power-off routes measured; *Expert:* mode, sync/power-off/retry timings, rescan | all, protect, measured |
 | 9 | Physical access, hardening | One screen per item with effect and cost: suspend block + lid, power button = trigger, Ctrl-Alt-Del = trigger, SysRq, init_on_free (reboot), watchdog, IOMMU/Thunderbolt findings (information) | everything recommended on |
 | 10 | Policies | Hotplug trigger (cost: any USB device powers off), red mode (cost: no boot without the dongle), switch loop (if wired), presence hint (the device belongs to a person present) | off / off / detected |
-| 11 | Dry run | Enables the service in dry run; explains what to do now (use the machine normally, carry it, close the lid); the Overview shows every would-be trigger with its reason and value | recommended: at least a day without a false trigger |
+| 11 | Dry run | Enables the service in dry run; explains what to do now (use the machine normally, carry it, close the lid); the Overview shows every would-be trigger with its reason and value | recommended (not enforced): at least 5 minutes of normal use without a false trigger |
 | 12 | Protect for real | Summary of the active protection and what now powers the machine off; the coordinated power-off is `panicorctl poweroff` / `reboot`; typed `yes` | after a clean dry run |
 
 ## 5. Standard and Expert
@@ -206,10 +206,10 @@ Tests: the UI model is tested without a terminal (as today's `ui.rs` tests): wiz
 resume after each step, defaults written, Standard hides Expert values, weakening changes need
 the confirmation; `setup --answers` in the simulated-device tests and both VMs.
 
-## 10. Open questions
+## 10. Decisions (2026-11-30)
 
-1. Keep the name `panicorctl`, or `panicor` for the application?
-2. `setup --answers`: acceptable as the one command for automation?
-3. Recommended dry-run time before *Protect for real*: a recommendation only (proposed), or
-   enforced?
-4. Should *Maintenance → Remove* also remove identity and records (today: kept)?
+1. The application keeps the name `panicorctl`.
+2. `panicorctl setup --answers FILE` is the one command for automation.
+3. The dry run before *Protect for real* is recommended, not enforced: at least 5 minutes.
+4. *Maintenance → Remove* keeps the identity and the device records (as the package removal
+   does today); the screen says where they are.
