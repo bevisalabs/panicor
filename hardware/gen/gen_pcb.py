@@ -79,8 +79,6 @@ PLACE = {
     # between the module and the plug, then routing and fab.sh (KiCad was not available).
     "J2": (75.0, 50.0, 90, BOTTOM),
     "R12": (66.6, 53.2, 90, BOTTOM),
-    # PROVISIONAL (2026-11-30): EN supervisor next to the EN RC; placed with J2.
-    "U5": (54.0, 47.8, 90, BOTTOM),
 }
 TP_LABELS = {"TP1": "IO9", "TP2": "GND", "TP3": "3V3"}
 

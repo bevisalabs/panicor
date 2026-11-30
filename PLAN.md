@@ -1421,8 +1421,8 @@ flowchart LR
        Software fix (row 19): the brownout interrupt puts the chip into deep sleep instead of
        restarting (PANICOR_BROWNOUT_SLEEP, detector at 2.94 V): 4/4 warm reboots passed, on
        in release builds. Without the GPIO9 resistor: 3/3 (row 20); release image 639344a: pass
-       (row 22). Done in software; the supervisor U5 stays in the design as the hardware
-       safety net (deeper or longer dips).
+       (row 22). Done in software. The supervisor U5 was taken out of the design again (user,
+       2026-11-30: no need for now); a candidate if deeper or longer dips show up.
     8. [x] **Test machine reboot hung in the shutdown hook** (row 16, twice): it stopped between
        "page cache dropped" and "keys wiped": the hook's own code pages, evicted by the cache
        drop, were read back from the suspended root. Fixed: mlockall() first (HISTORY.md);

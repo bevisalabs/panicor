@@ -59,7 +59,7 @@ def two_pin(names=("~", "~")):
     return pins, (-1.016, 2.54, 1.016, -2.54)
 
 
-P, PI, PO, BI, IN, OUT, NC, OC = "passive", "power_in", "power_out", "bidirectional", "input", "output", "no_connect", "open_collector"
+P, PI, PO, BI, IN, OUT, NC = "passive", "power_in", "power_out", "bidirectional", "input", "output", "no_connect"
 
 SYMBOLS = {}
 
@@ -89,7 +89,6 @@ sym("PWR_FLAG", "#FLG", ([(("1", "pwr", PO), 0, -2.54, 90)], (-1.27, 1.27, 1.27,
     show_pin_numbers=False, show_pin_names=False)
 sym("USB_A", "J", box([("1", "VBUS", P), ("2", "D-", P), ("3", "D+", P), ("4", "GND", P), ("SH", "Shield", P)], [], 10.16),
     "USB 2.0 type A plug")
-sym("Supervisor", "U", box([("3", "VCC", PI)], [("2", "~{RESET}", OC), ("1", "GND", PI)], 7.62), "Voltage supervisor, open-drain reset")
 sym("Conn_2", "J", box([("1", "SW", P), ("2", "GND", P)], [], 7.62), "2-pin connector")
 sym("USBLC6", "U", box([("1", "I/O1", P), ("3", "I/O2", P), ("5", "VBUS", P)],
                        [("6", "I/O1", P), ("4", "I/O2", P), ("2", "GND", P)], 10.16),
@@ -176,7 +175,7 @@ PLACE = {
     "J1": (45.72, 66.04, 0), "#FLG01": (25.4, 45.72, 0), "#FLG02": (25.4, 101.6, 0),
     "U2": (99.06, 66.04, 0), "U3": (99.06, 111.76, 0),
     "C1": (78.74, 139.7, 0), "C2": (91.44, 139.7, 0), "C3": (104.14, 139.7, 0), "C4": (116.84, 139.7, 0),
-    "R1": (78.74, 172.72, 0), "C5": (91.44, 172.72, 0), "U5": (116.84, 172.72, 0),
+    "R1": (78.74, 172.72, 0), "C5": (91.44, 172.72, 0),
     "U1": (198.12, 116.84, 0),
     "U4": (330.2, 88.9, 0),
     "C6": (284.48, 152.4, 0), "C7": (297.18, 152.4, 0), "C8": (309.88, 152.4, 0),
