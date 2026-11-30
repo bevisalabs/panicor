@@ -26,4 +26,6 @@ d 0700 etc/panicor
 f 0600 "$host/config/panicor.example.toml" etc/panicor/panicor.toml.example
 f 0644 "$host/systemd/99-panicor.rules" usr/share/panicor/99-panicor.rules.example
 f 0644 "$host/../README.md" usr/share/doc/panicor/README.md
+f 0644 "$host/../LICENSE" usr/share/licenses/panicor/LICENSE
+f 0644 "$host/pkg/copyright" usr/share/doc/panicor/copyright
 f 0644 "$host/../docs/hardening.md" usr/share/doc/panicor/hardening.md

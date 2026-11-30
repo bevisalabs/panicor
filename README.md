@@ -139,3 +139,17 @@ Ctrl-Alt-Del trigger** (key wipe and power-off within milliseconds): both are ph
 and on laptops a tap and a hold of the power button look the same to the system, while a hold
 ends in the machine's own power cut after about 4 s with the keys in RAM. Suspend is blocked while armed
 (also the lid), and a suspend that starts anyway triggers. A shutdown that bypasses all of that triggers too. Details: [docs/hardening.md](docs/hardening.md).
+
+## License
+
+Copyright (C) 2026 The panicor authors.
+
+panicor (host tools, firmware, hardware design and documentation) is free software: you can
+redistribute it and/or modify it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the License, or (at your option)
+any later version. It is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR
+PURPOSE. See [LICENSE](LICENSE).
+
+Exception: the KiCad footprints in `hardware/lib/panicor.pretty/` keep their CC-BY-SA 4.0
+license with the KiCad library exception ([hardware/lib/LICENSE.md](hardware/lib/LICENSE.md)).
