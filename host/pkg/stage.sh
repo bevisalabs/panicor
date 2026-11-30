@@ -17,6 +17,8 @@ f 0644 "$host/systemd/panicord.service" usr/lib/systemd/system/panicord.service
 f 0644 "$host/systemd/panicor-ctrl-alt-del.service" usr/lib/systemd/system/panicor-ctrl-alt-del.service
 f 0755 "$host/systemd/panicor-shutdown-hook" usr/lib/systemd/system-shutdown/panicor
 f 0644 "$host/systemd/system.conf.d-panicor.conf" usr/lib/systemd/system.conf.d/panicor.conf
+f 0644 "$host/systemd/logind.conf.d-panicor.conf" usr/lib/systemd/logind.conf.d/50-panicor.conf
+f 0755 "$host/systemd/panicor-sleep-hook" usr/lib/systemd/system-sleep/panicor
 # overrides systemd's ctrl-alt-del.target; deliberately not a conffile: removing the package
 # must give Ctrl-Alt-Del back to systemd
 f 0644 "$host/systemd/ctrl-alt-del.target" etc/systemd/system/ctrl-alt-del.target

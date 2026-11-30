@@ -1431,6 +1431,21 @@ flowchart LR
   - Open: which distribution the test machine runs; SSH access for running the tests from
     here (optional).
 
+- [ ] C36. **Suspend and the power button while armed** (requested 2026-11-30 after the
+  test-machine lid and power-button tests). Goal: an armed machine never sleeps with the keys in
+  RAM, and holding the power button wipes the keys before the hardware cuts the power.
+  - Steps:
+    1. [x] `system.inhibit_suspend = true` by default.
+    2. [x] The package installs `LidSwitchIgnoreInhibited=no` (logind drop-in in
+       /usr/lib/systemd/logind.conf.d; it only acts while a block is held, i.e. while armed).
+    3. [x] A suspend that starts while armed despite the block (`systemctl suspend -i`)
+       triggers: a systemd-sleep hook (`panicorctl sleep-hook pre`) asks panicord over the
+       control socket (`suspend`) and waits; panicord fires (reason "suspend while armed").
+    4. [x] Power button: released within 1 s = coordinated power-off (as now); still held after
+       1 s = trigger (reason "power button held"), before the controller cuts the power (~4 s).
+    5. [x] Tests (press tracker, ctl suspend in the simulated-device tests), docs, runbook.
+    6. [ ] On the test machine: long press, `systemctl suspend -i` while armed (dry run).
+
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
       (check-in within an interval while armed, warning, grace period, then coordinated

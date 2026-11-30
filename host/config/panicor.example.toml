@@ -77,9 +77,10 @@ rescan_ms = 1000
 on_hotplug = false
 
 [system]
-# Block suspend while armed (systemd-logind inhibitor). Suspend otherwise leaves the machine
-# unprotected and the resume triggers a power off.
-inhibit_suspend = false
+# Block suspend while armed (systemd-logind inhibitor; the package makes the lid switch respect
+# it). A sleeping machine keeps the disk keys in RAM. A suspend that starts anyway while armed
+# (`systemctl suspend -i`) triggers, through the package's systemd-sleep hook.
+inhibit_suspend = true
 # Red mode: every failed arming triggers, also a missing dongle at boot (otherwise only
 # failures that point to an attack do). Recovery: boot with systemd.mask=panicord.service.
 red_mode = false

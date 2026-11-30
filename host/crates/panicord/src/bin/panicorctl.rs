@@ -82,6 +82,9 @@ fn main() -> ExitCode {
         }
         ["tune", rest @ ..] => tune(rest),
         ["shutdown-hook", action] => shutdown_hook(action),
+        // systemd-sleep: "pre" before every suspend/hibernate (PLAN.md C36)
+        ["sleep-hook", "pre", ..] => sleep_hook(),
+        ["sleep-hook", ..] => ExitCode::SUCCESS,
         // systemd 262+ passes the action only in the environment
         ["shutdown-hook"] => shutdown_hook(&std::env::var("X_SYSTEMD_SHUTDOWN").unwrap_or_default()),
         _ => usage(),
@@ -249,6 +252,21 @@ fn hook_action(arg: &str) -> String {
                 .filter(|_| shutdown)
         })
         .unwrap_or_default()
+}
+
+/// A suspend is starting: while panicord is armed it triggers (the keys must not stay in RAM
+/// while the machine sleeps). Waits for the trigger, so the suspend does not go ahead first;
+/// for real the machine is off before the reply.
+fn sleep_hook() -> ExitCode {
+    let dir = panicord::config::Config::load(&config_arg(&[]))
+        .map(|c| c.system.state_dir)
+        .unwrap_or_else(|_| STATE_DIR.into());
+    let mut k = OpenOptions::new().write(true).open("/dev/kmsg").ok();
+    match ctl::request_within(&dir, "suspend", ctl::SUSPEND_WAIT + std::time::Duration::from_secs(2)).as_deref() {
+        None | Some("disarmed") => {}
+        Some(r) => kmsg(&mut k, &format!("suspend while armed: {r}")),
+    }
+    ExitCode::SUCCESS
 }
 
 fn shutdown_hook(action: &str) -> ExitCode {

@@ -83,6 +83,8 @@ struct State {
     confirmed: Option<(Kind, Instant)>,
     /// The link as panicord sees it (`link` request, PLAN.md C34 #8): `key=value` pairs.
     link: String,
+    /// A suspend started while armed (`suspend` request from the systemd-sleep hook, C36).
+    suspend: bool,
 }
 
 pub struct Coordination {
@@ -124,6 +126,11 @@ impl Coordination {
                 crate::log::warn(&format!("announced {} did not follow within {ANNOUNCE_TTL:?}: dropped", kind.as_str()));
             }
         });
+    }
+
+    /// Whether the sleep hook reported a suspend while armed (the armed loop triggers on it).
+    pub fn suspend_requested(&self) -> bool {
+        self.lock().suspend
     }
 
     pub fn set_link(&self, line: String) {
@@ -192,6 +199,9 @@ impl Drop for Server {
     }
 }
 
+/// How long the sleep hook's request waits for the trigger.
+pub const SUSPEND_WAIT: Duration = Duration::from_secs(5);
+
 fn handle(mut c: UnixStream, coord: &Arc<Coordination>, armed: &AtomicBool, allowed_uid: u32) -> io::Result<()> {
     c.set_read_timeout(Some(Duration::from_secs(2)))?;
     let uid = peer_uid(&c)?;
@@ -204,6 +214,19 @@ fn handle(mut c: UnixStream, coord: &Arc<Coordination>, armed: &AtomicBool, allo
         }
         ["status"] => if armed.load(Ordering::SeqCst) { "armed" } else { "disarmed" }.into(),
         ["link"] => coord.link(),
+        // systemd-sleep's hook (C36): a suspend is starting. While armed that triggers; the
+        // reply comes once panicord is no longer armed (for real the machine is off by then),
+        // so the hook holds the suspend until the trigger ran.
+        ["suspend"] if !armed.load(Ordering::SeqCst) => "disarmed".into(),
+        ["suspend"] => {
+            crate::log::warn("a suspend is starting while armed (sleep hook)");
+            coord.lock().suspend = true;
+            let end = Instant::now() + SUSPEND_WAIT;
+            while armed.load(Ordering::SeqCst) && Instant::now() < end {
+                thread::sleep(Duration::from_millis(10));
+            }
+            if armed.load(Ordering::SeqCst) { "still armed".into() } else { "triggered".into() }
+        }
         ["announce", k] => match Kind::parse(k) {
             Some(_) if !armed.load(Ordering::SeqCst) => "disarmed".into(),
             Some(kind) => {
@@ -220,8 +243,13 @@ fn handle(mut c: UnixStream, coord: &Arc<Coordination>, armed: &AtomicBool, allo
 
 /// Client side (panicorctl): one request, one reply line. None if panicord is not listening.
 pub fn request(dir: &Path, line: &str) -> Option<String> {
+    request_within(dir, line, Duration::from_secs(3))
+}
+
+/// The same with its own wait for the reply (`suspend` waits for the trigger).
+pub fn request_within(dir: &Path, line: &str, wait: Duration) -> Option<String> {
     let mut c = UnixStream::connect(dir.join(SOCKET)).ok()?;
-    c.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
+    c.set_read_timeout(Some(wait)).ok()?;
     writeln!(c, "{line}").ok()?;
     let mut reply = String::new();
     BufReader::new(&c).read_line(&mut reply).ok()?;

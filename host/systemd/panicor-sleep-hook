@@ -1,0 +1,10 @@
+#!/bin/sh
+# panicor (PLAN.md C36): systemd-sleep runs this before every suspend/hibernate ($1 = pre).
+# While panicord is armed a suspend must not happen (the keys would stay in RAM): the inhibitor
+# blocks ordinary requests, this catches the ones that ignore it (`systemctl suspend -i`).
+# panicorctl asks panicord to trigger and waits; without an armed panicord it returns at once.
+[ "$1" = pre ] || exit 0
+for p in /usr/bin/panicorctl /usr/local/bin/panicorctl; do
+    [ -x "$p" ] && exec "$p" sleep-hook "$1" "${2:-}"
+done
+exit 0

@@ -256,6 +256,30 @@ fn coordinated_reboot_disarms_on_stop() {
     assert_eq!(n, 0, "no power off");
 }
 
+/// PLAN.md C36: the systemd-sleep hook reports a suspend while armed; panicord triggers, and the
+/// hook's request is answered only after that (the suspend must not go ahead first).
+#[test]
+fn a_suspend_while_armed_triggers_before_the_hook_returns() {
+    let name = "suspend-hook";
+    let r = armed(name);
+    settle(&r);
+    let reply = ctl::request_within(&state_dir(name), "suspend", Duration::from_secs(8));
+    assert_eq!(reply.as_deref(), Some("triggered"));
+    let (res, n) = outcome(r);
+    assert_eq!(res.unwrap(), Outcome::Triggered(Reason::Suspend));
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn a_suspend_while_disarmed_goes_ahead() {
+    let name = "suspend-disarmed";
+    let r = armed(name);
+    r.stop.store(true, Ordering::SeqCst);
+    assert_eq!(outcome(r).0.unwrap(), Outcome::Stopped);
+    // the socket is gone with the daemon: the hook gets no answer and lets the suspend run
+    assert_eq!(ctl::request_within(&state_dir(name), "suspend", Duration::from_secs(1)), None);
+}
+
 #[test]
 fn announced_reboot_but_a_power_off_runs_triggers() {
     let r = armed("coord-mismatch");

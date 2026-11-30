@@ -12,7 +12,7 @@ triggers at once.
 | # | Vector | Status | Decided by |
 |---|---|---|---|
 | 1 | Hard power cut (plug, 4 s power-button press, battery), then cold boot | **not covered** (warnings only) | `checks.rs` (SME/TME, MOR warnings); the trigger never runs |
-| 2 | Lid close / suspend, then carry the machine off with keys in RAM | **not covered by default** | `inhibit_suspend = false`; the monitor fires only on resume |
+| 2 | Lid close / suspend, then carry the machine off with keys in RAM | covered since C36 (2026-11-30) | `inhibit_suspend = true` by default, the package makes the lid respect the block, a suspend that ignores it triggers (systemd-sleep hook) |
 | 3 | Offline dongle surgery: BNO085 replaced by an emulator, mesh ends bridged | **not covered** (TODO-SEC 2, 3) | mesh on In2.Cu only; `tamper.c` checks digital continuity |
 | 4 | Magnet placed before arming saturates the magnetometer: the mag check is blind, slow translation passes | **not covered** | `pc_detect.c` compares against the baseline only, no range/saturation check |
 | 5 | Opening the case / clamping without moving the chassis (DIMM pull, probes) | **not covered** | the dongle senses chassis motion only |

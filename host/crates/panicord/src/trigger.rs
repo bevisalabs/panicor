@@ -53,6 +53,10 @@ pub enum Reason {
     Lag = 19,
     /// A USB, Thunderbolt or PCI device appeared while armed.
     Hotplug = 20,
+    /// A suspend started while armed despite the inhibitor (PLAN.md C36).
+    Suspend = 21,
+    /// The power button held for longer than `powerkey::HOLD` while armed.
+    PowerKeyHeld = 22,
 }
 
 impl Reason {
@@ -78,6 +82,8 @@ impl Reason {
             Self::Frozen => "sensor values frozen",
             Self::Lag => "telemetry lags behind the device clock",
             Self::Hotplug => "device plugged in while armed",
+            Self::Suspend => "suspend started while armed",
+            Self::PowerKeyHeld => "power button held while armed (a power cut in progress)",
         }
     }
 
@@ -103,6 +109,8 @@ impl Reason {
             18 => Self::Frozen,
             19 => Self::Lag,
             20 => Self::Hotplug,
+            21 => Self::Suspend,
+            22 => Self::PowerKeyHeld,
             _ => return None,
         })
     }

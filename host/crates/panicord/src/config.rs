@@ -213,7 +213,8 @@ impl Default for Trigger {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct System {
-    /// Hold a systemd-logind block inhibitor for sleep while armed.
+    /// Hold a systemd-logind block inhibitor for sleep while armed (default on, PLAN.md C36: a
+    /// sleeping machine keeps the keys in RAM).
     pub inhibit_suspend: bool,
     /// Red mode (PLAN.md C34): every failed arming triggers, also "no dongle" at boot.
     /// Recovery: boot with `systemd.mask=panicord.service`.
@@ -236,7 +237,7 @@ pub struct System {
 impl Default for System {
     fn default() -> Self {
         Self {
-            inhibit_suspend: false,
+            inhibit_suspend: true,
             red_mode: false,
             mlock: true,
             state_dir: "/run/panicor".into(),
@@ -395,7 +396,7 @@ mod tests {
         let c = Config::parse(MINIMAL).unwrap();
         assert!(c.dry_run, "dry_run must default to true");
         assert_eq!(c.trigger.dm_crypt, DmCrypt::All);
-        assert!(!c.system.inhibit_suspend);
+        assert!(c.system.inhibit_suspend, "a sleeping machine keeps the keys in RAM (C36)");
     }
 
     #[test]

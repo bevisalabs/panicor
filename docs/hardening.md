@@ -260,7 +260,10 @@ the power cut, without decay.
   systemd 262 passes nothing, from PID 1's command line (`systemd-shutdown VERB`).
 - Caught paths while armed: logind block inhibitor (root's interactive `systemctl reboot` and
   the desktop are refused with a pointer to panicorctl), the power button (panicord reads the
-  input device, logind leaves it alone), Ctrl-Alt-Del (`ctrl-alt-del.target` runs
+  input device, logind leaves it alone: released within 1 s = coordinated power-off, still held
+  after 1 s = trigger, before the controller's hard cut at ~4 s; C36), suspend (blocked by
+  default, the lid switch respects the block through the package's logind drop-in, a suspend
+  that ignores the block triggers through the systemd-sleep hook; C36), Ctrl-Alt-Del (`ctrl-alt-del.target` runs
   `panicorctl ctrl-alt-del`: armed = power-off, otherwise reboot; `CtrlAltDelBurstAction=none`).
   Not catchable: Alt+SysRq+B (`--check` warns if `kernel.sysrq` allows it; Debian's default
   438 does).

@@ -433,12 +433,23 @@ fn run_inner(
     // Coordinated reboot/power-off: the button and panicorctl announce, systemd confirms.
     let power_key = deps.power_key
         && match crate::powerkey::watch({
-            let (coord, armed) = (coord.clone(), armed.clone());
-            move || {
-                if armed.load(Ordering::SeqCst) {
-                    log::warn("power button while armed: coordinated power-off");
-                    coord.announce(crate::ctl::Kind::Poweroff);
-                    let _ = crate::ctl::start_shutdown(crate::ctl::Kind::Poweroff).stdin(std::process::Stdio::null()).spawn();
+            let (coord, armed, trigger) = (coord.clone(), armed.clone(), trigger.clone());
+            move |press| {
+                if !armed.load(Ordering::SeqCst) {
+                    return;
+                }
+                match press {
+                    crate::powerkey::Press::Short => {
+                        log::warn("power button while armed: coordinated power-off");
+                        coord.announce(crate::ctl::Kind::Poweroff);
+                        let _ = crate::ctl::start_shutdown(crate::ctl::Kind::Poweroff).stdin(std::process::Stdio::null()).spawn();
+                    }
+                    // Someone holds the button to cut the power (the controller does after
+                    // ~4 s, the keys still in RAM): wipe and power off first (PLAN.md C36).
+                    crate::powerkey::Press::Held => {
+                        log::warn("power button held while armed: triggering");
+                        trigger.fire(Reason::PowerKeyHeld);
+                    }
                 }
             }
         }) {
@@ -527,6 +538,10 @@ fn run_inner(
         if coord.confirmed().is_some_and(|(_, since)| since.elapsed() > cap) {
             log::warn("coordinated shutdown takes too long (system.shutdown_cap_s)");
             return fire(Reason::ShutdownTimeout);
+        }
+        if coord.suspend_requested() {
+            log::warn("suspend started while armed: triggering");
+            return fire(Reason::Suspend);
         }
         if let Some(r) = trigger.fired() {
             // The monitor thread fired (timeout): wait for the power-off like any caller (for
