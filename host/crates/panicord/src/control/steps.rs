@@ -43,6 +43,8 @@ pub enum Action {
     Calibrate,
     Tune,
     Text,
+    /// The setup wizard (docs/control-concept.md §4).
+    Wizard,
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +69,9 @@ pub const SECTIONS: [&str; 10] = ["Overview", "Device", "Configuration", "Detect
 fn step(key: &str, section: &'static str, title: impl Into<String>, state: State, explain: impl Into<String>, command: impl Into<String>, action: Action) -> Step {
     Step { key: key.into(), section, title: title.into(), state, explain: explain.into(), command: command.into(), action, danger: None, expert: false }
 }
+
+/// A new panicor.toml: everything at its default (docs/control-concept.md §3), dry run.
+pub const MINIMAL_CONFIG: &str = "# panicord configuration, written by panicorctl. Every value left out has its default;\n# /etc/panicor/panicor.toml.example lists them all. panicorctl shows and changes them.\ndry_run = true\n";
 
 pub fn sysrq_table() -> String {
     let mut s = String::from(
@@ -134,9 +139,9 @@ pub fn build(f: &Facts, env: &Env) -> Vec<Step> {
 
     // Configuration
     let have_cfg = f.config_text.is_some();
-    v.push(step("create_config", "Configuration", "Create panicor.toml from the template", if have_cfg { State::Done } else { State::Open },
-        "Copies /etc/panicor/panicor.toml.example (0600); enrolment fills in device and PKI.",
-        "cp /etc/panicor/panicor.toml.example /etc/panicor/panicor.toml", Action::CreateConfig));
+    v.push(step("create_config", "Configuration", "Create panicor.toml (every value at its default)", if have_cfg { State::Done } else { State::Open },
+        "Writes /etc/panicor/panicor.toml (0600) with dry_run = true; every other value keeps its default until you set it (the wizard or the settings below). /etc/panicor/panicor.toml.example lists them all.",
+        "printf 'dry_run = true\\n' > /etc/panicor/panicor.toml", Action::CreateConfig));
     if let Some(c) = &f.config {
         if c.dry_run {
             let s = SETTINGS.iter().find(|s| s.key == "dry_run").unwrap();
@@ -278,6 +283,12 @@ pub fn build(f: &Facts, env: &Env) -> Vec<Step> {
     v.push(step("ref_ram", "Reference", "What stays in RAM", State::Info,
         "Measured in the VMs (docs/hardening.md): the trigger and the shutdown hook remove the disk key. Decrypted file contents in the page cache are removed only with init_on_free=1 and page-cache emptying; data written but not yet on disk always stays. Process memory of programs still running at the power cut stays until the RAM decays (seconds to minutes; memory encryption TME/SME makes it useless).",
         "", Action::Text));
+    // the wizard, from the state of all the other steps
+    let open = super::wizard::open_count(f, env, &v);
+    v.push(step("wizard", "Configuration", if open == 0 { "Setup wizard (all steps done)".to_string() } else { format!("Setup wizard ({open} of {} steps open)", super::wizard::ALL.len()) },
+        if open == 0 { State::Info } else { State::Open },
+        "Walks through the setup in twelve steps, with the recommendation for this machine preselected; resumes at the first open step.",
+        "panicorctl", Action::Wizard));
     // section order (a stable sort keeps the order inside a section)
     v.sort_by_key(|s| SECTIONS.iter().position(|n| *n == s.section).unwrap_or(SECTIONS.len()));
     v
@@ -299,7 +310,7 @@ pub struct Io<'a> {
 }
 
 impl Io<'_> {
-    fn ask(&mut self, q: &str) -> io::Result<String> {
+    pub fn ask(&mut self, q: &str) -> io::Result<String> {
         write!(self.out, "{q}")?;
         self.out.flush()?;
         let mut l = String::new();
@@ -309,11 +320,11 @@ impl Io<'_> {
         Ok(l.trim().to_string())
     }
 
-    fn yes(&mut self, q: &str) -> io::Result<bool> {
+    pub fn yes(&mut self, q: &str) -> io::Result<bool> {
         Ok(matches!(self.ask(&format!("{q} [y/N] "))?.as_str(), "y" | "Y" | "yes"))
     }
 
-    fn apply(&mut self, c: &Change) -> Result<bool, String> {
+    pub fn apply(&mut self, c: &Change) -> Result<bool, String> {
         write!(self.out, "{}", c.describe()).map_err(|e| e.to_string())?;
         if !self.yes("Write this?").map_err(|e| e.to_string())? {
             writeln!(self.out, "unchanged").ok();
@@ -366,6 +377,7 @@ pub fn run(s: &Step, env: &Env, f: &Facts, io: &mut Io) -> Result<String, String
     }
     let restart_note = "panicord reads panicor.toml at start: Service → Restart applies it (a clean disarm and re-arming)";
     match &s.action {
+        Action::Wizard => super::wizard::run(env, io, None),
         Action::Text => {
             writeln!(io.out, "{}", s.explain).ok();
             Ok(String::new())
@@ -412,12 +424,11 @@ pub fn run(s: &Step, env: &Env, f: &Facts, io: &mut Io) -> Result<String, String
             run_cmd(io, &["panicor-provision".into(), "reconfirm".into(), "--dir".into(), "/etc/panicor".into(), "--port".into(), port])
         }
         Action::CreateConfig => {
-            let t = fs::read_to_string(env.path("/etc/panicor/panicor.toml.example")).map_err(|e| format!("template: {e} (install the package)"))?;
             if env.config.exists() {
                 return Err(format!("{} exists already", env.config.display()));
             }
-            edit::write_atomic(&env.config, &t, 0o600)?;
-            Ok(format!("created {} (enrolment fills in device and PKI)", env.config.display()))
+            edit::write_atomic(&env.config, MINIMAL_CONFIG, 0o600)?;
+            Ok(format!("created {} (every value at its default)", env.config.display()))
         }
         Action::Set(st) => {
             let cur = f.config.as_ref().map(|c| (st.get)(c)).unwrap_or_default();
@@ -562,8 +573,7 @@ fn enroll(env: &Env, io: &mut Io) -> Result<String, String> {
         return Err("enrolment failed".into());
     }
     if !env.config.exists() {
-        let t = fs::read_to_string(env.path("/etc/panicor/panicor.toml.example")).map_err(|e| e.to_string())?;
-        edit::write_atomic(&env.config, &t, 0o600)?;
+        edit::write_atomic(&env.config, MINIMAL_CONFIG, 0o600)?;
     }
     // the snippet: TOML lines between the two markers
     let snippet: Vec<&str> = text

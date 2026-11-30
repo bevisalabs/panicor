@@ -27,15 +27,14 @@ struct Ui {
 }
 
 /// UI preferences only, never security settings (docs/control-concept.md §2).
-const PREFS: &str = "/etc/panicor/control.toml";
+const PREFS: &str = super::prefs::PATH;
 
 pub fn expert_level(env: &Env) -> bool {
-    env.read(PREFS).is_some_and(|t| t.lines().any(|l| l.split('#').next().unwrap_or("").replace(' ', "") == "level=\"expert\""))
+    super::prefs::get(env, "level").as_deref() == Some("expert")
 }
 
 pub fn set_expert_level(path: &std::path::Path, on: bool) -> Result<(), String> {
-    let text = format!("# panicorctl preferences (UI only)\nlevel = \"{}\"\n", if on { "expert" } else { "standard" });
-    super::edit::write_atomic(path, &text, 0o600)
+    super::prefs::set(path, "level", if on { "expert" } else { "standard" })
 }
 
 const GREEN: &str = "\x1b[32m";
@@ -392,6 +391,15 @@ fn full_screen(env: &Env) -> io::Result<()> {
 
 /// Numbered menus on stdin/stdout (`--lines`, small or dumb terminals, scripted tests).
 pub fn lines(env: &Env, input: &mut ChanInput, out: &mut dyn Write) -> io::Result<()> {
+    // an incomplete setup starts with the wizard (docs/control-concept.md §2)
+    let f = facts::gather(env);
+    if !super::wizard::complete(&f, env, &steps::build(&f, env)) {
+        let rx = input.receiver();
+        match super::wizard::run(env, &mut Io { input, out, lines: Some(rx) }, None) {
+            Ok(m) => writeln!(out, "{m}")?,
+            Err(e) => writeln!(out, "setup: {e}")?,
+        }
+    }
     loop {
         let f = facts::gather(env);
         let expert = expert_level(env);
@@ -481,6 +489,24 @@ pub fn control(env: &Env, line_mode: bool) -> io::Result<()> {
     }
     if dumb || small {
         return lines_on_stdin(env);
+    }
+    // an incomplete setup starts with the wizard (docs/control-concept.md §2)
+    let f = facts::gather(env);
+    if !super::wizard::complete(&f, env, &steps::build(&f, env)) {
+        let stdin = io::stdin();
+        let mut input = stdin.lock();
+        let mut out = io::stdout();
+        match super::wizard::run(env, &mut Io { input: &mut input, out: &mut out, lines: None }, None) {
+            Ok(m) => println!("{m}"),
+            Err(e) => println!("setup: {e}"),
+        }
+        let mut l = String::new();
+        print!("Enter opens the overview, q quits: ");
+        io::Write::flush(&mut out)?;
+        input.read_line(&mut l)?;
+        if l.trim() == "q" {
+            return Ok(());
+        }
     }
     full_screen(env)
 }
@@ -589,10 +615,12 @@ mod tests {
     #[test]
     fn line_menus_run_a_step_by_key() {
         let (root, env) = fake("lines");
-        let rx = super::super::tune::input_lines(io::Cursor::new(b"set:trigger.retry_ms\n900\nyes\ny\nq\n".to_vec()));
+        let rx = super::super::tune::input_lines(io::Cursor::new(b"\nq\nset:trigger.retry_ms\n900\nyes\ny\nq\n".to_vec()));
         let mut out = Vec::new();
         lines(&env, &mut ChanInput::new(&rx), &mut out).unwrap();
         let o = String::from_utf8(out).unwrap();
+        // an incomplete setup opens the wizard first (left with q after the system check)
+        assert!(o.contains("1/12 System check") && o.contains("setup step(s) still open"), "{o}");
         assert!(o.contains("Recommended:") && o.contains("+ retry_ms = 900"), "{o}");
         assert!(fs::read_to_string(&env.config).unwrap().contains("retry_ms = 900"));
         fs::remove_dir_all(&root).unwrap();
@@ -604,7 +632,7 @@ mod tests {
     #[test]
     fn line_menus_hand_their_input_to_the_tuning_step() {
         let (root, env) = fake("lines-tune");
-        let rx = super::super::tune::input_lines(io::Cursor::new(b"tune\nq\nn\nq\n".to_vec()));
+        let rx = super::super::tune::input_lines(io::Cursor::new(b"\nq\ntune\nq\nn\nq\n".to_vec()));
         let (tx, done) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut out = Vec::new();

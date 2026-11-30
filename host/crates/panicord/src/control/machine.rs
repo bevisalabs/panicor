@@ -22,6 +22,15 @@ impl Chassis {
         }
     }
 
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "laptop" => Some(Self::Laptop),
+            "desktop" => Some(Self::Desktop),
+            "server" => Some(Self::Server),
+            _ => None,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Laptop => "laptop",
@@ -34,7 +43,10 @@ impl Chassis {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Machine {
+    /// The profile the recommendations use: the detected one, or the owner's correction.
     pub chassis: Chassis,
+    /// What the hardware says.
+    pub detected: Chassis,
     /// The raw DMI chassis type, for the "why" texts.
     pub chassis_type: Option<u32>,
     pub battery: bool,
@@ -53,18 +65,26 @@ impl Machine {
         if chassis == Chassis::Unknown && battery {
             chassis = Chassis::Laptop;
         }
+        let detected = chassis;
+        // the owner's correction (wizard step "Machine profile")
+        if let Some(p) = super::prefs::get(env, "profile").and_then(|p| Chassis::parse(&p)) {
+            chassis = p;
+        }
         let watchdog = (0..4).map(|i| format!("/dev/watchdog{i}")).find(|p| env.path(p).exists());
         let init_on_free = env.read("/proc/cmdline").is_some_and(|c| c.split_whitespace().any(|w| w == "init_on_free=1"));
-        Self { chassis, chassis_type, battery, watchdog, init_on_free }
+        Self { chassis, detected, chassis_type, battery, watchdog, init_on_free }
     }
 
     /// A machine for tests and for rendering without a system.
     pub fn plain(chassis: Chassis) -> Self {
-        Self { chassis, chassis_type: None, battery: chassis == Chassis::Laptop, watchdog: None, init_on_free: false }
+        Self { chassis, detected: chassis, chassis_type: None, battery: chassis == Chassis::Laptop, watchdog: None, init_on_free: false }
     }
 
     /// "laptop (DMI chassis type 10)".
     pub fn describe(&self) -> String {
+        if self.chassis != self.detected {
+            return format!("{} (set by you; detected: {})", self.chassis.as_str(), self.detected.as_str());
+        }
         match self.chassis_type {
             Some(t) => format!("{} (DMI chassis type {t})", self.chassis.as_str()),
             None if self.battery => format!("{} (battery present)", self.chassis.as_str()),

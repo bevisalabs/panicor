@@ -33,7 +33,8 @@ const OTHER_HOOKS_MS: u64 = 1000;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: panicorctl reboot | poweroff | status [--json] [--config PATH] | control [--lines] [--config PATH]\n       \
+        "usage: panicorctl                 setup (wizard) and control of panicor (root; read-only without)\n       \
+         panicorctl reboot | poweroff | status [--json] [--config PATH] | control [--lines] [--config PATH]\n       \
          panicorctl tune [--config PATH] [--lines] [--seconds N] [--margin M] [--adopt] [--state-dir DIR]\n       \
          panicorctl ctrl-alt-del | shutdown-hook ACTION   (used by systemd)"
     );
@@ -45,6 +46,17 @@ fn config_arg(args: &[&str]) -> std::path::PathBuf {
         .find(|w| w[0] == "--config")
         .map(|w| w[1].into())
         .unwrap_or_else(|| "/etc/panicor/panicor.toml".into())
+}
+
+fn control(rest: &[&str]) -> ExitCode {
+    let env = panicord::control::facts::Env::system(config_arg(rest));
+    match panicord::control::ui::control(&env, rest.contains(&"--lines")) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("panicorctl control: {e}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -67,19 +79,21 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        // the application (docs/control-concept.md §2): the wizard while the setup is
+        // incomplete, the dashboard afterwards; without root a read-only overview
+        [] if !is_root() => {
+            let env = panicord::control::facts::Env::system(config_arg(&[]));
+            print!("{}", panicord::control::facts::text(&panicord::control::facts::gather(&env)));
+            eprintln!("\n(read-only: run panicorctl as root to set up and change panicor)");
+            ExitCode::SUCCESS
+        }
+        [] => control(&[]),
         ["control", rest @ ..] => {
             if !is_root() {
                 eprintln!("panicorctl control changes system files and reads /etc/panicor: run it as root (panicorctl status works without)");
                 return ExitCode::from(1);
             }
-            let env = panicord::control::facts::Env::system(config_arg(rest));
-            match panicord::control::ui::control(&env, rest.contains(&"--lines")) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(e) => {
-                    eprintln!("panicorctl control: {e}");
-                    ExitCode::from(1)
-                }
-            }
+            control(rest)
         }
         ["tune", rest @ ..] => tune(rest),
         ["shutdown-hook", action] => shutdown_hook(action),

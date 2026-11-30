@@ -40,6 +40,9 @@ flowchart TD
 - **Setup complete** = identity present, a dongle enrolled, `panicor.toml` present and valid,
   the service enabled. The wizard's progress is derived from the system each time (no separate
   state file), so an interrupted wizard simply resumes, and changes made by hand are respected.
+  A decision step is done when its Standard values are written explicitly in `panicor.toml`
+  (accepting a recommendation writes it; skipping leaves the key out, the default applies and
+  the step stays open). A new `panicor.toml` therefore holds only `dry_run = true`.
 - **Terminal:** full screen on a TTY; on anything else (`--lines`, SSH without a TTY, a log)
   the same content line by line with numbered choices. Both render the same model.
 - **Level:** chosen in the wizard's first step, switchable anytime (key **x**); remembered in

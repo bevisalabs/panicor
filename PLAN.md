@@ -1494,7 +1494,13 @@ flowchart LR
        cards in their sections (new section Physical access); Standard/Expert (x, remembered
        in /etc/panicor/control.toml; changed Expert values stay visible, marked); a change
        that lowers protection needs a typed yes.
-    3. [ ] Wizard, machine profile, resume.
+    3. [x] Wizard (`control/wizard.rs`): the twelve steps, progress read from the system
+       (decision step done = its Standard values written in panicor.toml), Enter = the
+       recommendation, s/b/q, several values written in one confirmed change, a weaker
+       choice than recommended needs yes; machine profile correctable (`control/prefs.rs`,
+       control.toml); `panicorctl` without arguments = control (read-only without root), an
+       incomplete setup opens the wizard first; Overview step "Setup wizard (n open)"; a new
+       panicor.toml holds only `dry_run = true`.
     4. [ ] Device operations in panicorctl; panicor-provision binary removed.
     5. [ ] Events, Maintenance (kit export/import, removal).
     6. [ ] `panicorctl setup --answers`; VM tests and the kit use it.
