@@ -8,6 +8,8 @@
 
 #include "board.h"
 #include "esp_log.h"
+#include "esp_brownout.h"
+#include "esp_sleep.h"
 #include "hostlog.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
@@ -154,9 +156,27 @@ static void link_task(void *arg)
     }
 }
 
+#if CONFIG_PANICOR_BROWNOUT_SLEEP
+/* Brownout interrupt (IRAM, interrupt context): sleep through the dip instead of restarting,
+ * see PANICOR_BROWNOUT_SLEEP. esp_deep_sleep_start() does not return; the timer wake-up was
+ * set at boot. */
+static void IRAM_ATTR on_brownout(void)
+{
+    ESP_DRAM_LOGE(TAG, "brownout: deep sleep for %d ms", CONFIG_PANICOR_BROWNOUT_SLEEP_MS);
+    esp_deep_sleep_start();
+}
+#endif
+
 void app_main(void)
 {
     hostlog_init(); /* first: every later log line also goes to the host (PLAN.md C31) */
+#if CONFIG_PANICOR_BROWNOUT_SLEEP
+    if (esp_reset_reason() == ESP_RST_DEEPSLEEP) {
+        ESP_LOGW(TAG, "woke from the brownout deep sleep");
+    }
+    esp_sleep_enable_timer_wakeup((uint64_t)CONFIG_PANICOR_BROWNOUT_SLEEP_MS * 1000u);
+    ESP_ERROR_CHECK(esp_brownout_register_callback(on_brownout));
+#endif
     ESP_LOGI(TAG, "starting");
     gpio_config_t io = {.pin_bit_mask = 1ULL << BOARD_LED, .mode = GPIO_MODE_OUTPUT};
     gpio_config(&io);

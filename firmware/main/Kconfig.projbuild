@@ -50,6 +50,24 @@ menu "panicor"
         range 20 5000
         default 200
 
+    config PANICOR_BROWNOUT_SLEEP
+        bool "Ride out supply dips in deep sleep (experimental)"
+        default n
+        help
+            PLAN.md C35: a host reboot dips VBUS; the chip makes a power-on reset at low
+            voltage, samples the boot straps as "USB download" (disabled by eFuse) and
+            restarts in the ROM until the next real power-up. With this option the brownout
+            interrupt puts the chip into deep sleep instead of restarting: microamps instead of
+            milliamps, so the supply capacitors may bridge the dip, and the deep-sleep wake
+            (PANICOR_BROWNOUT_SLEEP_MS later) is no power-on reset. Combine with the highest
+            brownout level (ESP_BROWNOUT_DET_LVL_SEL_7, 2.94 V) for the earliest reaction.
+
+    config PANICOR_BROWNOUT_SLEEP_MS
+        int "Deep sleep after a brownout (ms)"
+        depends on PANICOR_BROWNOUT_SLEEP
+        range 50 10000
+        default 500
+
     config PANICOR_USB_DIAG
         bool "USB link diagnosis on the console (warnings)"
         default n

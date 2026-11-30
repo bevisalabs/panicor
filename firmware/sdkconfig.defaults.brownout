@@ -1,0 +1,4 @@
+# Experiment (PLAN.md C35): ride out host-reboot supply dips in deep sleep. Build with
+# PANICOR_EXTRA_DEFAULTS=sdkconfig.defaults.brownout (or with ;sdkconfig.defaults.usbdiag).
+CONFIG_PANICOR_BROWNOUT_SLEEP=y
+CONFIG_ESP_BROWNOUT_DET_LVL_SEL_7=y
