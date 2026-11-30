@@ -1,2 +1,7 @@
-# Diagnosis build (secure.sh with PANICOR_EXTRA_DEFAULTS=sdkconfig.defaults.usbdiag)
+# Diagnosis build (secure.sh with PANICOR_EXTRA_DEFAULTS=sdkconfig.defaults.usbdiag):
+# USB link diagnosis as warnings on the UART0 console (TX GPIO24). Release builds have no
+# console at all. Never the USB console: it would mix log text into the link protocol.
 CONFIG_PANICOR_USB_DIAG=y
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
