@@ -215,6 +215,18 @@ State afterwards: release firmware 1.0.0 (ESP-IDF 6.1.1), bootloader version 2, 
 the `~/.panicor` keys only, flash encryption release, JTAG and ROM download mode off, enrolled
 with the release CA. This board stays as it is (experiment); new boards will be ESP32-C5.
 
+### C33 review firmware on the locked devkit (PLAN.md C33, 2026-11-30)
+
+| # | Test | Result |
+|---|---|---|
+| 1 | Signed release update 5993cef over the frozen update mode (`secure.sh update release`) | confirmed by the device, record boot 4; `state`: secure version 1, bootloader 2, not pending, self-check ok (now proves key and sensor, F8) |
+| 2 | First try | refused on the host: the device record was root-owned (written by a root process before the L1/D5 fix); `chown` once, the fixed code keeps the owner |
+| 3 | Dry run 20 s with telemetry | armed, ~48 frames/s, Baseline -> Quiet, clean disarm (rc 0); the boot's device logs (pending verify, confirmed) arrived in panicord's log |
+| 4 | Second process on the dongle during the run (`panicor-provision state`) | refused (EBUSY, TIOCEXCL), the armed session unaffected |
+| 5 | Six arm/disarm cycles, 3 s each (sensor START/STOP handshake with sequence numbers, F3) | all armed, identical frame counts (31 Baseline, 164 Quiet), session 24 -> 29, no sensor error or fault |
+| 6 | Idle dry run, 10 min, devkit untouched on the desk | ~30 000 frames, all Quiet after the baseline: no false trigger, no sensor timeout, clean disarm |
+| 7 | Motion trigger (devkit moved by hand) | open: needs someone at the devkit |
+
 ## 5. Release hardening (irreversible: production device)
 
 Follow `docs/hardening.md` "Procedure". Then:
