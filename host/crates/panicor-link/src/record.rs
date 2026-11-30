@@ -437,6 +437,24 @@ fn subsequences(n: usize, k: usize) -> Vec<Vec<usize>> {
         .collect()
 }
 
+/// The identity of the only device record in `dir`.
+pub fn single_identity(dir: &Path) -> Result<[u8; 32], String> {
+    let ids = Record::load_all(dir)?
+        .into_iter()
+        .map(|r| r.map(|r| r.identity))
+        .collect::<Result<Vec<_>, _>>()?;
+    match ids.as_slice() {
+        [one] => Ok(*one),
+        [] => Err(format!("no dongle enrolled (no device record in {}): run panicorctl", dir.display())),
+        _ => Err(format!(
+            "{} dongles enrolled in {} ({}): set pki.device_identity",
+            ids.len(),
+            dir.display(),
+            ids.iter().map(crate::ids::short_id).collect::<Vec<_>>().join(", ")
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -608,4 +626,3 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 }
-

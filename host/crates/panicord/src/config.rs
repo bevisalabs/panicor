@@ -8,12 +8,14 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    /// Serial device of the dongle, preferably a `/dev/serial/by-id/...` path.
+    /// Serial device of the dongle. Default `/dev/panicor`, the name the udev rule gives it.
+    #[serde(default = "default_device")]
     pub device: PathBuf,
     /// Log instead of wiping keys and powering off. Defaults to true; must be set to false
     /// explicitly to arm for real.
     #[serde(default = "yes")]
     pub dry_run: bool,
+    #[serde(default)]
     pub pki: Pki,
     #[serde(default)]
     pub link: Link,
@@ -29,18 +31,57 @@ fn yes() -> bool {
     true
 }
 
+/// Where panicor keeps its configuration and host identity (docs/control-concept.md §3).
+pub const ETC_DIR: &str = "/etc/panicor";
+/// The configuration file every tool uses unless told otherwise.
+pub const CONFIG_PATH: &str = "/etc/panicor/panicor.toml";
+
+fn default_device() -> PathBuf {
+    "/dev/panicor".into()
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pki {
     /// Project CA. Optional: without it the device is trusted through its pinned identity
     /// alone (PLAN.md C14); with it the device chain must also lead to this CA.
-    #[serde(default)]
+    /// Default: `/etc/panicor/ca.crt` if that file exists (an identity created without a CA
+    /// has none).
+    #[serde(default = "default_ca_cert")]
     pub ca_cert: Option<PathBuf>,
+    #[serde(default = "default_host_cert")]
     pub host_cert: PathBuf,
+    #[serde(default = "default_host_key")]
     pub host_key: PathBuf,
     /// Device identity: SHA-256 of its identity key (IK), hex. The epoch key is pinned in
-    /// the device record (`system.record_dir`), which enrolment writes.
+    /// the device record (`system.record_dir`), which enrolment writes. Empty (default): the
+    /// only device record in `system.record_dir`.
+    #[serde(default)]
     pub device_identity: String,
+}
+
+/// The identity of the only device record in `dir`.
+pub fn single_record(dir: &Path) -> Result<[u8; 32], String> {
+    panicor_link::record::single_identity(dir)
+}
+
+impl Default for Pki {
+    fn default() -> Self {
+        Self { ca_cert: default_ca_cert(), host_cert: default_host_cert(), host_key: default_host_key(), device_identity: String::new() }
+    }
+}
+
+fn default_ca_cert() -> Option<PathBuf> {
+    let p = PathBuf::from(ETC_DIR).join("ca.crt");
+    p.exists().then_some(p)
+}
+
+fn default_host_cert() -> PathBuf {
+    PathBuf::from(ETC_DIR).join("host.crt")
+}
+
+fn default_host_key() -> PathBuf {
+    PathBuf::from(ETC_DIR).join("host.key")
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -277,7 +318,9 @@ impl Config {
         {
             return Err("system.watchdog_timeout_s must be longer than trigger.power_off_ms + trigger.retry_ms".into());
         }
-        self.device_identity()?;
+        if !self.pki.device_identity.is_empty() {
+            self.device_identity()?;
+        }
         let period_ms = 1000 / u32::from(self.detection.frame_rate_hz);
         if self.link.timeout_ms < 2 * period_ms.max(5) || self.link.timeout_ms > 10_000 {
             return Err(format!(
@@ -325,7 +368,12 @@ impl Config {
         Ok(())
     }
 
+    /// The dongle's identity: `pki.device_identity`, or when that is empty the only device
+    /// record in `system.record_dir`.
     pub fn device_identity(&self) -> Result<[u8; 32], String> {
+        if self.pki.device_identity.is_empty() {
+            return single_record(&self.system.record_dir);
+        }
         panicor_link::parse_fingerprint(&self.pki.device_identity)
             .ok_or_else(|| "pki.device_identity must be 64 hex digits (SHA-256)".to_string())
     }
@@ -390,6 +438,34 @@ mod tests {
         host_key = "host.key"
         device_identity = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
     "#;
+
+    #[test]
+    fn a_minimal_file_uses_the_standard_locations() {
+        let c = Config::parse("").unwrap();
+        assert_eq!(c.device, PathBuf::from("/dev/panicor"));
+        assert_eq!(c.pki.host_cert, PathBuf::from("/etc/panicor/host.crt"));
+        assert_eq!(c.pki.host_key, PathBuf::from("/etc/panicor/host.key"));
+        assert!(c.dry_run);
+        assert_eq!(c.system.record_dir, PathBuf::from("/var/lib/panicor"));
+    }
+
+    #[test]
+    fn an_empty_identity_is_the_only_record() {
+        let dir = std::env::temp_dir().join(format!("panicor-cfg-single-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = Config::parse("").unwrap();
+        c.system.record_dir = dir.clone();
+        assert!(c.device_identity().unwrap_err().contains("no dongle enrolled"));
+        let rec = |id: u8| panicor_link::record::Record::new([id; 32], [7; 32], 1, false);
+        rec(1).store(&dir).unwrap();
+        assert_eq!(c.device_identity().unwrap(), [1; 32]);
+        rec(2).store(&dir).unwrap();
+        assert!(c.device_identity().unwrap_err().contains("2 dongles enrolled"));
+        c.pki.device_identity = "02".repeat(32);
+        assert_eq!(c.device_identity().unwrap(), [2; 32]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn defaults_are_safe() {

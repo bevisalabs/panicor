@@ -13,7 +13,7 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=exec
-ExecStart=/usr/bin/panicord --config /etc/panicor/panicor.toml
+ExecStart=/usr/bin/panicord
 # Exit code 2 = arming failed (machine not protected): retry instead of staying unarmed.
 Restart=on-failure
 # A killed or crashed panicord must restart at once: the restart finds the armed marker and

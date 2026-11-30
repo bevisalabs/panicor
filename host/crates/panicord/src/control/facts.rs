@@ -628,7 +628,12 @@ pub mod tests {
     }
 
     fn set_identity(cfg: &str, hex: &str) -> String {
+        // the template shows the PKI defaults commented out; the fake names them explicitly
         cfg.lines()
+            .map(|l| match l.strip_prefix("# ") {
+                Some(v) if ["ca_cert", "host_cert", "host_key", "device_identity"].iter().any(|k| v.starts_with(k)) => v,
+                _ => l,
+            })
             .map(|l| if l.trim_start().starts_with("device_identity") { format!("device_identity = \"{hex}\"") } else { l.to_string() })
             .collect::<Vec<_>>()
             .join("\n")

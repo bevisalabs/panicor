@@ -10,28 +10,28 @@ use panicor_provision::{
 };
 
 const USAGE: &str = "\
-usage:
-  panicor-provision init   --dir DIR [--host-name NAME] [--ca-name NAME] [--role release|dev] [--no-ca]
+usage:  (defaults: --dir /etc/panicor, --port /dev/panicor or the only Espressif serial port)
+  panicor-provision init   [--dir DIR] [--host-name NAME] [--ca-name NAME] [--role release|dev] [--no-ca]
       create the host identity in DIR: a project CA plus a CA-issued host certificate, or
       with --no-ca a self-signed host certificate (devices are then trusted by pinning only)
-  panicor-provision state --dir DIR --port TTY [--record-dir RDIR] [--identity HEX]
+  panicor-provision state [--dir DIR] [--port TTY] [--record-dir RDIR] [--identity HEX]
       read-only: firmware and bootloader versions, pending update, counters (update mode,
       answered by every firmware from 1.0 on)
-  panicor-provision update-bootloader --dir DIR --port TTY --image FILE [--backup FILE]
+  panicor-provision update-bootloader [--dir DIR] [--port TTY] --image FILE [--backup FILE]
                                       [--signed] [--identity HEX] [--yes]
       replace the dongle's bootloader (update mode): FILE is signed with this host's key (and
       the backup key), or sent as it is with --signed. It must carry as many signatures as the
       dongle trusts keys and not be older than the one this host installed. RISK: a power loss
       while the dongle copies it (about 0.5 s) bricks the dongle for good
-  panicor-provision signing-key --dir DIR --backup FILE
+  panicor-provision signing-key [--dir DIR] --backup FILE
       create this host's Secure Boot signing key in DIR and a backup key at FILE (another
       medium, kept offline): every dongle this host prepares trusts exactly these two keys
-  panicor-provision prepare --dir DIR --port TTY --backup FILE [--images IDIR]
+  panicor-provision prepare [--dir DIR] [--port TTY] --backup FILE [--images IDIR]
       flash a blank ESP32-H2 with the release image set in IDIR (default
       /usr/share/panicor/firmware, flash.txt) signed with this host's keys; its first boot
       locks it down for good (Secure Boot, flash encryption, JTAG and download mode off).
       Needs esptool, espefuse, espsecure (esptool package), asks for the typed word 'burn'
-  panicor-provision enroll --dir DIR --port TTY [--record-dir RDIR] [--burn-ecdsa-key]
+  panicor-provision enroll [--dir DIR] [--port TTY] [--record-dir RDIR] [--burn-ecdsa-key]
                            [--accept-tampered]
       provision a device (identity certificate, host pin, commit = new epoch key), then
       learn its epoch in a first session and write the device record to RDIR
@@ -42,16 +42,16 @@ usage:
       --ik-public HEX    an ESP32-H2 whose NVS was erased lost the public key of its eFuse
                          key: hand it this one (from its IK certificate); the keys in this
                          host's records are offered anyway, the dongle takes only its own
-  panicor-provision reconfirm --dir DIR --port TTY [--record-dir RDIR] [--identity HEX]
+  panicor-provision reconfirm [--dir DIR] [--port TTY] [--record-dir RDIR] [--identity HEX]
                               [--accept-tampered]
       after panicord refused a boot jump or an unknown session and you checked the device:
       accept its current counters (the epoch must still match)
-  panicor-provision update --dir DIR --port TTY --image FILE [--record-dir RDIR]
+  panicor-provision update [--dir DIR] [--port TTY] --image FILE [--record-dir RDIR]
                            [--identity HEX] [--yes]
       send a firmware image (ESP-IDF app image; signed with Secure Boot) over an
       authenticated session; the device checks it, reboots into it and keeps it only after
       the confirming session that follows. Stop panicord first.
-  panicor-provision info   --port TTY
+  panicor-provision info   [--port TTY]
       show firmware version, provisioning state, key backend and serial
       (a committed device refuses provisioning mode and only reports that)
 
@@ -134,7 +134,14 @@ fn open(port: &Path) -> Result<Framed<panicor_link::serial::Tty>, String> {
 }
 
 fn run(a: Args) -> Result<(), String> {
-    let need = |v: &Option<PathBuf>, what: &str| v.clone().ok_or(format!("{what} is required"));
+    // Standard locations (docs/control-concept.md §3): /etc/panicor, and the dongle at
+    // /dev/panicor or, before the udev rule exists, the only Espressif serial port.
+    let need = |v: &Option<PathBuf>, what: &str| match (v, what) {
+        (Some(v), _) => Ok(v.clone()),
+        (None, "--dir") => Ok(PathBuf::from("/etc/panicor")),
+        (None, "--port") => panicor_provision::find_port(),
+        (None, _) => Err(format!("{what} is required")),
+    };
     match a.cmd.as_str() {
         "init" => {
             let dir = need(&a.dir, "--dir")?;

@@ -1,22 +1,21 @@
-# panicord configuration template.
-# Copy to /etc/panicor/panicor.toml (or host/config/panicor.toml, which is gitignored)
-# and fill in the values printed by `panicor-provision enroll`.
+# panicord configuration: /etc/panicor/panicor.toml (created by panicorctl). Every value has
+# a default; this file shows them all. A value left out takes its default.
 
-# Serial device of the dongle. Use the stable by-id path.
-device = "/dev/serial/by-id/usb-panicor_panicor_XXXXXXXXXXXX-if00"
+# Serial device of the dongle (default: /dev/panicor, the name the udev rule gives it).
+# device = "/dev/panicor"
 
 # true: the trigger is only logged. Set to false only after testing in dry run.
 dry_run = true
 
 [pki]
-# Project CA: optional. Without it the device is trusted through its pinned identity alone
-# (`panicor-provision init --no-ca`); with it the device chain must also lead to the CA.
-ca_cert = "/etc/panicor/ca.crt"
-host_cert = "/etc/panicor/host.crt"
-host_key = "/etc/panicor/host.key"
-# Device identity: SHA-256 of its identity key (printed by panicor-provision enroll). The
-# epoch key and the counters are in the device record (system.record_dir).
-device_identity = "0000000000000000000000000000000000000000000000000000000000000000"
+# Defaults: the host identity in /etc/panicor; the project CA if /etc/panicor/ca.crt exists
+# (without it the device is trusted through its pinned identity alone).
+# ca_cert = "/etc/panicor/ca.crt"
+# host_cert = "/etc/panicor/host.crt"
+# host_key = "/etc/panicor/host.key"
+# Device identity: SHA-256 of its identity key. Default (empty): the only enrolled dongle,
+# i.e. the only device record in system.record_dir; set it when several are enrolled.
+# device_identity = ""
 
 [link]
 # Maximum gap between two valid telemetry frames while armed.

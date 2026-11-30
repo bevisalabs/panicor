@@ -1482,7 +1482,18 @@ flowchart LR
   standard locations, the 12 wizard steps, Standard/Expert, dashboard sections, the setting
   presentation (effect / protects / costs / recommendation), the remaining commands, rules,
   phases. Supersedes the first proposal (paths only).
-  - Steps: the 7 phases in the concept, section 9 (not started).
+  - Steps (the concept's section 9):
+    1. [x] Defaults and standard locations: `device = /dev/panicor`, PKI paths in /etc/panicor
+       (CA only if ca.crt exists), empty `device_identity` = the only record;
+       panicor-provision `--dir` /etc/panicor, `--port` /dev/panicor or the only Espressif
+       port; the unit without `--config`. (Its code is already a library; the binary goes in
+       phase 4.)
+    2. [ ] Setting model (effect, protects, costs, recommendation, level, applies-when).
+    3. [ ] Wizard, machine profile, resume.
+    4. [ ] Device operations in panicorctl; panicor-provision binary removed.
+    5. [ ] Events, Maintenance (kit export/import, removal).
+    6. [ ] `panicorctl setup --answers`; VM tests and the kit use it.
+    7. [ ] Docs: First use = `panicorctl`.
   - Decided (concept section 10): name `panicorctl`, `setup --answers`, dry run recommended
     (5 min), removal keeps identity and records.
 

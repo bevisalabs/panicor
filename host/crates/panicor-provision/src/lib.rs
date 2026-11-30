@@ -8,7 +8,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use std::sync::{Arc, Mutex};
@@ -603,11 +603,28 @@ pub fn reconfirm<F: Read + Write + AsRawFd>(
 
 /// The only record in `record_dir`, for commands run without `--identity`.
 pub fn single_identity(record_dir: &Path) -> Result<[u8; 32], String> {
-    let ids = Record::load_all(record_dir)?.into_iter().map(|r| r.map(|r| r.identity)).collect::<Result<Vec<_>, _>>()?;
-    match ids.as_slice() {
-        [one] => Ok(*one),
-        [] => Err(format!("no device record in {}", record_dir.display())),
-        _ => Err("several device records; pass --identity".into()),
+    panicor_link::record::single_identity(record_dir)
+}
+
+/// The dongle's serial port without `--port`: `/dev/panicor` (the udev rule), else the only
+/// Espressif USB serial port in /dev/serial/by-id (a fresh dongle, before the rule exists).
+pub fn find_port() -> Result<PathBuf, String> {
+    let fixed = Path::new("/dev/panicor");
+    if fixed.exists() {
+        return Ok(fixed.into());
+    }
+    let by_id = Path::new("/dev/serial/by-id");
+    let mut found: Vec<PathBuf> = std::fs::read_dir(by_id)
+        .map(|d| d.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().contains("Espressif"))).collect())
+        .unwrap_or_default();
+    found.sort();
+    match found.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => Err("no dongle found (neither /dev/panicor nor an Espressif serial port): plug it in, or pass --port".into()),
+        many => Err(format!(
+            "several Espressif serial ports, pass --port: {}",
+            many.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")
+        )),
     }
 }
 
