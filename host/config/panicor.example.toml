@@ -73,7 +73,10 @@ retry_ms = 700
 # How often to look for dm-crypt devices opened while armed.
 rescan_ms = 1000
 # A new USB, Thunderbolt or PCI device while armed triggers (DMA or keystroke injection
-# through a free port). Off by default: plugging in a mouse would power the machine off.
+# through a free port), and so does another device in a port that was in use at arming: a
+# device counts by its identity (sysfs node, vendor/product, USB device number), not its port.
+# Unplugging any device and plugging it back in triggers too. Off by default: plugging in a
+# mouse would power the machine off.
 on_hotplug = false
 
 [system]

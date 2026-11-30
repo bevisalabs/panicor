@@ -1653,3 +1653,50 @@ Actions setup, made explicit).
       job; the console uploaded; provider refusals counted.
 - [ ] 2. The owner sets the secrets `STRIX_LLM` and `LLM_API_KEY`.
 - [ ] 3. PR into `dev`, merged with a merge commit; a manual run.
+
+---
+
+# PLAN: hotplug sees a device swapped into a known port (`fix/hotplug-identity`)
+
+Status: **done**: `cargo test --workspace` 196 passed; clippy clean for `hotplug.rs`.
+
+## Goal
+
+Strix (bevisalabs/panicor run 46517621468, vuln-0001, LOW): `hotplug::Watch` (C34 #6,
+`trigger.on_hotplug`) compares only the **names** in `/sys/bus/{usb,thunderbolt,pci}/devices`
+at arming with the current ones. Unplugging a device that was there at arming (keyboard,
+mouse, dock, stick) and plugging another into the same port gives the same name (`usb:1-2`,
+`pci:0000:05:00.0`): no trigger, and the new device can be a keystroke injector or a DMA
+device.
+
+## Steps
+
+- [x] 1. `Watch` keeps, per device name, the device's identity at arming:
+      - the sysfs node itself: the inode of the device's directory (kernfs makes a new node,
+        with a new inode number, each time a device is added - cyclic ids, not reused soon),
+        so any removal and re-adding under the same name is a different device, also an
+        identical model;
+      - what the device says, read from its directory: USB `busnum`, `devnum` (a new number
+        on every enumeration), `idVendor`, `idProduct`, `serial`; Thunderbolt `unique_id`,
+        `vendor`, `device`; PCI `vendor`, `device`, `subsystem_vendor`, `subsystem_device`,
+        `class`. Missing files count as empty.
+- [x] 2. `new_devices` returns a name that is new **or whose identity changed**, with what
+      changed (for the log line): "usb:1-2 (replaced: 046d:c52b -> 05ac:024f)". A removal alone
+      is still no trigger.
+- [x] 3. Tests (a fake sysfs under a temp dir, as the existing test): a device removed and
+      another added under the same name with other attributes triggers; one whose `devnum`
+      alone changed triggers (re-enumerated); a removal alone does not; unchanged devices do
+      not; a device of an unknown bus layout with no attributes falls back to the inode.
+- [x] 4. Docs: `panicor.example.toml`'s comment, `docs/test-machine.md` row 7 (a swap in a
+      known port triggers too: unplugging and plugging back the same mouse powers off).
+- [x] 5. `cargo test` (host workspace), `cargo clippy`; PR into `dev`.
+
+## What breaks
+
+With `on_hotplug = true`, unplugging any device that was there at arming and plugging it (or
+anything) back in triggers - before, only a name not seen at arming did. Nothing to redo.
+
+## Open questions
+
+- None beyond the behaviour above: a re-plugged known device is treated as a new one, since
+  panicor cannot tell the same device from a copy of it.
