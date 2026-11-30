@@ -80,16 +80,20 @@ PARTS = [
     # ESP32-H2 EN RC: 10 kOhm / 1 uF (MINI-1 datasheet, peripheral schematic notes)
     R("R1", "10k", V3, "EN", "C25744", "10 kOhm 1% 0402"),
     C("C5", "1u", "EN", GND, "C52923?", "1 uF 10 V X5R 0402"),
+    # Reset supervisor on EN (2026-11-30, hardware-tests.md "Test machine" rows 15-18): a host
+    # reboot dips VBUS for milliseconds; C5 keeps EN high, the chip makes a power-on reset at
+    # low voltage and samples the boot straps as "USB download", which the eFuse disables: the
+    # ROM restarts in a loop until the next real power-up (a deaf dongle). An external IO9
+    # pull-up did not help (row 18). The supervisor pulls EN low below 2.93 V and releases it
+    # ~240 ms after 3V3 is back, so the straps are always sampled with a stable supply.
+    # Open-drain: R1/C5 stay as they are. Pinout SOT-23: 1 GND, 2 /RESET, 3 VCC (verify).
+    part("U5", "APX803S-29", "Supervisor", "SOT-23", {"1": GND, "2": "EN", "3": V3},
+         "C143998?", "Diodes APX803S-29SA-7 (2.93 V, open-drain, 240 ms)"),
     part("U1", "ESP32-H2-MINI-1-H4S", "ESP32H2", "ESP32-H2-MINI-1", ESP_PINS,
          "", "Espressif ESP32-H2-MINI-1-H4S (4 MB flash, ESP32-H2FH4S)"),
     # IO8 strap: floating by default; pulled up so ROM download (IO9 low) and ROM messages
     # are defined (MINI-1 datasheet section 4).
     R("R11", "10k", "IO8_STRAP", V3, "C25744", "10 kOhm 1% 0402"),
-    # IO9 (BOOT strap) external pull-up (2026-11-30, hardware-tests.md "Test machine" row 15):
-    # a host reboot dips VBUS, the chip makes a power-on reset, and with only the weak internal
-    # pull-up IO9 was sampled low: USB download mode, which the eFuse disables, so the ROM
-    # restarts in a loop with the latched strap until the next real power-up (a deaf dongle).
-    R("R13", "10k", "BOOT", V3, "C25744", "10 kOhm 1% 0402"),
     # BNO085 in SPI mode (research.md 1.2-1.4)
     part("U4", "BNO085", "BNO085", "LGA-28_5.2x3.8mm_P0.5mm", BNO_PINS, "C5189642", "CEVA BNO085"),
     C("C6", "100n", V3, GND, "C1525", "100 nF 16 V X7R 0402"),    # VDD

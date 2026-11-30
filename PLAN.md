@@ -1412,10 +1412,12 @@ flowchart LR
        disables, and restarts in a loop with the latched strap (only a power-on samples it
        again). The earlier trials (USB block reset from the app, reverted) could not help.
        Reproduced with the FTDI's GND connected (row 17): the laptop dips VBUS at every warm
-       reboot. Fix: R13 10 kOhm IO9 pull-up added to design.py (placement with J2, open);
-       further candidates: a supervisor that holds EN low until 3V3 is stable, more hold-up
-       within the USB inrush limit. Verify on the devkit first: 10 kOhm from GPIO9 to 3V3,
-       then the warm-reboot test again.
+       reboot. A 10 kOhm GPIO9 pull-up on the devkit had no effect (row 18): the chip resets
+       during the dip at too low a voltage while EN stays high (the EN capacitor stays
+       charged). Fix (the usual one, Espressif's design guidelines recommend a reset IC for
+       dipping supplies): voltage supervisor U5 (APX803S-29, 2.93 V, open-drain, ~240 ms) on
+       EN in design.py, R1/C5 kept; R13 removed again. Schematic regenerated; layout, ERC/DRC
+       with KiCad and the devkit retrofit (a supervisor bodged onto 3V3/GND/EN) open.
     8. [ ] **Test machine reboot hung after the shutdown hook** (row 16): "watchdog did not
        stop", final key wipe, page cache dropped, then nothing. Find what blocks after the
        wipe (sync or the DM detach on the wiped root, cf. the VM finding) and make the hook

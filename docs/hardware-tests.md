@@ -259,6 +259,8 @@ watchdog, no IOMMU active, no Thunderbolt. Kit installed with `install-kit.sh` o
 | 15 | **Cause of the deaf dongle** (diagnosis build a682459, UART0 console on the free TX pin, FTDI on the development machine, GND not connected) | at the host's reboot the dongle saw `E BOD: Brownout detector was triggered`, then `rst:0x1 (POWERON),boot:0x0 (USB_BOOT)`: GPIO9 (BOOT strap) read low at the power-on reset, so the ROM chose USB download mode, refused it (`Download boot modes disabled`, the eFuse) and restarted (`rst:0x3 (LP_SW_HPSYS)`) with the same latched strap value, 3486 times and on. Only a power-on reset samples the straps again: CPU/RTS resets cannot help, a replug does |
 | 16 | `systemctl reboot` of the test machine (panicord not running) | **hung** after the shutdown hook: "watchdog0: watchdog did not stop!" (twice), "panicor hook: reboot: final key wipe", "page cache dropped", then nothing; Ctrl-Alt-Del rebooted it. Earlier reboots of this machine came back by themselves |
 | 17 | Reboot test repeated with the FTDI's GND connected | same: brownout at +13 s, `POWERON` with `boot:0x0 (USB_BOOT)`, ROM loop (2919 restarts); the reboot itself completed (49 s). The query of the deaf dongle now ends after 2 s ("write stalled") instead of hanging. So the laptop dips VBUS at every warm reboot; the adapter is not the cause |
+| 18 | Same with 10 kOhm from GPIO9 to 3V3 soldered onto the devkit | **no effect**: brownout at +13.3 s, `POWERON` with `boot:0x0 (USB_BOOT)`, ROM loop (3265 restarts). Not a slow strap pin: the chip makes its power-on reset during the dip at too low a voltage while EN (RC 10 kOhm / 1 uF, the capacitor stays charged) stays high. Fix: a voltage supervisor on EN (design.py U5, APX803S-29, open-drain) |
+
 
 
 
