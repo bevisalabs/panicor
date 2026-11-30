@@ -111,7 +111,10 @@ fn tune(args: &[&str]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if ctl::request(Path::new(STATE_DIR), "status").is_some() {
+    // the daemon's control socket where the configuration puts it (the port lock in open_tty
+    // stops a shared dongle anyway; this is the friendlier message)
+    let daemon_dir = panicord::config::Config::load(&config).map(|c| c.system.state_dir).unwrap_or_else(|_| STATE_DIR.into());
+    if ctl::request(&daemon_dir, "status").is_some() {
         eprintln!("panicorctl tune: panicord is running and holds the dongle; stop it first (panicorctl control → Detection does that for you)");
         return ExitCode::from(1);
     }
@@ -136,7 +139,7 @@ fn tune(args: &[&str]) -> ExitCode {
         tune::screen(&config, &state_dir, margin)
     } else {
         let rx = tune::input_lines(std::io::BufReader::new(std::io::stdin()));
-        tune::lines(&config, &state_dir, seconds, margin, args.contains(&"--adopt"), rx, &mut std::io::stdout())
+        tune::lines(&config, &state_dir, seconds, margin, args.contains(&"--adopt"), &rx, &mut std::io::stdout())
     };
     match r {
         Ok(s) => {

@@ -140,7 +140,7 @@ fn line_mode_records_phases_and_proposes() {
         tx
     });
     let mut out = Vec::new();
-    let r = tune::lines(&cfg, &state, 3, 3.0, true, rx, &mut out).unwrap();
+    let r = tune::lines(&cfg, &state, 3, 3.0, true, &rx, &mut out).unwrap();
     let _tx = cmds.join().unwrap();
     let text = String::from_utf8(out).unwrap();
     assert!(text.contains("armed (dry run)"), "{text}");

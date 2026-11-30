@@ -1229,12 +1229,12 @@ flowchart LR
     - [x] D1. `Trigger::fire`: a second caller (main loop after the monitor fired) returned at
       once; `run` could close the watchdog, clear the marker and exit before the power-off.
       Now every caller waits; first reason stored before `fired`.
-    - [ ] D2. `control --lines` without a tty: the tune step's line reader blocked on the
+    - [x] D2. `control --lines` without a tty: the tune step's line reader blocked on the
       stdin lock the menu holds (same class as the tuning-screen hang).
-    - [ ] D3. Tuning while panicord holds the dongle: stop the unit unless inactive/failed,
+    - [x] D3. Tuning while panicord holds the dongle: stop the unit unless inactive/failed,
       the configured `state_dir` in `panicorctl tune`.
     - [ ] D4. `panic = "abort"`: terminal and "start panicord again" not restored on a panic.
-    - [ ] D5. WARNING `edit::write_atomic` as root: fixed temp name, follows symlinks, file
+    - [x] D5. WARNING `edit::write_atomic` as root: fixed temp name, follows symlinks, file
       becomes root-owned.
     - [ ] D6. Facts gather runs children without timeout while the terminal is raw.
     - [ ] D7. Orderly stop: `session.close()` can block before the armed marker is cleared.

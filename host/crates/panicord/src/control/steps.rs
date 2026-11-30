@@ -242,6 +242,9 @@ pub fn recommended(steps: &[Step]) -> Option<&Step> {
 pub struct Io<'a> {
     pub input: &'a mut dyn BufRead,
     pub out: &'a mut dyn Write,
+    /// `control --lines`: the line channel `input` reads from, for steps that take commands
+    /// while they run (tuning). None in the full-screen UI.
+    pub lines: Option<&'a std::sync::mpsc::Receiver<String>>,
 }
 
 impl Io<'_> {
@@ -415,7 +418,10 @@ pub const TUNE_STATE_DIR: &str = "/run/panicor-tune";
 
 /// Stop panicord while tuning (it holds the dongle), start it again afterwards.
 fn tune(env: &Env, io: &mut Io) -> Result<String, String> {
-    let active = env.cmd(&["systemctl", "is-active", "panicord"]).as_deref() == Some("active");
+    // Anything but stopped: "activating" is the restart back-off after a missing dongle, and
+    // systemd would start panicord in the middle of the tuning run.
+    let state = env.cmd(&["systemctl", "is-active", "panicord"]).unwrap_or_default();
+    let active = !matches!(state.as_str(), "" | "inactive" | "failed" | "unknown");
     if active {
         if !io.yes("panicord is running and holds the dongle. Stop it while tuning (the machine is NOT protected meanwhile)?").map_err(|e| e.to_string())? {
             return Ok("not started".into());
@@ -427,11 +433,10 @@ fn tune(env: &Env, io: &mut Io) -> Result<String, String> {
         .and_then(|()| fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)))
         .map_err(|e| format!("{}: {e}", dir.display()))
         .and_then(|()| {
-            if super::term::is_tty() {
-                super::tune::screen(&env.config, &dir, super::tune::DEFAULT_MARGIN)
-            } else {
-                let rx = super::tune::input_lines(io::BufReader::new(io::stdin()));
-                super::tune::lines(&env.config, &dir, 60, super::tune::DEFAULT_MARGIN, true, rx, io.out)
+            match io.lines {
+                // --lines: the commands come over the menu's own line channel
+                Some(rx) => super::tune::lines(&env.config, &dir, 60, super::tune::DEFAULT_MARGIN, true, rx, io.out),
+                None => super::tune::screen(&env.config, &dir, super::tune::DEFAULT_MARGIN),
             }
         });
     if active {
@@ -544,7 +549,7 @@ mod tests {
         let run = |answers: &str| {
             let mut input = io::Cursor::new(answers.as_bytes().to_vec());
             let mut out = Vec::new();
-            let r = init_args(&env, &mut Io { input: &mut input, out: &mut out });
+            let r = init_args(&env, &mut Io { input: &mut input, out: &mut out, lines: None });
             (r, String::from_utf8(out).unwrap())
         };
         let (r, out) = run("\n\n");
@@ -565,14 +570,14 @@ mod tests {
         let s = st.iter().find(|s| s.key == "set:trigger.power_off_ms").unwrap();
         let mut out = Vec::new();
         let mut input: &[u8] = b"20000\n";
-        assert!(run(s, &env, &f, &mut Io { input: &mut input, out: &mut out }).unwrap_err().contains("outside"));
+        assert!(run(s, &env, &f, &mut Io { input: &mut input, out: &mut out, lines: None }).unwrap_err().contains("outside"));
         let mut input: &[u8] = b"900\ny\n";
-        run(s, &env, &f, &mut Io { input: &mut input, out: &mut out }).unwrap();
+        run(s, &env, &f, &mut Io { input: &mut input, out: &mut out, lines: None }).unwrap();
         assert!(fs::read_to_string(&env.config).unwrap().contains("power_off_ms = 900"));
         // a value the daemon rejects in combination: sync_ms >= power_off_ms
         let s = st.iter().find(|s| s.key == "set:trigger.sync_ms").unwrap();
         let mut input: &[u8] = b"950\ny\n";
-        assert!(run(s, &env, &f, &mut Io { input: &mut input, out: &mut out }).unwrap_err().contains("not accepted by panicord"));
+        assert!(run(s, &env, &f, &mut Io { input: &mut input, out: &mut out, lines: None }).unwrap_err().contains("not accepted by panicord"));
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("+ power_off_ms = 900"), "{text}");
         fs::remove_dir_all(&root).unwrap();
@@ -587,7 +592,7 @@ mod tests {
         let s = st.iter().find(|s| s.key == "sysrq").unwrap();
         let mut out = Vec::new();
         let mut input: &[u8] = b"y\n";
-        run(s, &env, &f, &mut Io { input: &mut input, out: &mut out }).unwrap();
+        run(s, &env, &f, &mut Io { input: &mut input, out: &mut out, lines: None }).unwrap();
         assert_eq!(fs::read_to_string(root.join("proc/sys/kernel/sysrq")).unwrap(), "16");
         assert!(fs::read_to_string(root.join(edit::SYSCTL_FILE)).unwrap().contains("kernel.sysrq = 16"));
         fs::remove_dir_all(&root).unwrap();

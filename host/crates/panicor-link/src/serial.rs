@@ -105,7 +105,10 @@ impl<F: Read + Write + AsRawFd> Write for Port<F> {
     }
 }
 
-/// Open a tty in raw mode, exclusively (TIOCEXCL), blocking I/O.
+/// Open a tty in raw mode, exclusively, blocking I/O. Two locks: TIOCEXCL keeps other
+/// programs out, but not a second process with CAP_SYS_ADMIN; an flock keeps out every other
+/// panicor process, root included (2026-11-30: a tuning run and a root panicord could share
+/// the dongle and corrupt each other's session). A held lock is `WouldBlock`.
 pub fn open_tty(path: &Path) -> io::Result<Port<File>> {
     let c = CString::new(path.as_os_str().as_encoded_bytes())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))?;
@@ -117,6 +120,15 @@ pub fn open_tty(path: &Path) -> io::Result<Port<File>> {
     // SAFETY: fd was just opened and is owned by the File from here on.
     let file = unsafe { File::from_raw_fd(fd) };
     set_raw(fd)?;
+    // SAFETY: plain call on the fd owned by `file`.
+    if unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } < 0 {
+        let e = io::Error::last_os_error();
+        return Err(if e.kind() == io::ErrorKind::WouldBlock {
+            io::Error::new(io::ErrorKind::WouldBlock, format!("{}: in use by another panicor process", path.display()))
+        } else {
+            e
+        });
+    }
     // SAFETY: TIOCEXCL takes no argument.
     if unsafe { libc::ioctl(fd, libc::TIOCEXCL) } < 0 {
         return Err(io::Error::last_os_error());
@@ -154,4 +166,33 @@ fn flush_input(fd: RawFd) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Root passes TIOCEXCL; the flock still keeps a second panicor process off the port.
+    /// Simulated by clearing TIOCEXCL on the first opener.
+    #[test]
+    fn a_second_opener_is_refused_even_without_tiocexcl() {
+        let (mut master, mut slave) = (0, 0);
+        // SAFETY: openpty fills both descriptors; names/termios/winsize may be null.
+        assert_eq!(unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null(), std::ptr::null()) }, 0);
+        // SAFETY: slave is a valid pty fd; ttyname returns a static NUL-terminated string.
+        let path = unsafe { std::ffi::CStr::from_ptr(libc::ttyname(slave)) }.to_str().unwrap().to_string();
+        let first = open_tty(Path::new(&path)).unwrap();
+        // SAFETY: TIOCNXCL takes no argument.
+        assert_eq!(unsafe { libc::ioctl(first.get_ref().as_raw_fd(), libc::TIOCNXCL) }, 0);
+        let e = open_tty(Path::new(&path)).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::WouldBlock, "{e}");
+        drop(first);
+        let again = open_tty(Path::new(&path)).unwrap();
+        drop(again);
+        // SAFETY: closing the descriptors openpty gave us.
+        unsafe {
+            libc::close(slave);
+            libc::close(master);
+        }
+    }
 }

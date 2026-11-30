@@ -2,6 +2,20 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2026-11-30 — root wrote configuration files through planted links (C33 D5)
+
+`control`'s `edit::write_atomic` (configuration and threshold changes, run as root) used the
+fixed temporary name `.<name>.panicor-tmp`, opened with create+truncate and without
+`O_EXCL`/`O_NOFOLLOW`, and never set an owner. For a `panicor.toml` in a user's directory
+(`~/.panicor`) anyone who could write there could plant a link at the temporary name and have
+root overwrite its target; every write also turned the file root-owned, and two writers
+(tuning and a configuration step) shared one temporary file. Now `control` and the device
+records use one function, `panicor_link::fsutil::write_atomic`: a temporary name unique to the
+process and call, exclusive create without following links, mode and owner of the replaced
+file set before writing, the temporary file removed on failure.
+
+Found by the C33 review of panicord/control.
+
 ## 2026-11-30 — root followed planted symlinks in the record directory (C33 L1)
 
 `Record::store` opened the fixed name `<id>.rec.tmp` with create+truncate, without

@@ -11,9 +11,8 @@
 //! - a power-up elsewhere: the boot count may rise by at most 1 from one session to the next,
 //!   checked along the chain, so also across sessions whose record write was lost.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
@@ -226,27 +225,7 @@ impl Record {
         let _one_at_a_time = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let path = Self::path(dir, &self.identity);
-        let tmp = path.with_extension("rec.tmp");
-        // Never follow what is there (the directory may belong to another user than the writer,
-        // e.g. root writing ~/.panicor/records): a stale or planted entry is removed - a symlink
-        // as the link itself - and the file is created exclusively, without following links.
-        match fs::remove_file(&tmp) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("{}: {e}", tmp.display())),
-        }
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&tmp)
-            .map_err(|e| format!("{}: {e}", tmp.display()))?;
-        // the owner first, before anything is written into it
-        keep_owner(&f, &path, dir).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        f.write_all(self.text().as_bytes()).and_then(|_| f.sync_all()).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
-        File::open(dir).and_then(|d| d.sync_all()).map_err(|e| format!("{}: {e}", dir.display()))
+        crate::fsutil::write_atomic(&path, self.text().as_bytes(), 0o600).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     /// `store` with a time limit: Ok(true) when durable in time, Ok(false) when the write is
@@ -273,11 +252,7 @@ impl Record {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let path = Self::log_path(dir, &self.identity);
-        // as in store(): never follow a link; a log root creates keeps the directory's owner
-        let opened = OpenOptions::new().append(true).create(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&path);
-        if let Ok(mut f) = opened {
-            let _ = keep_owner(&f, &path, dir);
+        if let Ok(mut f) = crate::fsutil::open_append(&Self::log_path(dir, &self.identity), 0o600) {
             let _ = writeln!(f, "{secs} enrol={} epoch={} {event}", self.enrol_count, short_id(&self.epoch));
             let _ = f.sync_all();
         }
@@ -502,20 +477,3 @@ mod tests {
     }
 }
 
-/// A record written by root keeps the owner of the record it replaces (or, for a new one, of
-/// its directory): a root `panicorctl control` or `panicord` must not lock an ordinary user's
-/// records away (2026-11-30: `~/.panicor/records` became root-owned, the user's dry runs
-/// could no longer arm). Without root nothing changes (and nothing could).
-fn keep_owner(new: &File, path: &Path, dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    // SAFETY: plain call.
-    if unsafe { libc::geteuid() } != 0 {
-        return Ok(());
-    }
-    // lstat: the entry itself, never the target of a link
-    let owner = fs::symlink_metadata(path).or_else(|_| fs::symlink_metadata(dir))?;
-    if owner.uid() == 0 {
-        return Ok(());
-    }
-    std::os::unix::fs::fchown(new, Some(owner.uid()), Some(owner.gid()))
-}

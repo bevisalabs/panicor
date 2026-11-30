@@ -958,7 +958,7 @@ pub fn lines(
     seconds: u64,
     margin: f64,
     adopt: bool,
-    input: Receiver<String>,
+    input: &Receiver<String>,
     out: &mut dyn Write,
 ) -> Result<String, String> {
     let det0 = Config::load(config)?.detection;
@@ -1043,7 +1043,8 @@ pub fn lines(
     Ok(format!("written: {} (panicord applies them at its next start)", done.join(", ")))
 }
 
-/// Lines from `input` as a channel (stdin in a thread).
+/// Lines from `input` as a channel (stdin in a thread). One per process: a second reader of the
+/// same stdin would block on the first one's lock or steal its lines.
 pub fn input_lines(input: impl BufRead + Send + 'static) -> Receiver<String> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
@@ -1055,6 +1056,54 @@ pub fn input_lines(input: impl BufRead + Send + 'static) -> Receiver<String> {
         }
     });
     rx
+}
+
+/// `BufRead` over the lines of `input_lines`: the menu and the tuning step of `control --lines`
+/// read the same channel, so there is exactly one reader of stdin (2026-11-30: the tuning step
+/// started a second one, which waited for the stdin lock the menu held).
+pub struct ChanInput<'a> {
+    rx: &'a Receiver<String>,
+    buf: Vec<u8>,
+    pos: usize,
+}
+
+impl<'a> ChanInput<'a> {
+    pub fn new(rx: &'a Receiver<String>) -> Self {
+        Self { rx, buf: Vec::new(), pos: 0 }
+    }
+
+    pub fn receiver(&self) -> &'a Receiver<String> {
+        self.rx
+    }
+}
+
+impl std::io::Read for ChanInput<'_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let n = {
+            let b = self.fill_buf()?;
+            let n = b.len().min(out.len());
+            out[..n].copy_from_slice(&b[..n]);
+            n
+        };
+        self.consume(n);
+        Ok(n)
+    }
+}
+
+impl BufRead for ChanInput<'_> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        if self.pos == self.buf.len() {
+            // end of input when the reader thread ended
+            if let Ok(l) = self.rx.recv() {
+                self.buf = format!("{l}\n").into_bytes();
+                self.pos = 0;
+            }
+        }
+        Ok(&self.buf[self.pos..])
+    }
+    fn consume(&mut self, n: usize) {
+        self.pos = (self.pos + n).min(self.buf.len());
+    }
 }
 
 #[cfg(test)]

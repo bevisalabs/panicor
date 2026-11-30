@@ -3,9 +3,7 @@
 //! directory, mode kept) and only if the file did not change since it was read. Comments and
 //! the layout of the file stay untouched.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// A planned change of one file.
@@ -42,18 +40,11 @@ impl Change {
     }
 }
 
-/// Temporary file in the same directory, fsync, rename, fsync of the directory. An existing
-/// file keeps its mode; a new one gets `new_mode`.
+/// Atomic, link-safe, owner-keeping write (`panicor_link::fsutil::write_atomic`): `control`
+/// runs as root and the configuration may live in a user's directory. An existing file keeps
+/// its mode; a new one gets `new_mode`.
 pub fn write_atomic(path: &Path, text: &str, new_mode: u32) -> Result<(), String> {
-    let dir = path.parent().ok_or("no directory")?;
-    let mode = fs::metadata(path).map(|m| m.permissions().mode() & 0o7777).unwrap_or(new_mode);
-    let tmp = dir.join(format!(".{}.panicor-tmp", path.file_name().and_then(|n| n.to_str()).unwrap_or("file")));
-    let e = |x: std::io::Error| format!("{}: {x}", path.display());
-    let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(mode).open(&tmp).map_err(e)?;
-    f.set_permissions(fs::Permissions::from_mode(mode)).map_err(e)?;
-    f.write_all(text.as_bytes()).and_then(|_| f.sync_all()).map_err(e)?;
-    fs::rename(&tmp, path).map_err(e)?;
-    File::open(dir).and_then(|d| d.sync_all()).map_err(e)
+    panicor_link::fsutil::write_atomic(path, text.as_bytes(), new_mode).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn header(line: &str) -> Option<&str> {
