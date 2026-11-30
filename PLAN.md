@@ -1401,9 +1401,10 @@ flowchart LR
     4. [x] Trial: kit built, installed into a directory with `ROOT=`, config valid.
        (2026-11-30: 4.9 MB, both packages, modes root-only, a second install refuses to
        overwrite, `panicord --check` accepts the config, the udev serial matches the dongle.)
-    5. [ ] On the test machine: install, dry run, setup, real triggers (motion, pull, link
-       loss, kill -9, coordinated reboot) passed 2026-11-30 (hardware-tests.md "Test
-       machine"). Open: lid, power cut after arming, RAM check after a trigger.
+    5. [x] On the test machine: install, dry run, setup, real triggers (motion, pull, link
+       loss, kill -9, coordinated reboot), lid, power button, power cut after arming
+       (hardware-tests.md "Test machine"). The RAM check after a trigger needs a cold-boot rig
+       (VM measurements cover it). Finding: closing the lid triggers (lid magnets).
     6. [x] Fixes from the tests: RestartSec=100ms with back-off (kill -9 left 5 s unprotected);
        the tty close no longer hangs on a deaf dongle.
     7. [x] **Deaf dongle after a warm host reboot**: cause found 2026-11-30 (hardware-tests.md

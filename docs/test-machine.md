@@ -112,11 +112,11 @@ Record the results in `hardware-tests.md` (sections 1.5 and 1.7; one row per tes
 | 3 | Armed, pull the dongle | trigger (link lost) |
 | 4 | `kill -9 $(pidof panicord)` while armed | the restart triggers "previous panicord ended while armed" |
 | 5 | `system.watchdog` set, `kill -STOP` while armed | reset after `watchdog_timeout_s` |
-| 6 | Close the lid / `systemctl suspend` while armed | no suspend (with the lid step done); without it: the resume triggers |
+| 6 | Close the lid / `systemctl suspend` while armed | no suspend (with the lid step done); without it: the resume triggers. Note: closing the lid usually triggers by itself (the lid magnets change the field at the dongle) |
 | 7 | `trigger.on_hotplug = true`, plug a USB stick while armed | trigger (hotplug) |
 | 8 | `system.red_mode = true`, boot without the dongle | trigger at boot; recovery below |
-| 9 | Short power-button press, Ctrl-Alt-Del, `panicorctl reboot` | coordinated: keys wiped by the shutdown hook, no trigger; long press = power cut |
-| 10 | Power cut 1 s after ARMED, boot, arm again | arms without `reconfirm` (the pending nonce explains the session) |
+| 9 | Short power-button press, Ctrl-Alt-Del, `panicorctl reboot` | coordinated: keys wiped by the shutdown hook, no trigger. While armed the button starts the coordinated power-off at once, so a long press never reaches the controller's hard cut |
+| 10 | Power cut 1 s after ARMED (`echo o > /proc/sysrq-trigger`; the power button is taken by panicord), boot, arm again | arms without `reconfirm` (the pending nonce explains the session) |
 | 11 | After a trigger: boot, check the disk key is gone from RAM | `hardening.md`: what stays in RAM (needs init_on_free=1) |
 
 ## Recovery

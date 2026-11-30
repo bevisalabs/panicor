@@ -264,6 +264,12 @@ watchdog, no IOMMU active, no Thunderbolt. Kit installed with `install-kit.sh` o
 | 20 | Same, GPIO9 resistor removed again, 3 warm reboots | 3/3 pass (deep-sleep wake, `boot:0x8`, no ROM loop, the dongle answered: boot 46-48): the deep sleep alone is enough |
 | 21 | Shutdown hook with `mlockall` (it hung twice before, between "page cache dropped" and "keys wiped"), 3 warm reboots | no hang (back after 501 s: waited in the initramfs for the disk unlock; 43 s; 123 s); dongle 3/3 (boot 49-51) |
 | 22 | Release image 639344a (brownout deep sleep on, no console), 1 warm reboot | pass: `rst:0x5 (SLEEP_WAKEUP)`, `boot:0x8`, no ROM loop, the dongle answered (boot 53) |
+| 23 | Lid closed while armed (dry run) | **the lid triggers**: `motion: magnetic` 7 ms before logind's "Lid closed" (the lid magnets change the field at the dongle); the dry run then ended panicord, its block went with it and logind suspended. For real: an immediate power-off; disarm before closing the lid (now in the runbook and in control) |
+| 24 | The same suspend block without panicord (`systemd-inhibit` with panicord's `sleep:handle-suspend-key:handle-hibernate-key:handle-lid-switch`, mode block), lid closed 17 s | **no suspend**: the block holds with LidSwitchIgnoreInhibited=no |
+| 25 | Power button while armed (dry run), held for 5 s | coordinated power-off at once ("power button while armed: coordinated power-off", queued, disarmed, no trigger); the controller's hard cut after 4 s never came, the machine was already powering off |
+| 26 | Power cut (`sysrq o`) 1 s after ARMED, boot, arm again | arms **without reconfirm**: record session 56 / boot 54, device boot 55 session 57, accepted. The armed marker is in /run: no "ended while armed" trigger after a power cut (by design) |
+| 27 | Disk key gone from RAM after a trigger | not testable here (needs a cold-boot rig); covered by the VM RAM measurements (`ramdump-exp.sh`); on this hardware "wipe done" 2 ms after the trigger |
+
 
 
 

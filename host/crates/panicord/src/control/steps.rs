@@ -221,7 +221,7 @@ pub fn build(f: &Facts, env: &Env) -> Vec<Step> {
         let lid = item("lid switch");
         v.push(step("lid_switch", "Hardening", "Closing the lid respects the suspend block",
             if lid.is_some_and(|i| i.level == Level::Ok) { State::Done } else if lid.is_some() { State::Open } else { State::Info },
-            format!("{}\nlogind suspends on a lid close even while a program blocks suspend (LidSwitchIgnoreInhibited=yes is the default). This writes LidSwitchIgnoreInhibited=no and sets system.inhibit_suspend = true; logind reloads its configuration.",
+            format!("{}\nlogind suspends on a lid close even while a program blocks suspend (LidSwitchIgnoreInhibited=yes is the default). This writes LidSwitchIgnoreInhibited=no and sets system.inhibit_suspend = true; logind reloads its configuration.\nWhile armed, closing the lid usually triggers by itself: the lid's magnets change the magnetic field at the dongle (measured on a ThinkPad, 2026-11-30). Disarm first (panicorctl poweroff / reboot, or systemctl stop panicord).",
                 lid.map(|i| i.detail.clone()).unwrap_or_else(|| "Run as root to see the lid switch setting.".into())),
             format!("printf '[Login]\\nLidSwitchIgnoreInhibited=no\\n' > /{}; systemctl kill -s HUP systemd-logind", edit::LOGIND_FILE), Action::LidSwitch));
         let hp = SETTINGS.iter().find(|s| s.key == "on_hotplug").unwrap();
