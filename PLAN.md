@@ -1221,6 +1221,70 @@ flowchart LR
       Open question kept: raising a release board's log level for one session (not done; the
       build level is fixed).
 
+- [ ] C33. **Cleanup after a full review** (requested 2026-11-30: deadlocks/hangs in the
+  configuration paths, unclean code, whole firmware; H2 stays until further notice). Three
+  read-only reviews (firmware, panicord/control, link/proto/provision/sim); every finding is
+  checked against the code before it is fixed, with a test where the path can be simulated.
+  - Host, panicord/control:
+    - [x] D1. `Trigger::fire`: a second caller (main loop after the monitor fired) returned at
+      once; `run` could close the watchdog, clear the marker and exit before the power-off.
+      Now every caller waits; first reason stored before `fired`.
+    - [ ] D2. `control --lines` without a tty: the tune step's line reader blocked on the
+      stdin lock the menu holds (same class as the tuning-screen hang).
+    - [ ] D3. Tuning while panicord holds the dongle: stop the unit unless inactive/failed,
+      the configured `state_dir` in `panicorctl tune`.
+    - [ ] D4. `panic = "abort"`: terminal and "start panicord again" not restored on a panic.
+    - [ ] D5. WARNING `edit::write_atomic` as root: fixed temp name, follows symlinks, file
+      becomes root-owned.
+    - [ ] D6. Facts gather runs children without timeout while the terminal is raw.
+    - [ ] D7. Orderly stop: `session.close()` can block before the armed marker is cleared.
+    - [ ] D8. Dry-run/tuning sessions took a logind shutdown inhibitor.
+    - [ ] D9. Log capture without a guard; smaller items (power key partial failure, Ctrl+C
+      in the proposal view, `--lines` on a tty, redraw without clear-to-end, typos).
+  - Link, protocol, provisioning, simulator:
+    - [x] L1. WARNING `Record::store`/`log` as root followed a planted `.rec.tmp`/`.log`
+      symlink and then chowned the target to the user (local privilege escalation). Now
+      exclusive create with O_NOFOLLOW, the owner set before writing, lstat for the owner.
+    - [x] L2. `Framed::hello` never ends while the device streams frames (deadline only
+      checked on a recv timeout).
+    - [x] L3. `Session::recv` swallows LOG without checking the deadline (a LOG flood hides a
+      TELEMETRY stall).
+    - [x] L4. Tty writes without a deadline.
+    - [x] L5. A late HELLO_ACK (second HELLO answered) fails the following TLS session.
+    - [ ] L6. Simulator: TIOCNXCL never cleared while serving; exits on any link error.
+    - [ ] L7. Enrolment: committed device without a record when the first session fails;
+      simulator sleep in production code.
+    - [x] L8. A lost UPDATE_CONFIRM ack makes the retry report "rolled back" for a confirmed
+      update.
+    - [x] L9. `send_update` does not refuse while an update is pending.
+    - [ ] L10. Decoders accept non-zero padding (STATUS, TELEMETRY, RESPONSE); LOG accepted
+      in update mode.
+    - [x] L11. Overflow on device-supplied counters (debug builds), simulator image slice.
+    - [ ] L12. `prepare`: children without timeout; signing key world-readable until chmod.
+    - [ ] L13. `set_pubkey` candidates: an I/O error is "not adopted"; error matching by
+      strings.
+    - [ ] L14. Dead code and leftovers (version 5 comments, ATECC backend name, test hooks,
+      duplicated update-session code, hand-parsed records, slot size twice).
+    - [ ] L15. Lenient record parse (booleans, duplicate keys); no lock between writers.
+  - Firmware:
+    - [ ] F1. Tamper latch (NVS, eFuse, logging, sensor lock) runs in the esp_timer task.
+    - [ ] F2. A tamper event while the sensor is configured is lost.
+    - [ ] F3. Sensor command timeout shorter than the worst-case START; late completion
+      answers the next command; `s_cfg` written without the lock; `standby()` under the lock.
+    - [ ] F4. Self-issued identity: a failed COMMIT leaves the device stuck in WRONG_STATE.
+    - [ ] F5. `CONFIG_MBEDTLS_THREADING_C` not pinned (signer and link task share PSA);
+      stale build directories from ESP-IDF 5.5.6.
+    - [ ] F6. App update accepted while the running image is still pending verify; failed
+      rollback ignored. Host side done with L9 (no update over a pending one). **Decision for
+      the user**: refusing BEGIN while pending changes the
+      frozen update mode's behaviour (not its wire format).
+    - [ ] F7. `usb_link_reset`: `xStreamBufferReset` fails while the RX task is blocked.
+    - [ ] F8. The boot self-check proves nothing (keystore, sensor).
+    - [ ] F9. A failed boot counter increment goes unnoticed.
+    - [ ] F10. UPDATE_* messages inside a session are dropped silently (comment says "ends").
+    - [ ] F11. Dead code and stale comments (empty keystore component, ATECC backend id,
+      TinyUSB, NRST, unused parameters).
+    - [ ] F12. Linux simulation: an asynchronous sensor start for F2/F3.
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
       (check-in within an interval while armed, warning, grace period, then coordinated

@@ -663,7 +663,7 @@ impl Device {
                     }
                     {
                         let mut st = self.store.lock().unwrap();
-                        st.running_version = String::from_utf8_lossy(&img[48..80]).trim_end_matches('\0').to_string();
+                        st.running_version = img.get(48..80).map(|v| String::from_utf8_lossy(v).trim_end_matches('\0').to_string()).unwrap_or_default();
                         st.updated_image = Some(img);
                         st.secure_version = secure_version;
                         st.counters.boot_count += 1; // the reboot into the new image

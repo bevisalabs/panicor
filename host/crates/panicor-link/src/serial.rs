@@ -7,8 +7,12 @@ use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::path::Path;
 use std::time::Instant;
 
-/// A file descriptor plus an optional read deadline. Reads past the deadline fail with
-/// `ErrorKind::TimedOut`; a hang-up (device unplugged, pty master closed) is reported as EOF.
+/// A file descriptor plus an optional read deadline. A read past the deadline takes what is
+/// already there and fails with `ErrorKind::TimedOut` only when nothing is (a deadline of
+/// "now" is a non-blocking poll); loops that read until a deadline check it themselves, a peer
+/// that keeps sending would otherwise hold them. A hang-up (device unplugged, pty master
+/// closed) is reported as EOF. A write that makes no progress for WRITE_STALL fails with
+/// `TimedOut`.
 #[derive(Debug)]
 pub struct Port<F> {
     inner: F,
@@ -76,8 +80,24 @@ impl<F: Read + Write + AsRawFd> Read for Port<F> {
     }
 }
 
+/// A peer that stops reading (stalled firmware, nobody on the pty) must not block a writer
+/// forever. Not the read deadline: that may already have passed when a reply is sent.
+const WRITE_STALL_MS: libc::c_int = 2000;
+
 impl<F: Read + Write + AsRawFd> Write for Port<F> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut pfd = libc::pollfd { fd: self.inner.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+        // SAFETY: pfd is a valid pollfd for the duration of the call.
+        let rc = unsafe { libc::poll(&mut pfd, 1, WRITE_STALL_MS) };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if rc == 0 {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "write stalled"));
+        }
+        if pfd.revents & libc::POLLNVAL != 0 {
+            return Err(io::Error::from_raw_os_error(libc::EBADF));
+        }
         self.inner.write(buf)
     }
     fn flush(&mut self) -> io::Result<()> {

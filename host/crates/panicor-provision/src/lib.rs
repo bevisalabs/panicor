@@ -579,6 +579,15 @@ pub fn send_update<F: Read + Write + AsRawFd>(
         s.close();
         return Err(format!("the dongle runs project {:?}", state.project));
     }
+    // The other slot holds the last confirmed image: overwriting it leaves nothing to roll
+    // back to (the dongle accepts it - frozen behaviour - so the host refuses).
+    if state.pending {
+        s.close();
+        return Err(format!(
+            "the dongle runs an unconfirmed firmware update ({}): confirm it first (`panicor-provision confirm`) or let it roll back",
+            state.version
+        ));
+    }
     let begin = Message::UpdateBegin { size: info.size, secure_version: info.secure_version, sha256: info.sha256 };
     transfer(&mut s, begin, img, progress)?;
     Ok(info)
@@ -731,7 +740,7 @@ pub fn confirm_bootloader<F: Read + Write + AsRawFd>(
     let mut s = Session::connect_update(io, tls, Instant::now() + TIMEOUT).map_err(|e| e.to_string())?;
     let st = query_state(&mut s)?;
     s.close();
-    let expected_boot = record.boot_count + 1;
+    let expected_boot = record.boot_count.saturating_add(1);
     if st.boot_count != expected_boot || st.tamper_count != record.tamper_count || st.chain != record.chain {
         return Err(format!(
             "device state after the bootloader update is not explained by it (boot {} expected {}, tamper {} recorded {}): \
@@ -797,7 +806,7 @@ pub fn confirm_update<F: Read + Write + AsRawFd>(
     let tls = client_config(&host, *identity, EpochPin::Expect(record.epoch)).map_err(|e| e.to_string())?;
     let mut s = Session::connect_update(io, tls, Instant::now() + TIMEOUT).map_err(|e| e.to_string())?;
     let st = query_state(&mut s)?;
-    let expected_boot = record.boot_count + 1;
+    let expected_boot = record.boot_count.saturating_add(1);
     if st.boot_count != expected_boot || st.tamper_count != record.tamper_count || st.chain != record.chain {
         return Err(format!(
             "device state after the update is not explained by it (boot {} expected {}, tamper {} recorded {}{}): \
@@ -817,6 +826,15 @@ pub fn confirm_update<F: Read + Write + AsRawFd>(
         flags: st.flags,
     };
     let chain = record.chain;
+    // Confirmed already, only the answer was lost (a retry after a broken UPDATE_ACK): the
+    // dongle runs `version` without a pending image and no boot since.
+    if !st.pending && st.version == version {
+        s.close();
+        record.accept(&counters, chain);
+        record.store(record_dir)?;
+        record.log(record_dir, &format!("firmware update {version} confirmed (the earlier answer was lost): boot {before}->{}", record.boot_count));
+        return Ok(record);
+    }
     // The boot is explained either way, so it is recorded. A dongle without a pending image,
     // or with another version, rolled back (self-check, reset or the 60 s timer).
     if !st.pending || st.version != version {

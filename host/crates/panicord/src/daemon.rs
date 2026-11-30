@@ -418,9 +418,9 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
             return fire(Reason::ShutdownTimeout);
         }
         if let Some(r) = trigger.fired() {
-            // The monitor thread fired (timeout); in a dry run we end here.
-            monitor.stop();
-            return Ok(Outcome::Triggered(r));
+            // The monitor thread fired (timeout): wait for the power-off like any caller (for
+            // real it never returns), then end the dry run.
+            return fire(r);
         }
         let now = Instant::now();
         match open_challenge {

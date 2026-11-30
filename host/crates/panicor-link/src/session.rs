@@ -146,6 +146,10 @@ impl<F: Read + Write + AsRawFd> Session<F> {
                     if let Some(sink) = self.log_sink.as_mut() {
                         sink(l);
                     }
+                    // a flood of LOG must not hide that nothing else arrives in time
+                    if Instant::now() >= deadline {
+                        return Err(LinkError::Timeout);
+                    }
                     continue;
                 }
                 return Ok(m);

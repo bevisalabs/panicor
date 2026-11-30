@@ -111,7 +111,11 @@ fn rolled_back_update_is_not_confirmed() {
     send_update(&dir, &rec, &id, open(&sim.path), &image(1, "panicor", 3000), &mut |_, _| {}).unwrap();
     // the new image failed before it counted its boot; the previous one boots and counts it:
     // boot + 1 exactly as expected, but the device is not running the update
-    sim.store.lock().unwrap().pending_verify = false;
+    {
+        let mut st = sim.store.lock().unwrap();
+        st.pending_verify = false;
+        st.running_version = "1.0.0".into(); // the previous image
+    }
     let err = confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3").unwrap_err();
     assert!(err.contains("rolled back"), "{err}");
     // the session itself was explained and recorded: the next one is a normal session
@@ -139,6 +143,34 @@ fn update_mode_works_across_main_protocol_versions() {
     // the dongle back on this host's main version: a normal session explains everything
     sim.store.lock().unwrap().protocol_version = 0;
     panicor_provision::reconfirm(&dir, &rec, &id, open(&sim.path), false).unwrap();
+}
+
+/// The dongle confirmed, but its answer was lost before the record was stored: the retry
+/// finds the update running, nothing pending, the boot explained - that is a success, not a
+/// "rolled back".
+#[test]
+fn a_lost_confirm_answer_is_confirmed_on_retry() {
+    let (dir, rec, sim, e) = setup("update-lost-ack");
+    let id = e.record.identity;
+    send_update(&dir, &rec, &id, open(&sim.path), &image(1, "panicor", 3000), &mut |_, _| {}).unwrap();
+    let path = panicor_link::record::Record::path(&rec, &id);
+    let before = std::fs::read(&path).unwrap();
+    confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3").unwrap();
+    std::fs::write(&path, before).unwrap(); // as if the answer never arrived
+    let r = confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3").unwrap();
+    assert_eq!(r.boot_count, e.record.boot_count + 1);
+}
+
+/// C33 L9: the other slot holds the last confirmed image; an update over a pending one is
+/// refused before anything is sent.
+#[test]
+fn no_update_over_a_pending_one() {
+    let (dir, rec, sim, e) = setup("update-over-pending");
+    let id = e.record.identity;
+    send_update(&dir, &rec, &id, open(&sim.path), &image(1, "panicor", 3000), &mut |_, _| {}).unwrap();
+    let err = send_update(&dir, &rec, &id, open(&sim.path), &image(2, "panicor", 3000), &mut |_, _| {}).unwrap_err();
+    assert!(err.contains("unconfirmed") && err.contains("confirm it first"), "{err}");
+    confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3").unwrap();
 }
 
 #[test]

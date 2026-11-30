@@ -336,21 +336,18 @@ impl Trigger {
         Ok(t)
     }
 
-    /// Fire the trigger. Returns false if it had already fired. For real it never returns;
-    /// in a dry run it returns once the power-off was issued.
+    /// Fire the trigger. Every caller - also one that comes after another thread fired -
+    /// waits until the power-off was issued; for real none of them returns (2026-11-30: a
+    /// second caller returned at once, and the process could end, watchdog closed and marker
+    /// cleared, before the power-off threads were done). Returns true for the caller that
+    /// fired it (dry run).
     pub fn fire(&self, reason: Reason) -> bool {
-        if self.shared.fired.swap(true, Ordering::SeqCst) {
-            return false;
-        }
-        self.shared.reason.store(reason as u8, Ordering::SeqCst);
-        let _ = self.shared.t0.set(Instant::now());
-        for i in 0..3 {
-            self.shared.wake(i);
-        }
-        self.shared.power.mark("TRIGGER");
-        self.shared.power.mark(reason.as_str());
-        if !self.real {
-            crate::log::warn(&format!("TRIGGER: {}", reason.as_str()));
+        // The first reason wins, and it is in place before `fired` is: whoever sees the trigger
+        // fired also sees its reason.
+        let _ = self.shared.reason.compare_exchange(0, reason as u8, Ordering::SeqCst, Ordering::SeqCst);
+        let first = !self.shared.fired.swap(true, Ordering::SeqCst);
+        if first {
+            self.start(reason);
         }
         let mut issued = self.shared.issued.lock().unwrap_or_else(|e| e.into_inner());
         while !*issued {
@@ -363,7 +360,19 @@ impl Trigger {
                 unsafe { libc::pause() };
             }
         }
-        true
+        first
+    }
+
+    fn start(&self, reason: Reason) {
+        let _ = self.shared.t0.set(Instant::now());
+        for i in 0..3 {
+            self.shared.wake(i);
+        }
+        self.shared.power.mark("TRIGGER");
+        self.shared.power.mark(reason.as_str());
+        if !self.real {
+            crate::log::warn(&format!("TRIGGER: {}", reason.as_str()));
+        }
     }
 
     pub fn fired(&self) -> Option<Reason> {
@@ -424,6 +433,24 @@ mod tests {
             thread::sleep(Duration::from_millis(150));
             self.log.lock().unwrap().push(("dropped", self.start.elapsed()));
         }
+    }
+
+    /// A second caller (the main loop after the monitor thread fired) must not get past the
+    /// trigger before the power-off was issued, and the first reason is the one reported.
+    #[test]
+    fn a_second_caller_waits_for_the_power_off_too() {
+        let (p, log, _) = probe(true);
+        // the sync hangs: the power-off is issued only at the end of its 200 ms bound
+        let t = Arc::new(Trigger::prepare(p, WipeStage::none(), Timing::bounded(200, 1000, 5000), false, None).unwrap());
+        let t1 = t.clone();
+        let first = thread::spawn(move || t1.fire(Reason::Timeout));
+        thread::sleep(Duration::from_millis(30));
+        let start = Instant::now();
+        assert!(!t.fire(Reason::Motion), "the second caller did not fire it");
+        assert!(steps(&log).contains(&"off"), "returned before the power-off: {:?}", steps(&log));
+        assert!(start.elapsed() > Duration::from_millis(100), "{:?}", start.elapsed());
+        assert!(first.join().unwrap());
+        assert_eq!(t.fired(), Some(Reason::Timeout));
     }
 
     #[test]
