@@ -1401,7 +1401,10 @@ flowchart LR
     4. [x] Trial: kit built, installed into a directory with `ROOT=`, config valid.
        (2026-11-30: 4.9 MB, both packages, modes root-only, a second install refuses to
        overwrite, `panicord --check` accepts the config, the udev serial matches the dongle.)
-    5. [ ] On the test machine: install, dry run, setup, the tests of docs/test-machine.md.
+    5. [ ] On the test machine: install, dry run, setup (done 2026-11-30, hardware-tests.md
+       "Test machine"), the tests of docs/test-machine.md (open: need the user to power the
+       machine on after each trigger; netconsole to the development machine needs UDP 6666
+       open in its nftables input chain).
   - Open: which distribution the test machine runs; SSH access for running the tests from
     here (optional).
 

@@ -235,6 +235,20 @@ with the release CA. This board stays as it is (experiment); new boards will be 
 | 14 | Firmware bb757f6 (FRS write accepts "record valid", logs the raw status) | confirmed, boot 8; two armings: label as pinned, no warning |
 | 15 | Wrong label pinned in the record (test only, restored afterwards) | "sensor label ... instead of the pinned ...: the motion sensor was replaced or reprogrammed": arming failed, trigger fired (dry run, exit 3); with the real label it arms again |
 
+### Test machine (PLAN.md C35, 2026-11-30)
+
+Lenovo ThinkPad 20BWS11H00, Arch, kernel 7.3.6, LUKS root unlocked by a TPM agent, iTCO
+watchdog, no IOMMU active, no Thunderbolt. Kit installed with `install-kit.sh` over SSH.
+
+| # | Step | Result |
+|---|---|---|
+| 1 | Kit install (package, identity, record, udev rule) | ok; `panicord --check`: sysrq o and the power-off syscall available, ACPI S5 |
+| 2 | First contact after plugging the dongle in | **silent** (no byte on HELLO, also in update mode); a reset through RTS (esptool's hard-reset pattern) brought it back. Cause open: something toggled DTR/RTS at enumeration and left the chip in the ROM (download mode is off). Watch for it at the next plug-in |
+| 3 | `reconfirm` (two power-ups: plug-in, reset) | accepted; USB path pinned on this machine (`usb2/2-3`, no hub), round trip 66 ms, sensor label as pinned |
+| 4 | Dry run | armed, ~48 frames/s, quiet |
+| 5 | Setup: `init_on_free=1` (UKI rebuilt, the old one kept as `arch-linux-before-panicor.efi`), lid respects the suspend block, `inhibit_suspend`, watchdog `/dev/watchdog0`, reboot | all checks green except memory encryption (none), UEFI MOR, IOMMU (firmware setting); after the reboot the dongle answered at once (boot +1) |
+| 6 | Environment measurement (rest, 75 s, laptop on a desk) | magnetometer unchanged at most 60 ms, acceleration 120 ms: `frozen_ms` 600 proposed; field 54-58 uT; not adopted (no allowed-disturbance phase yet) |
+
 ## 5. Release hardening (irreversible: production device)
 
 Follow `docs/hardening.md` "Procedure". Then:
