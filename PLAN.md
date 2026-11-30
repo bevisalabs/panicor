@@ -1421,10 +1421,10 @@ flowchart LR
        Software fix (row 19): the brownout interrupt puts the chip into deep sleep instead of
        restarting (PANICOR_BROWNOUT_SLEEP, detector at 2.94 V): 4/4 warm reboots passed, on
        in release builds. Open: the same without the GPIO9 resistor (user removes it).
-    8. [ ] **Test machine reboot hung after the shutdown hook** (row 16): "watchdog did not
-       stop", final key wipe, page cache dropped, then nothing. Find what blocks after the
-       wipe (sync or the DM detach on the wiped root, cf. the VM finding) and make the hook
-       end the reboot itself.
+    8. [ ] **Test machine reboot hung in the shutdown hook** (row 16, twice): it stopped between
+       "page cache dropped" and "keys wiped": the hook's own code pages, evicted by the cache
+       drop, were read back from the suspended root. Fixed: mlockall() first (HISTORY.md).
+       Open: deploy the package to the test machine, then repeated reboots.
   - Open: which distribution the test machine runs; SSH access for running the tests from
     here (optional).
 

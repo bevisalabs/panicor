@@ -256,6 +256,14 @@ fn shutdown_hook(action: &str) -> ExitCode {
     let action = found.as_str();
     let mut k = OpenOptions::new().write(true).open("/dev/kmsg").ok();
     kmsg(&mut k, &format!("{action}: final key wipe"));
+    // Every page of this program in RAM before the page cache goes and the root volume is
+    // suspended: a code page read back from the suspended root blocks for good (2026-11-30,
+    // test machine: twice hung between "page cache dropped" and "keys wiped"). panicord does
+    // the same for its trigger.
+    // SAFETY: plain syscall.
+    if unsafe { libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE) } != 0 {
+        kmsg(&mut k, &format!("mlockall: {} (the wipe may block)", std::io::Error::last_os_error()));
+    }
     // SAFETY: plain syscall; nothing should be dirty any more (filesystems are read-only).
     unsafe { libc::sync() };
     match std::fs::write("/proc/sys/vm/drop_caches", "3") {

@@ -2,6 +2,19 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2026-11-30 — the shutdown hook could hang inside the key wipe (C35)
+
+`panicorctl shutdown-hook`, the last step of every systemd reboot and power-off, dropped the
+page cache and then suspended the dm-crypt root to wipe its key, without locking its own memory.
+Dropping the cache also evicts the hook's own code pages; one of them read back from the
+suspended root blocks for good. On the test machine (2026-11-30) two of about ten reboots hung
+between "page cache dropped" and "keys wiped": the machine stayed powered, the root key
+possibly still in RAM, until someone pressed Ctrl-Alt-Del or systemd's reboot watchdog reset
+it (10 min). The hook now calls `mlockall(MCL_CURRENT | MCL_FUTURE)` first, as panicord does for
+its trigger.
+
+Found by the trigger tests on the test machine.
+
 ## 2026-11-30 — root wrote configuration files through planted links (C33 D5)
 
 `control`'s `edit::write_atomic` (configuration and threshold changes, run as root) used the
