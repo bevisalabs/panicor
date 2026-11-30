@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Interop test: firmware link/session/provisioning code (ESP-IDF linux target) against the
 # real host tools. Needs: host/target/release built (cargo build --release --examples in host/) and
-# this project built (idf.py build here).
+# this project built (idf.py --preview -B build-idf6 build here, ESP-IDF 6.1.1).
 #
 # Scenarios: blank INFO, enroll, locked re-provisioning, arm + motion trigger, arm + sensor
 # stall trigger, arm + SIGTERM disarm, foreign host identity, arm + device kill trigger,
@@ -13,11 +13,12 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../../.." && pwd)"
 bin="$root/host/target/release"
-dev_elf="${PANICOR_DEVICE_ELF:-$here/build/panicor-linux-device.elf}"
-work="$here/build/interop"
+dev_elf="${PANICOR_DEVICE_ELF:-$here/build-idf6/panicor-linux-device.elf}"
+build=$(dirname "$dev_elf")
+work="$build/interop"
 
 [ -x "$bin/panicord" ] && [ -x "$bin/panicor-provision" ] || { echo "build host/ first"; exit 2; }
-[ -x "$dev_elf" ] || { echo "build $here first (idf.py build)"; exit 2; }
+[ -x "$dev_elf" ] || { echo "build $here first (idf.py --preview -B build-idf6 build)"; exit 2; }
 
 rm -rf "$work"
 mkdir -p "$work"
@@ -313,7 +314,7 @@ stop_device
 #     flag across a restart, NVS erase + re-provisioning, admin re-enrolment, eFuse marker.
 export PANICOR_SIM_FLASH="$work/flash.bin" PANICOR_SIM_EFUSE_KEY="$work/efuse-key.bin"
 rm -f "$PANICOR_SIM_FLASH" "$PANICOR_SIM_EFUSE_KEY"
-python3 -I "$here/sim_flash.py" create "$PANICOR_SIM_FLASH" "$here/build/partition_table/partition-table.bin"
+python3 -I "$here/sim_flash.py" create "$PANICOR_SIM_FLASH" "$build/partition_table/partition-table.bin"
 restart_device() { stop_device; start_device; }
 enroll_p() { # $1 = log, $2.. = extra arguments
     local log=$1; shift

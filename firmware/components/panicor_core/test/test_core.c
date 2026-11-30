@@ -10,6 +10,7 @@
 #include "pc_detect.h"
 #include "pc_link.h"
 #include "pc_mesh.h"
+#include "pc_security.h"
 
 #ifndef VECTORS_PATH
 #error "VECTORS_PATH must point to docs/test-vectors/vectors.txt"
@@ -852,6 +853,81 @@ static void test_mesh(void)
     CHECK(!mesh_run(LINE_GLITCH_ONCE, 0x0f0f0f0fu, 0xf0f0f0f0u, 0, 35, NULL));
 }
 
+/* The locked-down ESP32-H2 devkit (docs/hardware-tests.md, C30e): every release flag. */
+static pc_efuse_view_t locked_view(void)
+{
+    pc_efuse_view_t e = {
+        .secure_boot_en = true,
+        .crypt_cnt_set = 3,
+        .crypt_cnt_width = 3,
+        .wr_dis_crypt_cnt = true,
+        .dis_download_manual_encrypt = true,
+        .dis_pad_jtag = true,
+        .dis_usb_jtag = true,
+        .soft_dis_jtag_set = 3,
+        .dis_download_mode = true,
+        .efuse_identity = true,
+    };
+    return e;
+}
+
+static void test_security_flags(void)
+{
+    const uint16_t release = PC_STATE_FLAG_SECURE_BOOT | PC_STATE_FLAG_FLASH_ENCRYPTION | PC_STATE_FLAG_JTAG_DISABLED |
+                             PC_STATE_FLAG_SECURE_DOWNLOAD | PC_STATE_FLAG_EFUSE_IDENTITY;
+    pc_efuse_view_t e = locked_view();
+    CHECK(pc_security_flags(&e) == release);
+    e.tamper_marker = true;
+    CHECK(pc_security_flags(&e) == (release | PC_STATE_FLAG_TAMPER_MARKER));
+
+    pc_efuse_view_t blank = {.crypt_cnt_width = 3};
+    CHECK(pc_security_flags(&blank) == 0);
+
+    /* flash encryption: development (odd count), counter not write-protected, ROM encryption
+     * open, or an odd write-protected counter (ESP-IDF calls that release) are not release */
+    e = locked_view();
+    e.crypt_cnt_set = 1;
+    CHECK(!(pc_security_flags(&e) & PC_STATE_FLAG_FLASH_ENCRYPTION));
+    e = locked_view();
+    e.wr_dis_crypt_cnt = false;
+    CHECK(!(pc_security_flags(&e) & PC_STATE_FLAG_FLASH_ENCRYPTION));
+    e = locked_view();
+    e.dis_download_manual_encrypt = false;
+    CHECK(!(pc_security_flags(&e) & PC_STATE_FLAG_FLASH_ENCRYPTION));
+    e = locked_view();
+    e.crypt_cnt_width = 0;
+    e.crypt_cnt_set = 0;
+    CHECK(!(pc_security_flags(&e) & PC_STATE_FLAG_FLASH_ENCRYPTION));
+
+    /* JTAG: both hard disables and an odd soft-disable count */
+    e = locked_view();
+    e.dis_usb_jtag = false;
+    CHECK(!(pc_security_flags(&e) & PC_STATE_FLAG_JTAG_DISABLED));
+    e = locked_view();
+    e.dis_pad_jtag = false;
+    CHECK(!(pc_security_flags(&e) & PC_STATE_FLAG_JTAG_DISABLED));
+    e = locked_view();
+    e.soft_dis_jtag_set = 2; /* even: re-enabled */
+    CHECK(!(pc_security_flags(&e) & PC_STATE_FLAG_JTAG_DISABLED));
+    e.soft_dis_jtag_set = 1;
+    CHECK(pc_security_flags(&e) & PC_STATE_FLAG_JTAG_DISABLED);
+
+    /* download mode: disabled or secure download */
+    e = locked_view();
+    e.dis_download_mode = false;
+    CHECK(!(pc_security_flags(&e) & PC_STATE_FLAG_SECURE_DOWNLOAD));
+    e.enable_security_download = true;
+    CHECK(pc_security_flags(&e) & PC_STATE_FLAG_SECURE_DOWNLOAD);
+
+    /* each flag only from its own eFuses */
+    e = locked_view();
+    e.secure_boot_en = false;
+    CHECK(pc_security_flags(&e) == (release & ~PC_STATE_FLAG_SECURE_BOOT));
+    e = locked_view();
+    e.efuse_identity = false;
+    CHECK(pc_security_flags(&e) == (release & ~PC_STATE_FLAG_EFUSE_IDENTITY));
+}
+
 int main(void)
 {
     test_link_vectors();
@@ -872,6 +948,7 @@ int main(void)
     test_detect_nan();
     test_sh2();
     test_mesh();
+    test_security_flags();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

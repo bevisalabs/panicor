@@ -926,9 +926,17 @@ flowchart LR
   2. [x] Backup signing key support (question 1 still to decide): second RSA-3072 key, kept
          offline; the bootloader carries its signature, so the first boot burns it as
          `SECURE_BOOT_DIGEST1` before revoking the unused slot.
-  3. [ ] Firmware: `secinfo_flags()` checked against the release eFuses (flags 2-4 really set after
+  3. [x] Firmware: `secinfo_flags()` checked against the release eFuses (flags 2-4 really set after
          the lockdown; JTAG flag = hard and soft disable). Host: `panicord` warns at every arm
          when the release flags are missing (decided 2026-11-29: a warning, not a refusal).
+         Done 2026-11-30 (C33): the flags come from one portable function
+         (`panicor_core/src/pc_security.c`, host-tested) with the enrolment check's rules
+         (flash encryption: full write-protected counter + no manual encryption; JTAG: both
+         hard disables + soft disable); the Linux build uses it too. The host derives the same
+         flags from the INFO eFuse bits (`SecurityReport::derived_flags`) and refuses to enrol
+         on a release CA when the reported flags disagree (after enrolment the host sees only
+         the flags). Arming: release CA refuses, dev CA warns (`daemon.rs`). Hardware: all
+         release flags set on the locked devkit.
   4. [ ] `secure.sh lockdown` for board A: read-only eFuse summary, the exact list of fields to
          burn, typed `burn`, then in this order:
          a. while manual encryption is still allowed: write the signed release bootloader
@@ -1295,12 +1303,21 @@ flowchart LR
       start, later starts refused). Both fixes verified by reverting them (the test fails).
   - [ ] C33 devkit: signed release update of the locked devkit to the C33 firmware
     (`secure.sh build/sign/update release`), then the hardware checks (dry runs only).
+  - [x] Hardware tests of the C33 firmware on the locked devkit (docs/hardware-tests.md).
+  - [x] ESP-IDF 5.5.6 build folders removed; `run-interop.sh` defaults to `build-idf6`.
+  - [ ] Tamper test on the locked devkit: **not run** (2026-11-30). A mesh event stores
+    `tampered` in NVS for good; the device then refuses sessions and updates, and NVS can
+    only be erased with esptool, which the locked devkit no longer allows: the devkit would
+    be unusable. Waits for the user's decision (see the answer of 2026-11-30).
   - Open questions (C33):
     - Q1. Update correctness (F6 follow-up): how is a correct update ensured beyond signature,
       secure version and the confirm-after-session rule? Candidates: the host refuses to
       confirm unless a full armed dry-run session with telemetry passed; an image hash
       reported in INFO and compared with the signed image; a staged update test in CI
-      (linux-device) before signing.
+      (linux-device) before signing. Left open by the user (2026-11-30).
+    - Q2. Battery variant (docs/battery-variant.md): after the PCB redesign for the ESP32-C5
+      (user, 2026-11-30). Open point.
+    - Q3. Physical attacks (docs/physical-attacks.md): which countermeasures to implement.
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
       (check-in within an interval while armed, warning, grace period, then coordinated

@@ -148,7 +148,7 @@ At least one of the five thresholds must be non-zero.
 | 52 | u32 | `boot_count`: power-ups since COMMIT |
 | 56 | u32 | `session_count`: sessions since COMMIT, including this one |
 | 60 | u32 | `tamper_count`: tamper mesh events since COMMIT |
-| 64 | u16 | `flags`: 0 eFuse tamper marker, 1 Secure Boot, 2 flash encryption (release), 3 JTAG disabled, 4 secure download mode, 5 identity key in eFuse, 6 updated image not yet confirmed |
+| 64 | u16 | `flags`: 0 eFuse tamper marker, 1 Secure Boot, 2 flash encryption (release), 3 JTAG disabled, 4 secure download mode, 5 identity key in eFuse, 6 updated image not yet confirmed. Bits 1-4 come from the eFuses only (`pc_security.c`, the same rules as the host's enrolment check): 1 `SECURE_BOOT_EN`; 2 every `SPI_BOOT_CRYPT_CNT` bit set, the counter write-protected and `DIS_DOWNLOAD_MANUAL_ENCRYPT`; 3 `DIS_PAD_JTAG`, `DIS_USB_JTAG` and an odd `SOFT_DIS_JTAG` count; 4 `DIS_DOWNLOAD_MODE` or `ENABLE_SECURITY_DOWNLOAD` |
 | 66 | u16 | padding, 0 |
 | 68 | 32 | `chain_before`: session chain before this session |
 | 100 | u32×8 | `recent_boots`: `boot_count` of the previous 8 sessions, oldest first (0 = none) |

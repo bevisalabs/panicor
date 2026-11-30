@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include "pc_app.h"
+#include "pc_security.h"
 #include "secinfo.h"
 
 bool secinfo_tamper_marker(void)
@@ -23,12 +24,22 @@ static bool release(void)
 
 uint16_t secinfo_flags(void)
 {
-    uint16_t f = secinfo_tamper_marker() ? PC_STATE_FLAG_TAMPER_MARKER : 0;
-    if (release()) {
-        f |= PC_STATE_FLAG_SECURE_BOOT | PC_STATE_FLAG_FLASH_ENCRYPTION | PC_STATE_FLAG_JTAG_DISABLED |
-             PC_STATE_FLAG_SECURE_DOWNLOAD | PC_STATE_FLAG_EFUSE_IDENTITY;
-    }
-    return f;
+    /* The same derivation as on the chip: release = the locked-down devkit's eFuses. */
+    bool r = release();
+    const pc_efuse_view_t e = {
+        .tamper_marker = secinfo_tamper_marker(),
+        .secure_boot_en = r,
+        .crypt_cnt_set = r ? 3 : 0,
+        .crypt_cnt_width = 3,
+        .wr_dis_crypt_cnt = r,
+        .dis_download_manual_encrypt = r,
+        .dis_pad_jtag = r,
+        .dis_usb_jtag = r,
+        .soft_dis_jtag_set = r ? 3 : 0,
+        .dis_download_mode = r,
+        .efuse_identity = r,
+    };
+    return pc_security_flags(&e);
 }
 
 void secinfo_report(uint8_t out[SECINFO_REPORT_LEN])

@@ -219,10 +219,43 @@ impl SecurityReport {
         Some(((nibble & 7) as u8, nibble & 8 != 0))
     }
 
+    /// The eFuse-derived STATUS flags (Secure Boot, flash encryption release, JTAG off, secure
+    /// download), by the firmware's rules (`pc_security.c`): flash encryption needs the full,
+    /// write-protected counter and no manual encryption; JTAG both hard disables and an odd
+    /// soft-disable count.
+    pub fn derived_flags(&self) -> u16 {
+        use crate::app::state_flag;
+        let has = |b: u16| self.efuse & b == b;
+        let mut f = 0;
+        if has(efuse::SECURE_BOOT_EN) {
+            f |= state_flag::SECURE_BOOT;
+        }
+        if self.crypt_cnt == 3 && has(efuse::WR_DIS_CRYPT_CNT | efuse::DIS_DOWNLOAD_MANUAL_ENCRYPT) {
+            f |= state_flag::FLASH_ENCRYPTION;
+        }
+        if has(efuse::DIS_PAD_JTAG | efuse::DIS_USB_JTAG | efuse::SOFT_DIS_JTAG) {
+            f |= state_flag::JTAG_DISABLED;
+        }
+        if self.efuse & (efuse::DIS_DOWNLOAD_MODE | efuse::ENABLE_SECURITY_DOWNLOAD) != 0 {
+            f |= state_flag::SECURE_DOWNLOAD;
+        }
+        f
+    }
+
     /// What is missing for the release state (PLAN.md C30): empty when the chip is locked
-    /// down. `rd_dis` and the digests are checked per key purpose.
+    /// down. `rd_dis` and the digests are checked per key purpose. The flags the firmware
+    /// reports must agree with its eFuses: after enrolment the host sees only the flags.
     pub fn release_gaps(&self) -> Vec<String> {
+        use crate::app::state_flag;
         let mut gaps = vec![];
+        let mask = state_flag::SECURE_BOOT | state_flag::FLASH_ENCRYPTION | state_flag::JTAG_DISABLED | state_flag::SECURE_DOWNLOAD;
+        if self.flags & mask != self.derived_flags() {
+            gaps.push(format!(
+                "the firmware reports the flags {} but its eFuses give {}",
+                state_flag::describe(self.flags & mask),
+                state_flag::describe(self.derived_flags())
+            ));
+        }
         let need = [
             (efuse::SECURE_BOOT_EN, "Secure Boot"),
             (efuse::DIS_DOWNLOAD_MODE, "ROM download mode disabled"),
@@ -360,8 +393,9 @@ mod tests {
 
     #[test]
     fn security_report_and_release_gaps() {
+        use crate::app::state_flag;
         let mut r = SecurityReport {
-            flags: 0,
+            flags: state_flag::SECURE_BOOT | state_flag::FLASH_ENCRYPTION | state_flag::JTAG_DISABLED | state_flag::SECURE_DOWNLOAD,
             efuse: efuse::SECURE_BOOT_EN
                 | efuse::DIS_DIRECT_BOOT
                 | efuse::DIS_DOWNLOAD_MODE
@@ -383,6 +417,7 @@ mod tests {
         assert!(r.release_gaps().is_empty(), "{:?}", r.release_gaps());
         // the development devkit of 2026-11-29: KEY2 with one corrected error
         let mut dev = r;
+        dev.flags = state_flag::SECURE_BOOT;
         dev.efuse = efuse::SECURE_BOOT_EN | efuse::DIS_DIRECT_BOOT;
         dev.crypt_cnt = 1;
         dev.key_purpose = [1, 9, 4, 0, 0, 0];
@@ -394,10 +429,49 @@ mod tests {
             assert!(g.contains(want), "{want}: {g}");
         }
         assert!(!g.contains("slot 0"), "{g}");
+        assert!(!g.contains("firmware reports"), "{g}");
         r.rs_err = [0x0008_0000, 0]; // BLOCK5 failed
         assert!(r.release_gaps().join(";").contains("BLOCK5: uncorrectable"));
         let mut b = r.encode();
         b[30] = 1;
         assert!(SecurityReport::decode(&b).is_err());
+    }
+
+    /// The same cases as `test_security_flags` in firmware/components/panicor_core/test.
+    #[test]
+    fn flags_follow_the_efuses_by_the_firmware_rules() {
+        use crate::app::state_flag as sf;
+        let locked = SecurityReport {
+            efuse: efuse::SECURE_BOOT_EN
+                | efuse::DIS_DOWNLOAD_MODE
+                | efuse::DIS_DOWNLOAD_MANUAL_ENCRYPT
+                | efuse::DIS_PAD_JTAG
+                | efuse::DIS_USB_JTAG
+                | efuse::SOFT_DIS_JTAG
+                | efuse::WR_DIS_CRYPT_CNT,
+            crypt_cnt: 3,
+            ..Default::default()
+        };
+        let all = sf::SECURE_BOOT | sf::FLASH_ENCRYPTION | sf::JTAG_DISABLED | sf::SECURE_DOWNLOAD;
+        assert_eq!(locked.derived_flags(), all);
+        assert_eq!(SecurityReport::default().derived_flags(), 0);
+        let without = |e: u16| SecurityReport { efuse: locked.efuse & !e, ..locked }.derived_flags();
+        assert_eq!(without(efuse::SECURE_BOOT_EN), all & !sf::SECURE_BOOT);
+        for e in [efuse::WR_DIS_CRYPT_CNT, efuse::DIS_DOWNLOAD_MANUAL_ENCRYPT] {
+            assert_eq!(without(e), all & !sf::FLASH_ENCRYPTION);
+        }
+        for e in [efuse::DIS_PAD_JTAG, efuse::DIS_USB_JTAG, efuse::SOFT_DIS_JTAG] {
+            assert_eq!(without(e), all & !sf::JTAG_DISABLED);
+        }
+        assert_eq!(without(efuse::DIS_DOWNLOAD_MODE), all & !sf::SECURE_DOWNLOAD);
+        let secure_dl = SecurityReport { efuse: (locked.efuse & !efuse::DIS_DOWNLOAD_MODE) | efuse::ENABLE_SECURITY_DOWNLOAD, ..locked };
+        assert_eq!(secure_dl.derived_flags(), all);
+        assert_eq!(SecurityReport { crypt_cnt: 1, ..locked }.derived_flags(), all & !sf::FLASH_ENCRYPTION);
+
+        // a firmware whose flags claim more than its eFuses is a release gap
+        let liar = SecurityReport { flags: all, efuse: locked.efuse & !efuse::SOFT_DIS_JTAG, ..locked };
+        assert!(liar.release_gaps().iter().any(|g| g.contains("firmware reports")), "{:?}", liar.release_gaps());
+        let honest = SecurityReport { flags: all, ..locked };
+        assert!(!honest.release_gaps().iter().any(|g| g.contains("firmware reports")));
     }
 }

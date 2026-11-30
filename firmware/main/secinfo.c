@@ -7,10 +7,9 @@
 #include "esp_efuse.h"
 #include "soc/efuse_reg.h"
 #include "esp_efuse_table.h"
-#include "esp_flash_encrypt.h"
-#include "esp_secure_boot.h"
 #include "keystore.h"
 #include "pc_app.h"
+#include "pc_security.h"
 
 bool secinfo_tamper_marker(void)
 {
@@ -18,28 +17,30 @@ bool secinfo_tamper_marker(void)
     return esp_efuse_read_block(EFUSE_BLK3, b, 0, 8 * sizeof(b)) == ESP_OK && memcmp(b, "TMPR", 4) == 0;
 }
 
+static size_t count(const esp_efuse_desc_t *field[])
+{
+    size_t n = 0;
+    esp_efuse_read_field_cnt(field, &n);
+    return n;
+}
+
 uint16_t secinfo_flags(void)
 {
-    uint16_t f = 0;
-    if (secinfo_tamper_marker()) {
-        f |= PC_STATE_FLAG_TAMPER_MARKER;
-    }
-    if (esp_secure_boot_enabled()) {
-        f |= PC_STATE_FLAG_SECURE_BOOT;
-    }
-    if (esp_efuse_is_flash_encryption_enabled() && esp_get_flash_encryption_mode() == ESP_FLASH_ENC_MODE_RELEASE) {
-        f |= PC_STATE_FLAG_FLASH_ENCRYPTION;
-    }
-    if (esp_efuse_read_field_bit(ESP_EFUSE_DIS_PAD_JTAG) && esp_efuse_read_field_bit(ESP_EFUSE_DIS_USB_JTAG)) {
-        f |= PC_STATE_FLAG_JTAG_DISABLED;
-    }
-    if (esp_efuse_read_field_bit(ESP_EFUSE_ENABLE_SECURITY_DOWNLOAD) || esp_efuse_read_field_bit(ESP_EFUSE_DIS_DOWNLOAD_MODE)) {
-        f |= PC_STATE_FLAG_SECURE_DOWNLOAD;
-    }
-    if (ks_backend() == KS_BACKEND_EFUSE_ECDSA) {
-        f |= PC_STATE_FLAG_EFUSE_IDENTITY;
-    }
-    return f;
+    const pc_efuse_view_t e = {
+        .tamper_marker = secinfo_tamper_marker(),
+        .secure_boot_en = esp_efuse_read_field_bit(ESP_EFUSE_SECURE_BOOT_EN),
+        .crypt_cnt_set = (uint8_t)count(ESP_EFUSE_SPI_BOOT_CRYPT_CNT),
+        .crypt_cnt_width = (uint8_t)ESP_EFUSE_SPI_BOOT_CRYPT_CNT[0]->bit_count,
+        .wr_dis_crypt_cnt = esp_efuse_read_field_bit(ESP_EFUSE_WR_DIS_SPI_BOOT_CRYPT_CNT),
+        .dis_download_manual_encrypt = esp_efuse_read_field_bit(ESP_EFUSE_DIS_DOWNLOAD_MANUAL_ENCRYPT),
+        .dis_pad_jtag = esp_efuse_read_field_bit(ESP_EFUSE_DIS_PAD_JTAG),
+        .dis_usb_jtag = esp_efuse_read_field_bit(ESP_EFUSE_DIS_USB_JTAG),
+        .soft_dis_jtag_set = (uint8_t)count(ESP_EFUSE_SOFT_DIS_JTAG),
+        .dis_download_mode = esp_efuse_read_field_bit(ESP_EFUSE_DIS_DOWNLOAD_MODE),
+        .enable_security_download = esp_efuse_read_field_bit(ESP_EFUSE_ENABLE_SECURITY_DOWNLOAD),
+        .efuse_identity = ks_backend() == KS_BACKEND_EFUSE_ECDSA,
+    };
+    return pc_security_flags(&e);
 }
 
 static void put16(uint8_t *p, uint16_t v)
@@ -53,13 +54,6 @@ static void put32(uint8_t *p, uint32_t v)
     for (int i = 0; i < 4; i++) {
         p[i] = (uint8_t)(v >> (8 * i));
     }
-}
-
-static size_t count(const esp_efuse_desc_t *field[])
-{
-    size_t n = 0;
-    esp_efuse_read_field_cnt(field, &n);
-    return n;
 }
 
 void secinfo_report(uint8_t out[SECINFO_REPORT_LEN])
