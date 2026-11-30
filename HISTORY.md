@@ -2,6 +2,32 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2026-11-30 — root followed planted symlinks in the record directory (C33 L1)
+
+`Record::store` opened the fixed name `<id>.rec.tmp` with create+truncate, without
+`O_NOFOLLOW`/`O_EXCL`, and then (since the same day) chowned it to the owner of the record.
+Root (`panicord`, `panicorctl control`) writes records into a directory that may belong to an
+ordinary user (`~/.panicor/records`). That user could plant `<id>.rec.tmp -> /etc/shadow`:
+root truncated the target, wrote the record into it and handed it to the user, a local
+privilege escalation. `Record::log` followed a planted `.log` link the same way (append).
+
+Now: a stale or planted temp entry is removed (a symlink as the link itself), the file is
+created exclusively with `O_NOFOLLOW`, its owner set before anything is written, the owner
+read with lstat; the log is opened with `O_NOFOLLOW` and keeps the directory's owner.
+
+Found by the C33 review of the link crate.
+
+## 2026-11-30 — a second trigger caller could end the process before the power-off (C33 D1)
+
+`Trigger::fire` returned at once for every caller after the first. When the monitor thread
+fired (link timeout, e.g. after a resume), the main loop's next `fire` returned, and `run`
+went on to close the hardware watchdog, clear the armed marker and exit with code 3 while the
+wipe/power-off threads were still in their steps: the machine could stay on with keys in
+RAM, nothing restarted the daemon. Now every caller waits until the power-off was issued
+(for real none returns); the first reason is stored before the fired flag.
+
+Found by the C33 review of panicord.
+
 ## 2026-11-30 — Release builds did not count power-ups (boot counter inside a log macro)
 
 `app_main.c` incremented the boot counter as an argument of `ESP_LOGI`. Below the configured
@@ -272,29 +298,3 @@ cuts power without sync. Run `systemctl stop panicord` first.
 
 Found by a Claude Security scan (report `CLAUDE-SECURITY-20261121-223757/`, panel vote 2/3).
 The patch was verified by an independent review and an adversarial review of the diff.
-
-## 2026-11-30: root followed planted symlinks in the record directory (C33 L1)
-
-`Record::store` opened the fixed name `<id>.rec.tmp` with create+truncate, without
-`O_NOFOLLOW`/`O_EXCL`, and then (since the same day) chowned it to the owner of the record.
-Root (`panicord`, `panicorctl control`) writes records into a directory that may belong to an
-ordinary user (`~/.panicor/records`). That user could plant `<id>.rec.tmp -> /etc/shadow`:
-root truncated the target, wrote the record into it and handed it to the user, a local
-privilege escalation. `Record::log` followed a planted `.log` link the same way (append).
-
-Now: a stale or planted temp entry is removed (a symlink as the link itself), the file is
-created exclusively with `O_NOFOLLOW`, its owner set before anything is written, the owner
-read with lstat; the log is opened with `O_NOFOLLOW` and keeps the directory's owner.
-
-Found by the C33 review of the link crate.
-
-## 2026-11-30: a second trigger caller could end the process before the power-off (C33 D1)
-
-`Trigger::fire` returned at once for every caller after the first. When the monitor thread
-fired (link timeout, e.g. after a resume), the main loop's next `fire` returned, and `run`
-went on to close the hardware watchdog, clear the armed marker and exit with code 3 while the
-wipe/power-off threads were still in their steps: the machine could stay on with keys in
-RAM, nothing restarted the daemon. Now every caller waits until the power-off was issued
-(for real none returns); the first reason is stored before the fired flag.
-
-Found by the C33 review of panicord.
