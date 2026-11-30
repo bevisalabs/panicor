@@ -62,7 +62,13 @@ static esp_err_t reset_block(void)
     }
     usb_serial_jtag_ll_reset_register();
     usb_serial_jtag_ll_phy_set_defaults();
-    return usb_serial_jtag_driver_install(&s_cfg);
+    ESP_RETURN_ON_ERROR(usb_serial_jtag_driver_install(&s_cfg), TAG, "install");
+    /* The driver sends only from its "IN FIFO empty" interrupt and relies on that status being
+     * set already (normally by the ROM's boot output); a reset clears it. An empty flush hands
+     * the host a zero-length packet, its read sets the status again (2026-11-30: without
+     * this the dongle never answered after the reset). */
+    usb_serial_jtag_ll_txfifo_flush();
+    return ESP_OK;
 }
 
 static pc_link_rx_t s_parser;
