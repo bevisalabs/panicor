@@ -230,7 +230,10 @@ with the release CA. This board stays as it is (experiment); new boards will be 
 | 9 | USB path and challenge round trip (C34 #8), first arming after the change | pinned: `0000:00:14.0/usb1[1d6b:0002]/1-6[303a:1001]` (no hub), round trip 66 ms; later armings: same path, no lag alarm |
 | 10 | Protocol v9 firmware 39d7b51 over the frozen update mode | confirmed, boot 6; dry run armed on the v9 host |
 | 11 | BNO085 FRS records (C34 #3 spike) | sw 3.2.13 part 10004148 build 6; serial record 0x4B4B **empty**, user record 0x74B4 **empty**: no per-unit factory ID |
-| 12 | Switch loop on, IO22 open (nothing wired) | MOTION (switch) in the baseline: arming failed, trigger fired (dry run, exit 3) |
+| 12 | Switch loop on, IO22 open (nothing wired; firmware 39d7b51, the switch pin later moved to IO11) | MOTION (switch) in the baseline: arming failed, trigger fired (dry run, exit 3) |
+| 13 | Protocol v10 firmware d6dcb22, first arming: label written into the BNO085's empty user record | the write landed (next start read it back) but the driver reported ESP_ERR_INVALID_RESPONSE: the real sensor ends the write with a status the first driver did not accept; the host warned, armed, and pinned the label at the next arming (`8ae87387...`) |
+| 14 | Firmware bb757f6 (FRS write accepts "record valid", logs the raw status) | confirmed, boot 8; two armings: label as pinned, no warning |
+| 15 | Wrong label pinned in the record (test only, restored afterwards) | "sensor label ... instead of the pinned ...: the motion sensor was replaced or reprogrammed": arming failed, trigger fired (dry run, exit 3); with the real label it arms again |
 
 ## 5. Release hardening (irreversible: production device)
 
