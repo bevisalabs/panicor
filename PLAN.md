@@ -1454,7 +1454,7 @@ flowchart LR
        systemd-suspend.service directly is caught by the sleep hook, the trigger runs 12 ms
        before the suspend entry (rows 31-32).
 
-- [ ] C37. **The power button always triggers while armed; the dongle's USB identity**
+- [x] C37. **The power button always triggers while armed; the dongle's USB identity**
   (requested 2026-11-30). The ThinkPad's ACPI button hides a hold (C36), so a long press could
   cut the power during a coordinated shutdown with the keys in RAM. Decided by the user: every
   press while armed triggers; the coordinated power-off is only `panicorctl poweroff/reboot`
@@ -1473,8 +1473,8 @@ flowchart LR
        access); `ctrl-alt-del.target` → `panicorctl ctrl-alt-del` → control socket
        `ctrl-alt-del` (like the sleep hook's `suspend`), reason 23; not armed: reboot.
     5. [x] On the test machine (hardware-tests.md rows 33-35): Ctrl-Alt-Del armed → trigger,
-       not armed → reboot; the power button press moves the dongle, the motion trigger fires
-       first (the button path itself: VM test C6).
+       not armed → reboot; the power button triggers (row 36; a firm press moves the dongle
+       and the motion trigger fires first, rows 34).
   - USB identity: none of the options for now (user 2026-11-30).
 
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
