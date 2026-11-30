@@ -232,3 +232,62 @@ int bnoc_frs_read(bnoc_t *b, uint16_t type, uint32_t *words, size_t cap, size_t 
     }
     return BNOC_TIMEOUT;
 }
+
+/* The next FRS write response (status) within FRS_WAIT_MS; -1 on timeout. */
+static int frs_write_status(bnoc_t *b)
+{
+    const bnoc_io_t *io = &b->io;
+    shtp_header_t hdr;
+    uint8_t cargo[SHTP_MAX_CARGO];
+    size_t len;
+    uint32_t end = io->now_ms(io->ctx) + FRS_WAIT_MS;
+    while (before(io->now_ms(io->ctx), end)) {
+        if (bnoc_read(b, 100, &hdr, cargo, sizeof(cargo), &len) != BNOC_OK) {
+            continue;
+        }
+        if (hdr.channel == SHTP_CH_CONTROL && len >= 4 && cargo[0] == SH2_FRS_WRITE_RESPONSE) {
+            return cargo[1];
+        }
+    }
+    return -1;
+}
+
+int bnoc_frs_write(bnoc_t *b, uint16_t type, const uint32_t *words, size_t n)
+{
+    if (n == 0 || n > 64) {
+        return BNOC_TOO_LARGE;
+    }
+    uint8_t req[6] = {SH2_FRS_WRITE_REQUEST, 0, (uint8_t)n, 0, (uint8_t)type, (uint8_t)(type >> 8)};
+    int err = send(b, SHTP_CH_CONTROL, req, sizeof(req));
+    if (err != BNOC_OK) {
+        return err;
+    }
+    int st = frs_write_status(b);
+    if (st != 4) { /* 4: ready for data */
+        return st < 0 ? BNOC_TIMEOUT : BNOC_BAD_RESPONSE;
+    }
+    for (size_t off = 0; off < n; off += 2) {
+        uint8_t d[12] = {SH2_FRS_WRITE_DATA, 0, (uint8_t)off, (uint8_t)(off >> 8)};
+        for (size_t i = 0; i < 2 && off + i < n; i++) {
+            uint32_t w = words[off + i];
+            d[4 + 4 * i] = (uint8_t)w;
+            d[5 + 4 * i] = (uint8_t)(w >> 8);
+            d[6 + 4 * i] = (uint8_t)(w >> 16);
+            d[7 + 4 * i] = (uint8_t)(w >> 24);
+        }
+        err = send(b, SHTP_CH_CONTROL, d, off + 1 < n ? 12 : 8);
+        if (err != BNOC_OK) {
+            return err;
+        }
+        st = frs_write_status(b);
+        if (st == 3) { /* write completed */
+            return off + 2 >= n ? BNOC_OK : BNOC_BAD_RESPONSE;
+        }
+        if (st != 0) { /* 0: words received */
+            return st < 0 ? BNOC_TIMEOUT : BNOC_BAD_RESPONSE;
+        }
+    }
+    /* all words received: the completion follows */
+    st = frs_write_status(b);
+    return st == 3 ? BNOC_OK : st < 0 ? BNOC_TIMEOUT : BNOC_BAD_RESPONSE;
+}

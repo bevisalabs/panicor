@@ -156,12 +156,15 @@ static pc_config_t vector_config(void)
     for (int i = 0; i < PC_NONCE_LEN; i++) {
         c.nonce[i] = (uint8_t)(0xA0 + i);
     }
+    for (int i = 0; i < PC_LABEL_LEN; i++) {
+        c.sensor_label[i] = (uint8_t)(0xC0 + i);
+    }
     return c;
 }
 
 static void test_messages(void)
 {
-    uint8_t v[160], enc[160];
+    uint8_t v[256], enc[256];
 
     /* CONFIG: decode through the strict stream decoder, in two chunks. */
     int n = load_vector("msg_config", v, sizeof(v));
@@ -217,8 +220,12 @@ static void test_messages(void)
         s.chain_before[i] = (uint8_t)(0x40 + i);
     }
     memcpy(s.recent_boots, recent, sizeof(recent));
+    for (int i = 0; i < PC_LABEL_LEN; i++) {
+        s.sensor_label[i] = (uint8_t)(0xD0 + i);
+    }
     CHECK(pc_msg_status(&s, enc) == (size_t)n && memcmp(enc, v, (size_t)n) == 0);
     n = load_vector("msg_status_tampered", v, sizeof(v));
+    memset(s.sensor_label, 0, sizeof(s.sensor_label));
     memset(s.chain_before, 0, sizeof(s.chain_before));
     memset(s.recent_boots, 0, sizeof(s.recent_boots));
     s.result = PC_STATUS_TAMPERED;

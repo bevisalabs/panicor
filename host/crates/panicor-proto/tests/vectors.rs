@@ -41,7 +41,7 @@ fn one_message(name: &str) -> Message {
 #[test]
 fn link_vectors() {
     let v = panicor_proto::PROTOCOL_VERSION;
-    assert_eq!(v, 9);
+    assert_eq!(v, 10);
     assert_eq!(one_frame("link_hello_session"), (Kind::Hello, vec![v, 1]));
     assert_eq!(one_frame("link_hello_provision"), (Kind::Hello, vec![v, 2]));
     assert_eq!(one_frame("link_hello_ack_ok"), (Kind::HelloAck, vec![v, 1, 0]));
@@ -68,6 +68,7 @@ fn message_vectors() {
     assert_eq!(c.inputs, panicor_proto::app::input::SWITCH);
     assert!(c.validate().is_ok());
     assert!(panicor_proto::app::Config { inputs: 2, ..c }.validate().is_err());
+    assert_eq!(c.sensor_label, std::array::from_fn(|i| 0xC0 + i as u8));
 
     let Message::Status(s) = one_message("msg_status") else { panic!() };
     assert_eq!(s.firmware, [1, 2, 3]);
@@ -75,6 +76,7 @@ fn message_vectors() {
     assert_eq!((s.state.boot_count, s.state.session_count, s.state.tamper_count), (7, 42, 0));
     assert_eq!((s.chain_before[0], s.chain_before[31]), (0x40, 0x5F));
     assert_eq!(s.recent_boots, [0, 0, 5, 6, 6, 6, 7, 7]);
+    assert_eq!(s.sensor_label, std::array::from_fn(|i| 0xD0 + i as u8));
     assert_eq!(
         panicor_proto::app::state_flag::describe(s.state.flags),
         "secure-boot,flash-encryption,jtag-disabled,secure-download,efuse-identity"

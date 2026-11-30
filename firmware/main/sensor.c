@@ -42,6 +42,7 @@ static sh2_values_t s_vals;
 static int64_t s_last_sample_us;
 static atomic_bool s_tampered;
 static int64_t s_switch_open_since; /* sensor task only; 0 = closed */
+static uint8_t s_label[PC_LABEL_LEN]; /* the sensor's user record at the last start (C34 #3) */
 
 /* Called with s_lock held. Returns true if the state just latched. */
 static bool latch_check(pc_state_t before)
@@ -65,6 +66,13 @@ static void fault(uint16_t reason)
         ESP_LOGW(TAG, "sensor fault 0x%02x", reason);
         s_on_latch();
     }
+}
+
+void sensor_label(uint8_t out[PC_LABEL_LEN])
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    memcpy(out, s_label, PC_LABEL_LEN);
+    xSemaphoreGive(s_lock);
 }
 
 bool sensor_has_switch(void)
@@ -124,26 +132,45 @@ static void on_report(void *ctx, uint8_t id, const sh2_values_t *v)
     *latched |= latch_check(before);
 }
 
-/* PLAN.md C34 #3 (spike): does this BNO085 carry a per-unit serial number, and what is in
- * the user record? Read once per boot after the first reset and logged as a warning, so the
- * host sees it in a release build too. A label, not a secret: anyone on the SPI bus can read
- * and write both records. */
-static void log_fingerprint(const bno08x_product_id_t *id)
+/* The sensor's user record as read at the last start (PLAN.md C34 #3): a random label the
+ * enrolling host wrote once. Another BNO085, or an emulator that did not copy it, reports a
+ * different one. Not a secret: anyone on the SPI bus can read and write the record. */
+static bool all_zero(const uint8_t *b, size_t n)
 {
-    static bool done;
-    if (done) {
+    for (size_t i = 0; i < n; i++) {
+        if (b[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Read the label into s_label (all zero: empty, shorter or not readable). */
+static void read_label(void)
+{
+    uint32_t w[PC_LABEL_LEN / 4] = {0};
+    size_t n = 0;
+    esp_err_t err = bno08x_frs_read(s_bno, SH2_FRS_USER_RECORD, w, PC_LABEL_LEN / 4, &n);
+    memset(s_label, 0, sizeof(s_label));
+    if (err != ESP_OK || n < PC_LABEL_LEN / 4) {
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "sensor label: %s", esp_err_to_name(err));
+        }
         return;
     }
-    done = true;
-    uint32_t serial = 0, user[4] = {0};
-    size_t ns = 0, nu = 0;
-    esp_err_t es = bno08x_frs_read(s_bno, SH2_FRS_SERIAL_NUMBER, &serial, 1, &ns);
-    esp_err_t eu = bno08x_frs_read(s_bno, SH2_FRS_USER_RECORD, user, 4, &nu);
-    ESP_LOGW(TAG, "BNO08x sw %u.%u.%u part %lu build %lu; FRS serial %s 0x%08lx; user record %s %u word(s) %08lx %08lx",
-             id->sw_major, id->sw_minor, id->sw_patch, (unsigned long)id->sw_part, (unsigned long)id->sw_build,
-             es != ESP_OK ? esp_err_to_name(es) : ns ? "set" : "empty", (unsigned long)serial,
-             eu != ESP_OK ? esp_err_to_name(eu) : nu ? "set" : "empty", (unsigned)nu, (unsigned long)user[0],
-             (unsigned long)user[1]);
+    for (int i = 0; i < PC_LABEL_LEN; i++) {
+        s_label[i] = (uint8_t)(w[i / 4] >> (8 * (i % 4)));
+    }
+}
+
+/* Write `label` into the empty user record; it counts after the next reset. */
+static esp_err_t write_label(const uint8_t label[PC_LABEL_LEN])
+{
+    uint32_t w[PC_LABEL_LEN / 4] = {0};
+    for (int i = 0; i < PC_LABEL_LEN; i++) {
+        w[i / 4] |= (uint32_t)label[i] << (8 * (i % 4));
+    }
+    return bno08x_frs_write(s_bno, SH2_FRS_USER_RECORD, w, PC_LABEL_LEN / 4);
 }
 
 static esp_err_t configure(const pc_config_t *cfg)
@@ -152,7 +179,16 @@ static esp_err_t configure(const pc_config_t *cfg)
     ESP_RETURN_ON_ERROR(bno08x_reset(s_bno, &id), TAG, "reset");
     ESP_LOGI(TAG, "BNO08x sw %u.%u.%u part %lu build %lu, reset cause %u", id.sw_major, id.sw_minor,
              id.sw_patch, (unsigned long)id.sw_part, (unsigned long)id.sw_build, id.reset_cause);
-    log_fingerprint(&id);
+    read_label();
+    if (!all_zero(cfg->sensor_label, PC_LABEL_LEN) && all_zero(s_label, PC_LABEL_LEN)) {
+        /* Write-once: only into an empty record, then a reset so the sensor uses it. */
+        esp_err_t err = write_label(cfg->sensor_label);
+        if (err == ESP_OK) {
+            ESP_RETURN_ON_ERROR(bno08x_reset(s_bno, &id), TAG, "reset after the label");
+            read_label();
+        }
+        ESP_LOGW(TAG, "sensor label written: %s", err == ESP_OK ? "ok" : esp_err_to_name(err));
+    }
     uint32_t us = 1000000u / cfg->sensor_rate_hz;
     uint32_t mag_us = cfg->sensor_rate_hz > MAG_MAX_HZ ? 1000000u / MAG_MAX_HZ : us;
     /* The gyro report is the sample clock, so enable it last: all other values are present
@@ -310,11 +346,11 @@ esp_err_t sensor_init(void (*on_latch)(void))
 }
 
 /* Worst case of START: draining the old reports (64 x 20 ms), the reset command (0.2 s), the
- * reset itself (1.5 s + 0.3 s), the product ID (0.6 s), once per boot two FRS reads (0.5 s
- * each) and six Set Feature writes (0.2 s each): about 6.1 s. The host test (test_sensor.c)
- * shortens it. */
+ * reset itself (1.5 s + 0.3 s), the product ID (0.6 s), the label read (0.5 s) and six Set
+ * Feature writes (0.2 s each): about 5.6 s; once in the dongle's life the label write (1 s)
+ * and a second reset with read (3 s) on top. The host test (test_sensor.c) shortens it. */
 #ifndef COMMAND_TIMEOUT_MS
-#define COMMAND_TIMEOUT_MS 7000
+#define COMMAND_TIMEOUT_MS 10000
 #endif
 
 static esp_err_t command(int cmd, const pc_config_t *cfg)

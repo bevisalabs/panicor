@@ -50,6 +50,18 @@ menu "panicor"
         range 20 5000
         default 200
 
+    config PANICOR_SWITCH_GPIO
+        int "Switch loop GPIO (-1: none)"
+        depends on IDF_TARGET_ESP32H2
+        range -1 27
+        default 11
+        help
+            Normally-closed switches in series from this GPIO to GND (PLAN.md C34): the
+            internal pull-up makes an open switch or a cut wire read high, which counts as
+            motion when the host enables the switch loop (CONFIG input bit 0). The PCB brings
+            IO11 to the connector J2 through R12. On a devkit choose a GPIO the board brings
+            out; it must not be the BNO085 NRST GPIO.
+
     config PANICOR_DEVKIT_BNO_RST_GPIO
         int "BNO085 NRST GPIO on an ESP32-H2 devkit (-1: none, PCB)"
         depends on IDF_TARGET_ESP32H2

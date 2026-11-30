@@ -525,6 +525,9 @@ static int serve(tls_t *t)
     } else {
         atomic_store(&s_latched, false);
         esp_err_t err = sensor_start(&cfg);
+        if (err == ESP_OK) {
+            sensor_label(st.sensor_label);
+        }
         st.result = err == ESP_OK                  ? PC_STATUS_OK
                     : err == ESP_ERR_INVALID_STATE ? PC_STATUS_TAMPERED
                                                    : PC_STATUS_SENSOR_NOT_READY;

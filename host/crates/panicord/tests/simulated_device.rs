@@ -455,6 +455,46 @@ fn evidence_rules() {
     assert!(daemon::is_evidence(&ArmError::Device("boot jump".into()), true));
 }
 
+// --- the motion sensor's label (PLAN.md C34 #3) ---
+
+#[test]
+fn the_sensor_label_is_written_once_and_pinned() {
+    let name = "label-pin";
+    let pki = TestPki::generate(&tmp(name));
+    let r = launch(name, &pki, pki.device_store(), Quirks::default(), None, "", None);
+    wait_armed(&r);
+    let written = r.sim.store.lock().unwrap().sensor_label;
+    r.stop.store(true, Ordering::SeqCst);
+    assert_eq!(outcome(r).0.unwrap(), Outcome::Stopped);
+    assert_ne!(written, [0; 16], "the sensor got a label");
+    let id = panicor_link::parse_fingerprint(&pki.device_identity).unwrap();
+    let rec = panicor_link::record::Record::load(&pki.record_dir, &id).unwrap();
+    assert_eq!(rec.sensor_label, Some(written));
+}
+
+#[test]
+fn another_sensor_refuses_and_triggers_for_the_service() {
+    let name = "label-swap";
+    let pki = TestPki::generate(&tmp(name));
+    let id = panicor_link::parse_fingerprint(&pki.device_identity).unwrap();
+    let mut rec = panicor_link::record::Record::load(&pki.record_dir, &id).unwrap();
+    rec.sensor_label = Some([0x42; 16]);
+    rec.store(&pki.record_dir).unwrap();
+    // the simulated dongle carries a fresh sensor: empty user record
+    let e = failure_of(name, launch(name, &pki, pki.device_store(), Quirks::default(), None, "", None));
+    assert!(e.contains("motion sensor was replaced"), "{e}");
+    // as the service: evidence, the trigger fires
+    let name = "label-swap-service";
+    let pki = TestPki::generate(&tmp(name));
+    let id = panicor_link::parse_fingerprint(&pki.device_identity).unwrap();
+    let mut rec = panicor_link::record::Record::load(&pki.record_dir, &id).unwrap();
+    rec.sensor_label = Some([0x42; 16]);
+    rec.store(&pki.record_dir).unwrap();
+    let (res, n) = outcome(launch_opts(name, &pki, pki.device_store(), Quirks::default(), None, "", None, true, None));
+    assert_eq!(res.unwrap(), Outcome::Triggered(Reason::ArmFailed));
+    assert_eq!(n, 1);
+}
+
 // --- trust epoch and device state (PLAN.md C14) ---
 
 #[test]

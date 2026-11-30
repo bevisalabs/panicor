@@ -108,6 +108,9 @@ pub struct Store {
     pub updated_image: Option<Vec<u8>>,
     /// Running an updated image not yet confirmed by an accepted session.
     pub pending_verify: bool,
+    /// The BNO085 user record (PLAN.md C34 #3): survives everything but a sensor swap; written
+    /// once from CONFIG `sensor_label` while empty (all zero).
+    pub sensor_label: [u8; 16],
     /// The main protocol version the running firmware speaks (0 = the current one): another
     /// value plays a dongle of another firmware generation. The update mode (frozen, version
     /// 1) works whatever it is.
@@ -736,8 +739,11 @@ impl Device {
         };
         self.emit(Event::ConfigReceived(cfg));
         // Counted at CONFIG, like the firmware: chain and recent boots as before this session.
-        let (state, chain_before, recent_boots, ek) = {
+        let (state, chain_before, recent_boots, ek, sensor_label) = {
             let mut st = self.store.lock().unwrap();
+            if cfg.sensor_label != [0; 16] && st.sensor_label == [0; 16] {
+                st.sensor_label = cfg.sensor_label;
+            }
             let before = st.chain;
             let mut recent = [0u32; RECENT_BOOTS];
             let tail: Vec<u32> = st.session_boots.iter().rev().take(RECENT_BOOTS).rev().copied().collect();
@@ -746,7 +752,7 @@ impl Device {
             let boot = st.counters.boot_count;
             st.chain = panicor_link::record::chain_step(&before, &cfg.nonce, boot);
             st.session_boots.push(boot);
-            (st.report(), before, recent, st.ek.as_ref().map(|k| k.pkcs8_der.clone()))
+            (st.report(), before, recent, st.ek.as_ref().map(|k| k.pkcs8_der.clone()), st.sensor_label)
         };
         let ek = ek.ok_or(LinkError::Unexpected("no epoch key"))?;
         let rng = ring::rand::SystemRandom::new();
@@ -778,6 +784,7 @@ impl Device {
             state,
             chain_before,
             recent_boots,
+            sensor_label,
         }))?;
         if result == status_result::OK {
             self.store.lock().unwrap().pending_verify = false; // the update is confirmed

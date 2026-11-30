@@ -38,9 +38,9 @@ ESP_PINS = {
     "14": GND, "15": None,                               # 15: VBAT, internally on 3V3 (default)
     "16": "BNO_SCK", "17": None,                         # IO12; 17: NC
     "18": "BNO_CS", "19": "BNO_MOSI",                    # IO4, IO5 (FSPID); order matches the BNO085 pads
-    "20": "BNO_INT", "21": None,                         # IO10, IO11 (no BNO reset line)
+    "20": "BNO_INT", "21": "SW_IN",                      # IO10; IO11 switch loop (C34, J2 via R12)
     "22": "IO8_STRAP", "23": "BOOT",                     # IO8 (strap, pulled up), IO9 (strap): test pad
-    "24": None,                                          # IO22
+    "24": None,                                          # IO22 (not on every H2 board: unused)
     "25": None,                                          # IO25 (strap, JTAG source; unused while JTAG_SEL_ENABLE = 0)
     "26": "USB_DN", "27": "USB_DP",                      # IO26 USB_D-, IO27 USB_D+
     "28": None, "29": None,                              # NC
@@ -103,6 +103,12 @@ PARTS = [
     # Status LED (research.md 5.4): K = pad 1
     part("D1", "red", "LED", "LED_0603_1608Metric", {"1": GND, "2": "LED_A"}, "C2286", "KENTO KT-0603R"),
     R("R7", "1k", "LED", "LED_A", "C11702?", "1 kOhm 1% 0402"),
+    # Switch loop (PLAN.md C34 #5): normally-closed switches in series between J2 pin 1 and
+    # pin 2 (GND); IO11 pulled up inside the chip, high = a switch open or the wire cut. R12
+    # limits the current into the pin from the external wire (ESD, miswiring).
+    part("J2", "switch loop", "Conn_2", "JST_SH_SM02B-SRSS-TB_1x02-1MP_P1.00mm_Horizontal",
+         {"1": "SWITCH", "2": GND}, "C160402?", "JST SM02B-SRSS-TB (SH, 1.0 mm, 2 pins)"),
+    R("R12", "1k", "SWITCH", "SW_IN", "C11702?", "1 kOhm 1% 0402"),
     # Test pads (not in the BOM): IO9 to force ROM download, 3V3 and GND for measurements.
     # Not brought out: EN, UART0 console, TAMPER (unused), BNO085 BOOTN (only pulled up).
     *[part(ref, name, "TestPoint", "TestPoint_Pad_1.0x1.0mm", {"1": net}, bom=False)

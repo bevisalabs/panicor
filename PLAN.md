@@ -1368,12 +1368,20 @@ flowchart LR
     #3: the devkit's BNO085 has an empty serial record and an empty user record (no factory
     ID). #8: interop "foreign host" / "twin host" now trigger (an authentication failure is
     evidence).
+  - Follow-up 2026-11-30 (user: connector; no IO22 on the board; label at first enrolment):
+    10. [x] Switch loop on IO11 (MINI-1 pin 21, `CONFIG_PANICOR_SWITCH_GPIO`, devkit: none,
+        its IO11 is the BNO NRST wire); J2 JST SH 2-pin (SM02B-SRSS-TB) + R12 1 kOhm in
+        design.py, footprint from the KiCad library.
+    11. [ ] J2 placement, routing, fab.sh: the connector does not fit the 31.5 mm stick (plug
+        pads and holes at x > 73); needs a longer board, KiCad (not installed here) and the
+        Freerouting go-ahead. gen_pcb.py has a provisional position.
+    12. [x] Sensor label (protocol v10): CONFIG `sensor_label`, STATUS `sensor_label`; the
+        device writes it once into the BNO085's empty user record (FRS 0x74B4) and reports it
+        at every start; enrolment writes a random one, panicord pins one for older records,
+        reconfirm accepts a changed one; another value = refusal (evidence: triggers).
   - Open:
-    - Q5 pads or connector for the switch loop (PCB: IO22 / MINI-1 pin 24, design.py not yet
-      changed); a closed-loop test on the devkit needs a wire IO22-GND.
-    - Q3b write our own label into the BNO085 user record at enrolment (detects a swap
-      with another genuine BNO085, not an emulator)?
     - Frozen-sensor default: stays 0 until measured at the real location (tuning).
+    - Devkit switch-loop test: needs a free GPIO the devkit brings out (user).
 
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch

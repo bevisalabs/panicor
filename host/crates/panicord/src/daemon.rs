@@ -299,11 +299,15 @@ fn run_inner(
         session.close();
         return Err(ArmError::Setup(e));
     }
-    let device_cfg = cfg.device_config(nonce);
+    // The sensor label (PLAN.md C34 #3): requested only while none is pinned.
+    let label_req = if record.sensor_label.is_none() { panicor_link::record::new_label() } else { [0; 16] };
+    let device_cfg = cfg.device_config_labelled(nonce, label_req);
     session.send(&Message::Config(device_cfg))?;
     // Refusals end the session with a TLS close, so the device sees an orderly end.
-    let status = session.recv(deadline)?;
-    if let Err(e) = check_status(cfg, role, &mut record, status, &device_cfg, &nonce) {
+    // Writing the sensor label resets the sensor once more (about 2 s, PLAN.md C34 #3).
+    let status_deadline = if label_req == [0; 16] { deadline } else { deadline + Duration::from_secs(5) };
+    let status = session.recv(status_deadline)?;
+    if let Err(e) = check_status(cfg, role, &mut record, status, &device_cfg, &nonce, label_req) {
         session.close();
         return Err(e);
     }
@@ -699,6 +703,7 @@ fn check_status(
     status: Message,
     device_cfg: &panicor_proto::app::Config,
     nonce: &[u8; 16],
+    label_req: [u8; 16],
 ) -> Result<(), ArmError> {
     match status {
         Message::Status(s) if s.result != status_result::OK => {
@@ -742,6 +747,21 @@ fn check_status(
                     return Err(ArmError::Device(r.to_string()));
                 }
             };
+            // The motion sensor's label (PLAN.md C34 #3): another BNO085 or an emulator that
+            // did not copy it shows up here.
+            use panicor_link::record::LabelCheck;
+            match panicor_link::record::check_label(record.sensor_label, label_req, s.sensor_label) {
+                LabelCheck::Match => {}
+                c @ LabelCheck::Mismatch { .. } => {
+                    record.log(&cfg.system.record_dir, &format!("refused: {c}"));
+                    return Err(ArmError::Device(c.to_string()));
+                }
+                c @ LabelCheck::NotWritten => log::warn(&c.to_string()),
+                c @ (LabelCheck::PinNew(l) | LabelCheck::AdoptExisting(l)) => {
+                    log::info(&c.to_string());
+                    record.sensor_label = Some(l);
+                }
+            }
             record.accept(&s.state, chain);
             // Bounded (PLAN.md C17): a hanging disk must not block arming; if the write is
             // lost, the pending nonce on disk still explains this session next time.

@@ -59,8 +59,14 @@ typedef struct {
     int reset_cmds, sleep_cmds, set_features, id_requests, frs_reads;
     /* FRS: the serial number record (0: empty) and a user record of up to 3 words */
     uint32_t serial;
-    uint32_t user[3];
+    uint32_t user[4];
     uint8_t user_len;
+    /* FRS write in progress: type, length, words received */
+    bool writing, write_refused;
+    uint16_t w_type;
+    uint8_t w_len, w_got;
+    uint32_t w_buf[4];
+    int frs_writes;
     int id_request_generation;
     uint8_t last_feature;
     uint32_t last_interval;
@@ -178,6 +184,33 @@ static void host_packet(hub_t *h, uint8_t ch, const uint8_t *c, size_t n)
             push(h, SHTP_CH_CONTROL, r, sizeof(r));
             off = (uint8_t)(off + k);
         } while (off < count);
+    } else if (ch == SHTP_CH_CONTROL && n >= 6 && c[0] == SH2_FRS_WRITE_REQUEST) {
+        uint16_t type = (uint16_t)(c[4] | c[5] << 8);
+        uint8_t len = c[2];
+        uint8_t status = h->write_refused ? 11 : type != SH2_FRS_USER_RECORD ? 1 : len > 4 ? 7 : 4;
+        h->writing = status == 4;
+        h->w_type = type, h->w_len = len, h->w_got = 0;
+        uint8_t r[4] = {SH2_FRS_WRITE_RESPONSE, status, 0, 0};
+        push(h, SHTP_CH_CONTROL, r, sizeof(r));
+    } else if (ch == SHTP_CH_CONTROL && n >= 8 && c[0] == SH2_FRS_WRITE_DATA) {
+        uint8_t off = c[2];
+        uint8_t status = 6; /* not in write mode */
+        if (h->writing && off == h->w_got) {
+            for (uint8_t i = 0; i < 2 && off + i < h->w_len; i++) {
+                const uint8_t *w = c + 4 + 4 * i;
+                h->w_buf[off + i] = (uint32_t)w[0] | (uint32_t)w[1] << 8 | (uint32_t)w[2] << 16 | (uint32_t)w[3] << 24;
+                h->w_got++;
+            }
+            status = h->w_got >= h->w_len ? 3 : 0;
+            if (status == 3) {
+                memcpy(h->user, h->w_buf, sizeof(h->user));
+                h->user_len = h->w_len;
+                h->writing = false;
+                h->frs_writes++;
+            }
+        }
+        uint8_t r[4] = {SH2_FRS_WRITE_RESPONSE, status, off, 0};
+        push(h, SHTP_CH_CONTROL, r, sizeof(r));
     } else if (ch == SHTP_CH_CONTROL && n >= 9 && c[0] == SH2_SET_FEATURE) {
         h->set_features++;
         h->last_feature = c[1];
@@ -429,6 +462,29 @@ static void test_frs_read(void)
     CHECK(bnoc_frs_read(&b, SH2_FRS_SERIAL_NUMBER, w, 4, &n) != BNOC_OK);
 }
 
+static void test_frs_write(void)
+{
+    hub_t h;
+    hub_init(&h);
+    bnoc_t b = driver(&h, false);
+    const uint32_t label[4] = {0x11223344u, 0x55667788u, 0x99AABBCCu, 0xDDEEFF00u};
+    CHECK(bnoc_frs_write(&b, SH2_FRS_USER_RECORD, label, 4) == BNOC_OK);
+    CHECK(h.frs_writes == 1 && h.user_len == 4 && h.user[3] == 0xDDEEFF00u);
+    uint32_t w[4] = {0};
+    size_t n = 0;
+    CHECK(bnoc_frs_read(&b, SH2_FRS_USER_RECORD, w, 4, &n) == BNOC_OK && n == 4 && memcmp(w, label, sizeof(w)) == 0);
+    /* an odd number of words: the last data packet carries one word */
+    CHECK(bnoc_frs_write(&b, SH2_FRS_USER_RECORD, label, 3) == BNOC_OK && h.user_len == 3 && h.user[2] == 0x99AABBCCu);
+    /* refusals */
+    h.write_refused = true;
+    CHECK(bnoc_frs_write(&b, SH2_FRS_USER_RECORD, label, 4) == BNOC_BAD_RESPONSE);
+    h.write_refused = false;
+    CHECK(bnoc_frs_write(&b, SH2_FRS_SERIAL_NUMBER, label, 1) == BNOC_BAD_RESPONSE);
+    CHECK(bnoc_frs_write(&b, SH2_FRS_USER_RECORD, label, 0) == BNOC_TOO_LARGE);
+    h.dead = true;
+    CHECK(bnoc_frs_write(&b, SH2_FRS_USER_RECORD, label, 4) != BNOC_OK);
+}
+
 int main(void)
 {
     test_soft_reset_with_stale_messages();
@@ -438,6 +494,7 @@ int main(void)
     test_dead_sensor();
     test_reset_complete_never_comes();
     test_frs_read();
+    test_frs_write();
     printf("bno08x driver: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

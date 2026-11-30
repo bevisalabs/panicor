@@ -331,6 +331,11 @@ impl Config {
 
     /// The device configuration for one session (`nonce`: PLAN.md C17).
     pub fn device_config(&self, nonce: [u8; 16]) -> panicor_proto::app::Config {
+        self.device_config_labelled(nonce, [0; 16])
+    }
+
+    /// With a label for the sensor's empty user record (PLAN.md C34 #3).
+    pub fn device_config_labelled(&self, nonce: [u8; 16], sensor_label: [u8; 16]) -> panicor_proto::app::Config {
         let d = &self.detection;
         panicor_proto::app::Config {
             frame_rate_hz: d.frame_rate_hz,
@@ -345,6 +350,7 @@ impl Config {
             mag_delta_cut: d.mag_delta_cut,
             nonce,
             inputs: if d.switch_loop { panicor_proto::app::input::SWITCH } else { 0 },
+            sensor_label,
         }
     }
 

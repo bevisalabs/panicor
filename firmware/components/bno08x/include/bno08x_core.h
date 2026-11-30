@@ -64,6 +64,10 @@ int bnoc_enable_report(bnoc_t *b, uint8_t report_id, uint32_t interval_us);
  * meanwhile are dropped. */
 int bnoc_frs_read(bnoc_t *b, uint16_t type, uint32_t *words, size_t cap, size_t *n);
 
+/* Write FRS record `type` with `n` words (1..64). Takes effect after the next reset of the
+ * sensor. BNOC_BAD_RESPONSE when the sensor refuses (read-only, full, busy, failed). */
+int bnoc_frs_write(bnoc_t *b, uint16_t type, const uint32_t *words, size_t n);
+
 #ifdef __cplusplus
 }
 #endif

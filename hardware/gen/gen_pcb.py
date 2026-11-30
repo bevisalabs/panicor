@@ -74,6 +74,11 @@ PLACE = {
     "TP1": (68.4, 55.6, 0, BOTTOM),
     "TP2": (70.5, 55.6, 0, BOTTOM),
     "TP3": (72.6, 55.6, 0, BOTTOM),
+    # PROVISIONAL (C34 #5, 2026-11-30): the switch-loop connector (5.8 x 6.6 mm courtyard) does
+    # not fit the 31.5 mm stick: the plug's pads and holes take x > 73. Needs a longer board
+    # between the module and the plug, then routing and fab.sh (KiCad was not available).
+    "J2": (75.0, 50.0, 90, BOTTOM),
+    "R12": (66.6, 53.2, 90, BOTTOM),
 }
 TP_LABELS = {"TP1": "IO9", "TP2": "GND", "TP3": "3V3"}
 

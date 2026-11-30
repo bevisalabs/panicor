@@ -65,6 +65,7 @@ void pc_config_encode(const pc_config_t *c, uint8_t b[PC_CONFIG_LEN])
     w32(b + 28, c->mag_delta_cut);
     memcpy(b + 32, c->nonce, PC_NONCE_LEN);
     w32(b + 48, c->inputs);
+    memcpy(b + 52, c->sensor_label, PC_LABEL_LEN);
 }
 
 void pc_config_decode(const uint8_t b[PC_CONFIG_LEN], pc_config_t *c)
@@ -81,6 +82,7 @@ void pc_config_decode(const uint8_t b[PC_CONFIG_LEN], pc_config_t *c)
     c->mag_delta_cut = r32(b + 28);
     memcpy(c->nonce, b + 32, PC_NONCE_LEN);
     c->inputs = r32(b + 48);
+    memcpy(c->sensor_label, b + 52, PC_LABEL_LEN);
 }
 
 void pc_status_encode(const pc_status_t *s, uint8_t b[PC_STATUS_LEN])
@@ -98,6 +100,7 @@ void pc_status_encode(const pc_status_t *s, uint8_t b[PC_STATUS_LEN])
     for (int i = 0; i < PC_RECENT_BOOTS; i++) {
         w32(o + 16 + PC_CHAIN_LEN + 4 * i, s->recent_boots[i]);
     }
+    memcpy(o + 16 + PC_CHAIN_LEN + 4 * PC_RECENT_BOOTS, s->sensor_label, PC_LABEL_LEN);
 }
 
 void pc_telemetry_encode(const pc_telemetry_t *t, uint8_t b[PC_TELEMETRY_LEN])

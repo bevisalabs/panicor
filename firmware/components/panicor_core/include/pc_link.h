@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define PC_PROTOCOL_VERSION 9
+#define PC_PROTOCOL_VERSION 10
 /* Update mode (docs/protocol.md "Update mode"): FROZEN since firmware 1.0. Every firmware
  * accepts HELLO(PC_UPDATE_PROTOCOL_VERSION, PC_MODE_UPDATE) whatever PC_PROTOCOL_VERSION is,
  * so an update can always be installed. Never change this number or the update messages. */

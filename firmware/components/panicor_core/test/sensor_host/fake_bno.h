@@ -21,3 +21,6 @@ int fake_bno_wait_resets(int n, int ms);
 void fake_bno_push(uint8_t channel, const uint8_t *cargo, size_t len);
 void fake_bno_push_error(esp_err_t err);
 void fake_bno_flush(void);
+/* The sensor's user record (label) and how often it was written. */
+void fake_bno_set_label(const uint32_t words[4], size_t n);
+int fake_bno_label_writes(void);

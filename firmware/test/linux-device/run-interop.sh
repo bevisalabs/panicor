@@ -354,6 +354,17 @@ sleep 0.3
     --port "$PANICOR_PTY_LINK" >"$work/reconfirm.txt" 2>&1 && ok "reconfirm" || { bad "reconfirm"; cat "$work/reconfirm.txt"; }
 arm_disarm "$work/d-p4.log" && ok "arms after reconfirm" || { bad "arm after reconfirm"; tail -3 "$work/d-p4.log"; }
 
+# 10a. The motion sensor's label (PLAN.md C34 #3): enrolment wrote it; a swapped sensor (an
+#      empty user record) is refused, and reconfirm accepts the new one.
+[ -s "$PANICOR_SIM_FLASH.sensor-label" ] && grep -q "^sensor_label = " "$work"/records/*.rec \
+    && ok "enrolment wrote and pinned the sensor label" || bad "sensor label at enrolment"
+mv "$PANICOR_SIM_FLASH.sensor-label" "$work/label.saved"
+restart_device
+refused "$work/d-label.log" "motion sensor was replaced" && ok "another sensor (empty label) refused" \
+    || { bad "sensor swap"; tail -3 "$work/d-label.log"; }
+mv "$work/label.saved" "$PANICOR_SIM_FLASH.sensor-label"
+arm_disarm "$work/d-label2.log" && ok "the original sensor arms again" || { bad "label restored"; tail -3 "$work/d-label2.log"; }
+
 # 10b. Firmware update (PLAN.md C29) through the firmware's own session code: the image goes
 #      over an authenticated session, the device "reboots" (the process exits), comes back as
 #      a pending image and is confirmed by the session that follows; the record accepts exactly

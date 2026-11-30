@@ -51,6 +51,8 @@ pub struct Record {
     /// the epoch key challenge round trip then, ms. None: pinned at the next arming.
     pub usb_path: Option<String>,
     pub rtt_ms: Option<u32>,
+    /// The random label written into the motion sensor's user record (PLAN.md C34 #3).
+    pub sensor_label: Option<[u8; 16]>,
 }
 
 /// Why a reported device state is not accepted.
@@ -111,6 +113,58 @@ pub fn new_nonce() -> [u8; 16] {
     n
 }
 
+/// A random label for the sensor's user record (PLAN.md C34 #3), never all zero.
+pub fn new_label() -> [u8; 16] {
+    loop {
+        let l = new_nonce();
+        if l != [0; 16] {
+            return l;
+        }
+    }
+}
+
+/// The sensor label the device reported against the pinned one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelCheck {
+    /// As pinned.
+    Match,
+    /// Nothing pinned; the sensor took the requested label: pin it.
+    PinNew([u8; 16]),
+    /// Nothing pinned; the sensor already carried a label (written before): pin that one.
+    AdoptExisting([u8; 16]),
+    /// Nothing pinned and the sensor reports none (the write failed): try again next time.
+    NotWritten,
+    /// Another label, or none, than pinned: the sensor was replaced or reprogrammed.
+    Mismatch { pinned: [u8; 16], reported: [u8; 16] },
+}
+
+pub fn check_label(pinned: Option<[u8; 16]>, requested: [u8; 16], reported: [u8; 16]) -> LabelCheck {
+    match pinned {
+        Some(p) if p == reported => LabelCheck::Match,
+        Some(p) => LabelCheck::Mismatch { pinned: p, reported },
+        None if reported == [0; 16] => LabelCheck::NotWritten,
+        None if reported == requested => LabelCheck::PinNew(reported),
+        None => LabelCheck::AdoptExisting(reported),
+    }
+}
+
+impl std::fmt::Display for LabelCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Match => f.write_str("sensor label as pinned"),
+            Self::PinNew(l) => write!(f, "sensor label {}... written and pinned", panicor_proto::to_hex(&l[..4])),
+            Self::AdoptExisting(l) => write!(f, "the sensor already carried label {}: pinned", panicor_proto::to_hex(l)),
+            Self::NotWritten => f.write_str("the sensor label could not be written (empty user record): pinned next time"),
+            Self::Mismatch { pinned, reported } => write!(
+                f,
+                "sensor label {} instead of the pinned {}: the motion sensor was replaced or reprogrammed",
+                if *reported == [0; 16] { "none".to_string() } else { panicor_proto::to_hex(reported) },
+                panicor_proto::to_hex(pinned)
+            ),
+        }
+    }
+}
+
 fn hex16(s: &str) -> Option<[u8; 16]> {
     panicor_proto::parse_hex(s)?.try_into().ok()
 }
@@ -132,6 +186,7 @@ impl Record {
             ik_public: None,
             usb_path: None,
             rtt_ms: None,
+            sensor_label: None,
         }
     }
 
@@ -201,6 +256,7 @@ impl Record {
                     r.usb_path = Some(v.to_string());
                 }
                 "rtt_ms" => r.rtt_ms = Some(num()?),
+                "sensor_label" => r.sensor_label = Some(hex16(v).ok_or("sensor_label: expected 32 hex digits")?),
                 "tamper_marker_accepted" => {
                     r.tamper_marker_accepted = match v {
                         "true" => true,
@@ -240,7 +296,7 @@ impl Record {
         format!(
             "# panicor device record: written by panicor-provision and panicord, do not edit\n\
              identity = {}\nepoch = {}\nboot_count = {}\nsession_count = {}\ntamper_count = {}\n\
-             tamper_marker_accepted = {}\nenrol_count = {}\nchain = {}\npending = {}\nbootloader_version = {}\n{}{}{}",
+             tamper_marker_accepted = {}\nenrol_count = {}\nchain = {}\npending = {}\nbootloader_version = {}\n{}{}{}{}",
             panicor_proto::to_hex(&self.identity),
             panicor_proto::to_hex(&self.epoch),
             self.boot_count,
@@ -254,6 +310,7 @@ impl Record {
             self.ik_public.as_ref().map(|k| format!("ik_public = {}\n", panicor_proto::to_hex(k))).unwrap_or_default(),
             self.usb_path.as_ref().map(|p| format!("usb_path = {p}\n")).unwrap_or_default(),
             self.rtt_ms.map(|r| format!("rtt_ms = {r}\n")).unwrap_or_default(),
+            self.sensor_label.map(|l| format!("sensor_label = {}\n", panicor_proto::to_hex(&l))).unwrap_or_default(),
         )
     }
 
@@ -401,12 +458,25 @@ mod tests {
         let mut r = Record::new([1; 32], [2; 32], 1, false);
         r.usb_path = Some("0000:00:14.0/usb1[1d6b:0002]/1-6[303a:1001]".into());
         r.rtt_ms = Some(23);
+        r.sensor_label = Some([0x5A; 16]);
         let back = Record::parse(&r.text()).unwrap();
-        assert_eq!((back.usb_path, back.rtt_ms), (r.usb_path.clone(), Some(23)));
+        assert_eq!((back.usb_path, back.rtt_ms, back.sensor_label), (r.usb_path.clone(), Some(23), Some([0x5A; 16])));
         let spaced = r.text().replace("1-6[303a:1001]", "1-6 [303a:1001]");
         assert!(Record::parse(&spaced).is_err());
     }
     use panicor_proto::app::Config;
+
+    #[test]
+    fn sensor_label_outcomes() {
+        let (a, b, z) = ([1; 16], [2; 16], [0; 16]);
+        assert_eq!(check_label(Some(a), z, a), LabelCheck::Match);
+        assert_eq!(check_label(Some(a), z, b), LabelCheck::Mismatch { pinned: a, reported: b });
+        assert_eq!(check_label(Some(a), z, z), LabelCheck::Mismatch { pinned: a, reported: z }, "a fresh sensor");
+        assert_eq!(check_label(None, a, a), LabelCheck::PinNew(a));
+        assert_eq!(check_label(None, a, b), LabelCheck::AdoptExisting(b));
+        assert_eq!(check_label(None, a, z), LabelCheck::NotWritten);
+        assert_ne!(new_label(), [0; 16]);
+    }
 
     /// A device as the firmware behaves: counts at CONFIG, chain, recent boots.
     struct Dev {
@@ -435,6 +505,7 @@ mod tests {
                 state: DeviceCounters { boot_count: self.boot, session_count: self.session, ..Default::default() },
                 chain_before: before,
                 recent_boots: recent,
+                sensor_label: [0; 16],
             }
         }
     }

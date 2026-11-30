@@ -333,11 +333,54 @@ esp_err_t bno08x_enable_report(bno08x_t *b, uint8_t report_id, uint32_t interval
     return err;
 }
 
+/* The user record: empty as on a factory part until written (effective at once here). */
+static uint32_t frs_user[4];
+static size_t frs_user_len;
+static int frs_writes;
+
 esp_err_t bno08x_frs_read(bno08x_t *b, uint16_t type, uint32_t *words, size_t cap, size_t *n)
 {
-    (void)b, (void)type, (void)words, (void)cap;
-    *n = 0; /* an empty record, as on a factory part */
+    (void)b;
+    pthread_mutex_lock(&fb.m);
+    *n = 0;
+    if (type == SH2_FRS_USER_RECORD) {
+        for (size_t i = 0; i < frs_user_len && i < cap; i++) {
+            words[i] = frs_user[i];
+        }
+        *n = frs_user_len < cap ? frs_user_len : cap;
+    }
+    pthread_mutex_unlock(&fb.m);
     return ESP_OK;
+}
+
+esp_err_t bno08x_frs_write(bno08x_t *b, uint16_t type, const uint32_t *words, size_t n)
+{
+    (void)b;
+    if (type != SH2_FRS_USER_RECORD || n > 4) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    pthread_mutex_lock(&fb.m);
+    memcpy(frs_user, words, n * sizeof(uint32_t));
+    frs_user_len = n;
+    frs_writes++;
+    pthread_mutex_unlock(&fb.m);
+    return ESP_OK;
+}
+
+void fake_bno_set_label(const uint32_t words[4], size_t n)
+{
+    pthread_mutex_lock(&fb.m);
+    memcpy(frs_user, words, n * sizeof(uint32_t));
+    frs_user_len = n;
+    pthread_mutex_unlock(&fb.m);
+}
+
+int fake_bno_label_writes(void)
+{
+    pthread_mutex_lock(&fb.m);
+    int w = frs_writes;
+    pthread_mutex_unlock(&fb.m);
+    return w;
 }
 
 static bool queued(void *arg)

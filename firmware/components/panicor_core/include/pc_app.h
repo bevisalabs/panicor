@@ -32,8 +32,9 @@ enum {
 #define PC_RECENT_BOOTS 8
 #define PC_CHALLENGE_LEN 32
 #define PC_SIG_MAX 72 /* DER ECDSA P-256 */
-#define PC_CONFIG_LEN 52
-#define PC_STATUS_LEN (4 + PC_CONFIG_LEN + 16 + PC_CHAIN_LEN + 4 * PC_RECENT_BOOTS)
+#define PC_CONFIG_LEN 68
+#define PC_LABEL_LEN 16
+#define PC_STATUS_LEN (4 + PC_CONFIG_LEN + 16 + PC_CHAIN_LEN + 4 * PC_RECENT_BOOTS + PC_LABEL_LEN)
 #define PC_TELEMETRY_LEN 80
 #define PC_RESPONSE_LEN (1 + PC_SIG_MAX)
 /* Firmware update (docs/protocol.md "Firmware update", PLAN.md C29) */
@@ -101,6 +102,8 @@ typedef struct {
     uint32_t mag_delta_cut; /* 0.01 uT, 0 = off */
     uint8_t nonce[PC_NONCE_LEN]; /* session nonce, folded into the session chain (C17) */
     uint32_t inputs;             /* PC_INPUT_* (protocol v9) */
+    /* protocol v10 (C34 #3): written to the sensor's empty user record; all zero = none */
+    uint8_t sensor_label[PC_LABEL_LEN];
 } pc_config_t;
 
 /* CONFIG inputs */
@@ -132,6 +135,7 @@ typedef struct {
     /* session chain before this session; boot counts of the previous sessions, newest last */
     uint8_t chain_before[PC_CHAIN_LEN];
     uint32_t recent_boots[PC_RECENT_BOOTS];
+    uint8_t sensor_label[PC_LABEL_LEN]; /* the sensor's user record at this start (v10) */
 } pc_status_t;
 
 typedef struct {

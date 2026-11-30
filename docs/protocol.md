@@ -1,4 +1,4 @@
-# panicor wire protocol, version 9
+# panicor wire protocol, version 10
 
 All integers are little-endian. Both implementations (`host/crates/panicor-proto`,
 `firmware/components/panicor_core`) are tested against the vectors in
@@ -86,12 +86,12 @@ Every type has one fixed length; anything else is a protocol error.
 | Type | Name | Direction | Body length |
 |---|---|---|---|
 | `0x01` | TELEMETRY | device → host | 80 |
-| `0x02` | STATUS | device → host | 136 |
+| `0x02` | STATUS | device → host | 168 |
 | `0x03` | RESPONSE | device → host | 73 |
 | `0x04` | UPDATE_ACK | device → host | 8 |
 | `0x05` | UPDATE_STATE | device → host | 128 (update mode) |
 | `0x06` | LOG | device → host | 136 (sessions only, protocol v8) |
-| `0x10` | CONFIG | host → device | 52 |
+| `0x10` | CONFIG | host → device | 68 |
 | `0x11` | CHALLENGE | host → device | 32 |
 | `0x12` | UPDATE_BEGIN | host → device | 40 |
 | `0x17` | UPDATE_BEGIN_BOOTLOADER | host → device | 40 |
@@ -120,7 +120,7 @@ in RAM (nothing in flash); release builds have no console at all, so this is the
 
 The host shows the text (control characters removed) and never interprets it.
 
-#### CONFIG (`0x10`, 52 bytes)
+#### CONFIG (`0x10`, 68 bytes)
 
 | Offset | Type | Field | Valid range |
 |---|---|---|---|
@@ -136,23 +136,25 @@ The host shows the text (control characters removed) and never interprets it.
 | 28 | u32 | `mag_delta_cut`, 0.01 µT | 0 = off, else 1–50 000 |
 | 32 | 16 | `nonce`: random per session, see "Session chain" | any |
 | 48 | u32 | `inputs` (protocol v9): bit 0 switch loop (normally-closed switches in series from the switch input to GND; open or cut = MOTION with reason 9). A device without the input answers "invalid config" | other bits 0 |
+| 52 | 16 | `sensor_label` (protocol v10): all zero = none. Otherwise the device writes it into the motion sensor's user record (BNO085 FRS `0x74B4`) if that record is empty, resets the sensor and reads it back; an existing label is never overwritten | any |
 
 At least one of the five thresholds must be non-zero.
 
-#### STATUS (`0x02`, 136 bytes)
+#### STATUS (`0x02`, 168 bytes)
 
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u8 | `result`: 0 ok, 1 invalid config, 2 sensor not ready, 3 tampered |
 | 1 | u8×3 | firmware version major, minor, patch |
-| 4 | 52 | echo of the CONFIG body as the device applied it |
-| 56 | u32 | `boot_count`: power-ups since COMMIT |
-| 60 | u32 | `session_count`: sessions since COMMIT, including this one |
-| 64 | u32 | `tamper_count`: tamper mesh events since COMMIT |
-| 68 | u16 | `flags`: 0 eFuse tamper marker, 1 Secure Boot, 2 flash encryption (release), 3 JTAG disabled, 4 secure download mode, 5 identity key in eFuse, 6 updated image not yet confirmed. Bits 1-4 come from the eFuses only (`pc_security.c`, the same rules as the host's enrolment check): 1 `SECURE_BOOT_EN`; 2 every `SPI_BOOT_CRYPT_CNT` bit set, the counter write-protected and `DIS_DOWNLOAD_MANUAL_ENCRYPT`; 3 `DIS_PAD_JTAG`, `DIS_USB_JTAG` and an odd `SOFT_DIS_JTAG` count; 4 `DIS_DOWNLOAD_MODE` or `ENABLE_SECURITY_DOWNLOAD` |
-| 70 | u16 | padding, 0 |
-| 72 | 32 | `chain_before`: session chain before this session |
-| 104 | u32×8 | `recent_boots`: `boot_count` of the previous 8 sessions, oldest first (0 = none) |
+| 4 | 68 | echo of the CONFIG body as the device applied it |
+| 72 | u32 | `boot_count`: power-ups since COMMIT |
+| 76 | u32 | `session_count`: sessions since COMMIT, including this one |
+| 80 | u32 | `tamper_count`: tamper mesh events since COMMIT |
+| 84 | u16 | `flags`: 0 eFuse tamper marker, 1 Secure Boot, 2 flash encryption (release), 3 JTAG disabled, 4 secure download mode, 5 identity key in eFuse, 6 updated image not yet confirmed. Bits 1-4 come from the eFuses only (`pc_security.c`, the same rules as the host's enrolment check): 1 `SECURE_BOOT_EN`; 2 every `SPI_BOOT_CRYPT_CNT` bit set, the counter write-protected and `DIS_DOWNLOAD_MANUAL_ENCRYPT`; 3 `DIS_PAD_JTAG`, `DIS_USB_JTAG` and an odd `SOFT_DIS_JTAG` count; 4 `DIS_DOWNLOAD_MODE` or `ENABLE_SECURITY_DOWNLOAD` |
+| 86 | u16 | padding, 0 |
+| 88 | 32 | `chain_before`: session chain before this session |
+| 120 | u32×8 | `recent_boots`: `boot_count` of the previous 8 sessions, oldest first (0 = none) |
+| 152 | 16 | `sensor_label` (protocol v10): the motion sensor's user record as read at this session's start (all zero: empty or not readable). The host pins it at enrolment; another value means another sensor or a reprogrammed one |
 
 #### Session chain (PLAN.md C17)
 
@@ -329,7 +331,7 @@ the image's version; otherwise the update rolled back.
 sequenceDiagram
   participant H as Host (panicord)
   participant D as Device
-  H->>D: HELLO(version 9, session)
+  H->>D: HELLO(version 10, session)
   D->>H: HELLO_ACK(ok)
   H-->D: TLS 1.3 handshake, mutual auth, pins checked
   Note over H: nonce appended to the record's pending list, fsync

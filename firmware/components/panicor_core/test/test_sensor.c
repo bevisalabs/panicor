@@ -197,6 +197,39 @@ static void *start_thread(void *arg)
     return NULL;
 }
 
+/* C34 #3: the sensor label is written once into an empty user record and reported; an
+ * existing label is never overwritten. */
+static void test_sensor_label(void)
+{
+    pc_config_t cfg = config();
+    uint8_t got[PC_LABEL_LEN];
+    int writes = fake_bno_label_writes();
+    CHECK(sensor_start(&cfg) == ESP_OK);
+    sensor_label(got);
+    static const uint8_t zero[PC_LABEL_LEN];
+    CHECK(memcmp(got, zero, sizeof(zero)) == 0); /* empty, nothing requested */
+    CHECK(sensor_stop() == ESP_OK);
+
+    for (int i = 0; i < PC_LABEL_LEN; i++) {
+        cfg.sensor_label[i] = (uint8_t)(0x10 + i);
+    }
+    CHECK(sensor_start(&cfg) == ESP_OK);
+    sensor_label(got);
+    CHECK(memcmp(got, cfg.sensor_label, PC_LABEL_LEN) == 0);
+    CHECK(fake_bno_label_writes() == writes + 1);
+    CHECK(sensor_stop() == ESP_OK);
+
+    /* another label requested: the record keeps the first one */
+    uint8_t first[PC_LABEL_LEN];
+    memcpy(first, cfg.sensor_label, PC_LABEL_LEN);
+    memset(cfg.sensor_label, 0x77, PC_LABEL_LEN);
+    CHECK(sensor_start(&cfg) == ESP_OK);
+    sensor_label(got);
+    CHECK(memcmp(got, first, PC_LABEL_LEN) == 0);
+    CHECK(fake_bno_label_writes() == writes + 1);
+    CHECK(sensor_stop() == ESP_OK);
+}
+
 /* C34 #5: the switch loop. Closed (low) is quiet; open (high) for longer than the debounce
  * latches MOTION with PC_REASON_SWITCH, but only when CONFIG asks for it. */
 static void test_switch_loop(void)
@@ -275,6 +308,7 @@ int main(void)
     test_faults();
     test_configure_failure_sleeps_the_sensor();
     test_late_completion_does_not_answer_the_next_command();
+    test_sensor_label();
     test_switch_loop();
     test_tamper_during_configure();
     printf("test_sensor: %d checks, %d failures\n", checks, failures);

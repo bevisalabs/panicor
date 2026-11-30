@@ -89,6 +89,7 @@ sym("PWR_FLAG", "#FLG", ([(("1", "pwr", PO), 0, -2.54, 90)], (-1.27, 1.27, 1.27,
     show_pin_numbers=False, show_pin_names=False)
 sym("USB_A", "J", box([("1", "VBUS", P), ("2", "D-", P), ("3", "D+", P), ("4", "GND", P), ("SH", "Shield", P)], [], 10.16),
     "USB 2.0 type A plug")
+sym("Conn_2", "J", box([("1", "SW", P), ("2", "GND", P)], [], 7.62), "2-pin connector")
 sym("USBLC6", "U", box([("1", "I/O1", P), ("3", "I/O2", P), ("5", "VBUS", P)],
                        [("6", "I/O1", P), ("4", "I/O2", P), ("2", "GND", P)], 10.16),
     "USBLC6-2SC6 USB ESD protection")

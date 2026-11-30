@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use panicor_link::framed::Framed;
 use panicor_link::ids::{key_id, short_id};
 use panicor_link::role::{self, CaRole};
-use panicor_link::record::{chain_step, new_nonce, Record};
+use panicor_link::record::{chain_step, check_label, new_label, new_nonce, LabelCheck, Record};
 use panicor_link::session::Session;
 use panicor_link::tls::{client_config, EpochPin, Identity};
 use panicor_link::LinkError;
@@ -35,6 +35,8 @@ pub const HOST_CERT: &str = "host.crt";
 pub const HOST_KEY: &str = "host.key";
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// Extra time for a session that writes the sensor label (one more sensor reset).
+const LABEL_EXTRA: Duration = Duration::from_secs(5);
 
 pub(crate) fn write_new(path: &Path, data: &str, mode: u32) -> Result<(), String> {
     let mut f = OpenOptions::new()
@@ -268,7 +270,7 @@ fn host_identity(dir: &Path) -> Result<Identity, String> {
 }
 
 /// A configuration the device accepts, for the enrolment and reconfirm sessions.
-fn probe_config(nonce: [u8; 16]) -> panicor_proto::app::Config {
+fn probe_config(nonce: [u8; 16], sensor_label: [u8; 16]) -> panicor_proto::app::Config {
     panicor_proto::app::Config {
         frame_rate_hz: 10,
         sensor_rate_hz: 50,
@@ -282,28 +284,33 @@ fn probe_config(nonce: [u8; 16]) -> panicor_proto::app::Config {
         mag_delta_cut: 1000,
         nonce,
         inputs: 0,
+        sensor_label,
     }
 }
 
 /// One session (HELLO, TLS, CONFIG, STATUS), then close: the device's state as it reports
 /// it, authenticated by the TLS session, and the session chain after this session.
+/// One session: counters, the chain after it, and the sensor label the device reports
+/// (`label`: written into the sensor's user record if that is empty, PLAN.md C34 #3).
 fn session_state<F: Read + Write + AsRawFd>(
     io: Framed<F>,
     host: &Identity,
     device: [u8; 32],
     epoch: EpochPin,
-) -> Result<(DeviceCounters, [u8; 32]), String> {
+    label: [u8; 16],
+) -> Result<(DeviceCounters, [u8; 32], [u8; 16]), String> {
     let tls = client_config(host, device, epoch).map_err(|e| e.to_string())?;
-    let deadline = Instant::now() + TIMEOUT;
+    // Writing the label resets the sensor once more (about 2 s).
+    let deadline = Instant::now() + TIMEOUT + if label == [0; 16] { Duration::ZERO } else { LABEL_EXTRA };
     let mut s = Session::connect(io, tls, deadline).map_err(|e| e.to_string())?;
     let nonce = new_nonce();
-    s.send(&Message::Config(probe_config(nonce))).map_err(|e| e.to_string())?;
+    s.send(&Message::Config(probe_config(nonce, label))).map_err(|e| e.to_string())?;
     let r = match s.recv(deadline).map_err(|e| e.to_string())? {
         Message::Status(st) if st.result == status_result::TAMPERED => {
             Err("device reports tampering (tamper flag set); do not trust it".to_string())
         }
         Message::Status(st) if st.result == status_result::OK => {
-            Ok((st.state, chain_step(&st.chain_before, &nonce, st.state.boot_count)))
+            Ok((st.state, chain_step(&st.chain_before, &nonce, st.state.boot_count), st.sensor_label))
         }
         Message::Status(st) => Err(format!("device: {}", status_result::describe(st.result))),
         _ => Err("expected STATUS".into()),
@@ -497,14 +504,16 @@ fn finish_enrolment<F: Read + Write + AsRawFd>(
 ) -> Result<Enrolled, String> {
     let identity = pending.identity;
     let mut attempt = 0;
-    let (state, chain, epoch) = loop {
+    // First enrolment: a fresh random label for the motion sensor's user record (C34 #3).
+    let label = new_label();
+    let (state, chain, epoch, reported) = loop {
         attempt += 1;
         let seen = Arc::new(Mutex::new(None));
-        let r = open().and_then(|io| session_state(io, host, identity, EpochPin::Learn(seen.clone())));
+        let r = open().and_then(|io| session_state(io, host, identity, EpochPin::Learn(seen.clone()), label));
         match r {
-            Ok((state, chain)) => {
+            Ok((state, chain, reported)) => {
                 let epoch = (*seen.lock().unwrap_or_else(|e| e.into_inner())).ok_or("device did not present an epoch key")?;
-                break (state, chain, epoch);
+                break (state, chain, epoch, reported);
             }
             Err(e) if attempt >= 4 => {
                 return Err(format!("{e} (the dongle is committed: run `panicor-provision enroll` again to finish)"))
@@ -527,6 +536,10 @@ fn finish_enrolment<F: Read + Write + AsRawFd>(
     record.accept(&state, chain);
     record.ik_public = Some(pending.ik_public.clone());
     record.bootloader_version = previous.as_ref().map(|r| r.bootloader_version).unwrap_or(0);
+    record.sensor_label = match check_label(None, label, reported) {
+        LabelCheck::PinNew(l) | LabelCheck::AdoptExisting(l) => Some(l),
+        _ => None, // not written: panicord writes it at the first arming
+    };
     record.store(record_dir)?;
     pending.remove(record_dir);
     let serial = pending.serial.clone();
@@ -553,7 +566,18 @@ pub fn reconfirm<F: Read + Write + AsRawFd>(
 ) -> Result<Record, String> {
     let host = host_identity(dir)?;
     let mut record = Record::load(record_dir, identity)?;
-    let (state, chain) = session_state(io, &host, *identity, EpochPin::Expect(record.epoch))?;
+    // An accepted state includes the motion sensor as it is now: a label is written if the
+    // record has none, a different one is adopted (the admin checked the dongle).
+    let label = if record.sensor_label.is_none() { new_label() } else { [0; 16] };
+    let (state, chain, reported) = session_state(io, &host, *identity, EpochPin::Expect(record.epoch), label)?;
+    match check_label(record.sensor_label, label, reported) {
+        LabelCheck::Match | LabelCheck::NotWritten => {}
+        LabelCheck::PinNew(l) | LabelCheck::AdoptExisting(l) => record.sensor_label = Some(l),
+        c @ LabelCheck::Mismatch { reported, .. } => {
+            eprintln!("WARNING: {c}; accepted with this reconfirm");
+            record.sensor_label = (reported != [0; 16]).then_some(reported);
+        }
+    }
     let tamper = state.tamper_count != record.tamper_count
         || (state.flags & state_flag::TAMPER_MARKER != 0 && !record.tamper_marker_accepted);
     if tamper && !accept_tampered {

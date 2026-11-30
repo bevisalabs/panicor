@@ -16,6 +16,10 @@
  * SENSOR_FAULT. */
 esp_err_t sensor_init(void (*on_latch)(void));
 
+/* The sensor's user record (label) as read at the last sensor_start(); all zero: empty or not
+ * readable. CONFIG `sensor_label` is written into an empty record first (write-once). */
+void sensor_label(uint8_t out[PC_LABEL_LEN]);
+
 /* The board has a switch-loop input (CONFIG input PC_INPUT_SWITCH). */
 bool sensor_has_switch(void);
 

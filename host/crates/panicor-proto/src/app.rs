@@ -95,6 +95,10 @@ pub struct Config {
     pub nonce: [u8; 16],
     /// Extra inputs (`input::*`, protocol v9): bit 0 the switch loop.
     pub inputs: u32,
+    /// Protocol v10 (PLAN.md C34 #3): a label for the sensor's user record. All zero: none.
+    /// Otherwise the device writes it if the record is empty (write-once) and reports the
+    /// record in STATUS `sensor_label`.
+    pub sensor_label: [u8; 16],
 }
 
 /// Bits of [`Config::inputs`].
@@ -106,7 +110,7 @@ pub mod input {
 }
 
 impl Config {
-    pub const LEN: usize = 52;
+    pub const LEN: usize = 68;
 
     pub fn validate(&self) -> Result<(), ProtoError> {
         let in_range = |v: u32, lo: u32, hi: u32| (lo..=hi).contains(&v);
@@ -160,6 +164,7 @@ impl Config {
         b[28..32].copy_from_slice(&self.mag_delta_cut.to_le_bytes());
         b[32..48].copy_from_slice(&self.nonce);
         b[48..52].copy_from_slice(&self.inputs.to_le_bytes());
+        b[52..68].copy_from_slice(&self.sensor_label);
         b
     }
 
@@ -179,6 +184,7 @@ impl Config {
             mag_delta_cut: rd_u32(b, 28),
             nonce: b[32..48].try_into().expect("16 bytes"),
             inputs: rd_u32(b, 48),
+            sensor_label: b[52..68].try_into().expect("16 bytes"),
         })
     }
 }
@@ -212,6 +218,9 @@ pub struct Status {
     pub chain_before: [u8; 32],
     /// Boot counts of the previous counted sessions, oldest first, newest last (0 = none).
     pub recent_boots: [u32; RECENT_BOOTS],
+    /// The sensor's user record as read at this session's start (protocol v10; all zero:
+    /// empty or not readable).
+    pub sensor_label: [u8; 16],
 }
 
 /// Counters and security flags the device reports in STATUS, authenticated by the TLS session
@@ -268,7 +277,7 @@ pub mod state_flag {
 }
 
 impl Status {
-    pub const LEN: usize = 4 + Config::LEN + 16 + 32 + 4 * RECENT_BOOTS;
+    pub const LEN: usize = 4 + Config::LEN + 16 + 32 + 4 * RECENT_BOOTS + 16;
 
     pub fn encode(&self) -> [u8; Self::LEN] {
         let mut b = [0u8; Self::LEN];
@@ -284,6 +293,8 @@ impl Status {
         for (i, v) in self.recent_boots.iter().enumerate() {
             b[o + 48 + 4 * i..o + 52 + 4 * i].copy_from_slice(&v.to_le_bytes());
         }
+        let l = o + 48 + 4 * RECENT_BOOTS;
+        b[l..l + 16].copy_from_slice(&self.sensor_label);
         b
     }
 
@@ -307,6 +318,7 @@ impl Status {
             },
             chain_before: b[o + 16..o + 48].try_into().expect("32 bytes"),
             recent_boots: std::array::from_fn(|i| rd_u32(b, o + 48 + 4 * i)),
+            sensor_label: b[o + 48 + 4 * RECENT_BOOTS..o + 64 + 4 * RECENT_BOOTS].try_into().expect("16 bytes"),
         })
     }
 }
@@ -765,6 +777,7 @@ mod tests {
             mag_delta_cut: 1000,
             nonce: [0xA5; 16],
             inputs: 0,
+            sensor_label: [0; 16],
         }
     }
 
