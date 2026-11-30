@@ -46,10 +46,20 @@ static const esp_partition_t *primary_bootloader(void)
     return p;
 }
 
+/* The version of the bootloader in flash. Not esp_bootloader_get_description(): in an app that
+ * returns the app's own compiled-in copy (CONFIG_BOOTLOADER_PROJECT_VER of the app's build),
+ * not what is at offset 0. */
+uint32_t update_bootloader_version(void)
+{
+    esp_bootloader_desc_t d;
+    return esp_ota_get_bootloader_description(NULL, &d) == ESP_OK && d.magic_byte == ESP_BOOTLOADER_DESC_MAGIC_BYTE
+               ? d.version
+               : 0;
+}
+
 static uint32_t running_bootloader_version(void)
 {
-    const esp_bootloader_desc_t *d = esp_bootloader_get_description();
-    return d ? d->version : 0;
+    return update_bootloader_version();
 }
 
 static esp_timer_handle_t s_verify_timer;
@@ -319,8 +329,7 @@ void update_fill_state(pc_update_state_t *s)
     size_t fuse = 0;
     esp_efuse_read_field_cnt(ESP_EFUSE_SECURE_VERSION, &fuse);
     s->efuse_secure_version = (uint32_t)fuse;
-    const esp_bootloader_desc_t *bl = esp_bootloader_get_description();
-    s->bootloader_version = bl ? bl->version : 0;
+    s->bootloader_version = update_bootloader_version();
     s->pending = update_pending();
     s->self_check_ok = s_self_check_ok;
 }

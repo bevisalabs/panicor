@@ -45,3 +45,7 @@ CONFIG_ESP_TASK_WDT_PANIC=y
 # the next reset unless it marks itself valid (self-check + first session). No eFuse is
 # involved; anti-rollback (secure version eFuse) is only in the secure configurations.
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# Bootloader version (esp_bootloader_desc_t, PLAN.md C30c): raise it with every bootloader that
+# is shipped; the dongle never installs an older one. 1 = ESP-IDF 5.5.6, 2 = ESP-IDF 6.1.1.
+CONFIG_BOOTLOADER_PROJECT_VER=2

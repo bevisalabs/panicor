@@ -27,9 +27,12 @@ env_file="${PANICOR_ENV:-$here/secure.env}"
 # shellcheck source=/dev/null
 . "$env_file"
 : "${PANICOR_SIGNING_KEY:?}" "${PANICOR_PORT:?}" "${PANICOR_SERIAL:?}" "${PANICOR_BOARD:=devkit}"
-idf_export="${IDF_EXPORT:-$HOME/esp/esp-idf-v5.5.6/export.sh}"
+idf_export="${IDF_EXPORT:-$HOME/esp/esp-idf-v6.1.1/export.sh}"
 # shellcheck source=/dev/null
-command -v idf.py >/dev/null || . "$idf_export" >/dev/null
+# The ESP-IDF of $idf_export, also when another one is loaded in the calling shell.
+if [ "${IDF_PATH:-}" != "$(dirname "$idf_export")" ]; then
+    . "$idf_export" >/dev/null
+fi
 state="$here/build-secure-state"
 mkdir -p "$state"
 
@@ -67,8 +70,8 @@ check_port() {
 efuse_summary() { # $1 = tag
     check_port
     local out="$state/efuse-$1.txt"
-    espefuse.py --port "$PANICOR_PORT" summary >"$out" 2>&1 || { cat "$out"; exit 1; }
-    esptool.py --port "$PANICOR_PORT" --after hard_reset run >/dev/null 2>&1 || true
+    espefuse --port "$PANICOR_PORT" summary >"$out" 2>&1 || { cat "$out"; exit 1; }
+    esptool --port "$PANICOR_PORT" --after hard-reset run >/dev/null 2>&1 || true
     grep -E "KEY_PURPOSE_[0-5] |SECURE_BOOT_EN|SPI_BOOT_CRYPT_CNT|SECURE_VERSION|DIS_DOWNLOAD_MODE|ENABLE_SECURITY_DOWNLOAD|DIS_PAD_JTAG|DIS_USB_JTAG|SOFT_DIS_JTAG|WR_DIS |RD_DIS " "$out" || true
     echo "(full summary: $out)"
 }
@@ -87,7 +90,7 @@ keygen)
     [ -e "$k" ] && { echo "$k exists; not overwritten"; exit 1; }
     case "$k" in "$here"/*|"$(cd "$here/.." && pwd)"/*) echo "the key must not be inside the repository"; exit 1 ;; esac
     mkdir -p "$(dirname "$k")"
-    (umask 077 && espsecure.py generate_signing_key --version 2 --scheme rsa3072 "$k")
+    (umask 077 && espsecure generate-signing-key --version 2 --scheme rsa3072 "$k")
     chmod 600 "$k"
     if [ "${1:-}" = backup ]; then
         echo "backup signing key: $k  -- move it OFFLINE (other medium, other place) after the first"
@@ -95,17 +98,23 @@ keygen)
     else
         echo "signing key: $k  -- back it up offline now"
     fi
-    espsecure.py digest_sbv2_public_key --keyfile "$k" --output "$state/key-digest.bin" >/dev/null
+    espsecure digest-sbv2-public-key --keyfile "$k" --output "$state/key-digest.bin" >/dev/null
     echo "public key digest: $(od -An -tx1 "$state/key-digest.bin" | tr -d ' \n')"
     ;;
 build)
     m=$(mode_of "${1:-}")
     b=$(build_dir "$m")
-    # Always from the committed defaults: an sdkconfig left from an earlier build would win over
-    # them (it kept SECURE_VERSION 0 after the defaults were raised to 1).
-    rm -f "$b/sdkconfig"
+    # Always from scratch: an sdkconfig left from an earlier build would win over the committed
+    # defaults (it kept SECURE_VERSION 0 after they were raised to 1), and a CMake cache from
+    # another ESP-IDF keeps building with that one (the bootloader sub-project too).
+    rm -rf "$b"
     (cd "$here" && idf.py -B "$b" -D SDKCONFIG="$b/sdkconfig" -D SDKCONFIG_DEFAULTS="$(defaults "$m")" build)
     grep -q '^CONFIG_SECURE_BOOT=y' "$b/sdkconfig" || { echo "not a Secure Boot build"; exit 1; }
+    want=$(git -C "$IDF_PATH" describe --tags 2>/dev/null || cat "$IDF_PATH/version.txt")
+    for f in "$b/bootloader/bootloader.bin" "$b/panicor.bin"; do
+        [ "$(strings -n 6 "$f" | grep -cx "$want")" -gt 0 ] || { echo "$f was not built with ESP-IDF $want"; exit 1; }
+    done
+    echo "ESP-IDF $want, bootloader version $(sed -n 's/^CONFIG_BOOTLOADER_PROJECT_VER=//p' "$b/sdkconfig")"
     echo "secure version $(sed -n 's/^CONFIG_BOOTLOADER_APP_SECURE_VERSION=//p' "$b/sdkconfig")"
     ;;
 sign)
@@ -121,14 +130,16 @@ sign)
         [ -f "$PANICOR_SIGNING_KEY_BACKUP" ] || { echo "backup key $PANICOR_SIGNING_KEY_BACKUP missing (secure.sh keygen backup)"; exit 1; }
         keys+=("$PANICOR_SIGNING_KEY_BACKUP")
     fi
-    espsecure.py sign_data --version 2 --keyfile "${keys[@]}" --output "$b/signed/bootloader.bin" "$b/bootloader/bootloader.bin"
+    keyargs=()
+    for k in "${keys[@]}"; do keyargs+=(--keyfile "$k"); done
+    espsecure sign-data --version 2 "${keyargs[@]}" --output "$b/signed/bootloader.bin" "$b/bootloader/bootloader.bin"
     for k in "${keys[@]}"; do
-        espsecure.py verify_signature --version 2 --keyfile "$k" "$b/signed/bootloader.bin" >/dev/null \
+        espsecure verify-signature --version 2 --keyfile "$k" "$b/signed/bootloader.bin" >/dev/null \
             || { echo "bootloader signature of $k does not verify"; exit 1; }
     done
     echo "bootloader signed with ${#keys[@]} key(s)"
-    espsecure.py sign_data --version 2 --keyfile "$PANICOR_SIGNING_KEY" --output "$b/signed/panicor.bin" "$b/panicor.bin"
-    espsecure.py verify_signature --version 2 --keyfile "$PANICOR_SIGNING_KEY" "$b/signed/panicor.bin"
+    espsecure sign-data --version 2 --keyfile "$PANICOR_SIGNING_KEY" --output "$b/signed/panicor.bin" "$b/panicor.bin"
+    espsecure verify-signature --version 2 --keyfile "$PANICOR_SIGNING_KEY" "$b/signed/panicor.bin"
     sha256sum "$b/signed/"*.bin
     ;;
 efuse-check)
@@ -151,8 +162,8 @@ flash-first)
     echo "Flash erase-flash + bootloader (0x0), partition table ($pt), app (ota_0) to the chip with serial $PANICOR_SERIAL."
     echo "The device must be re-enrolled afterwards (new NVS layout)."
     confirm_burn "$what"
-    esptool.py --chip esp32h2 --port "$PANICOR_PORT" erase_flash
-    esptool.py --chip esp32h2 --port "$PANICOR_PORT" --after hard_reset write_flash \
+    esptool --chip esp32h2 --port "$PANICOR_PORT" erase-flash
+    esptool --chip esp32h2 --port "$PANICOR_PORT" --after hard-reset write-flash \
         0x0 "$b/signed/bootloader.bin" "$pt" "$b/partition_table/partition-table.bin" \
         0x20000 "$b/signed/panicor.bin"
     echo "first boot running (encrypting the flash in place; do not unplug) ..."

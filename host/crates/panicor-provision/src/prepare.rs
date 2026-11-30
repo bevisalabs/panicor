@@ -21,14 +21,14 @@ pub const SIGNING_DIGESTS: &str = "secure_boot_digests.txt";
 /// The image set: `flash.txt` lists `offset file` per line (from `secure.sh export release`).
 pub const MANIFEST: &str = "flash.txt";
 
-/// One of esptool's tools: `NAME` (esptool >= 5) or `NAME.py` (esptool 4), or the path in
-/// `PANICOR_<NAME>` (tests).
+/// One of esptool's tools (esptool v5: `esptool`, `espefuse`, `espsecure`, hyphenated
+/// commands), or the path in `PANICOR_<NAME>` (tests).
 pub fn tool(name: &str) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os(format!("PANICOR_{}", name.to_uppercase())) {
         return Some(PathBuf::from(p));
     }
     let path = std::env::var_os("PATH")?;
-    for n in [name.to_string(), format!("{name}.py")] {
+    for n in [name.to_string()] {
         for d in std::env::split_paths(&path) {
             let p = d.join(&n);
             if p.metadata().map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false) {
@@ -54,7 +54,7 @@ fn run(tool: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 fn digest_of(espsecure: &Path, key: &Path, out: &Path) -> Result<String, String> {
-    run(espsecure, &["digest_sbv2_public_key", "--keyfile", &key.display().to_string(), "--output", &out.display().to_string()])?;
+    run(espsecure, &["digest-sbv2-public-key", "--keyfile", &key.display().to_string(), "--output", &out.display().to_string()])?;
     let d = fs::read(out).map_err(|e| format!("{}: {e}", out.display()))?;
     let _ = fs::remove_file(out);
     Ok(d.iter().map(|b| format!("{b:02x}")).collect())
@@ -77,7 +77,7 @@ pub fn create_signing_keys(dir: &Path, backup: &Path) -> Result<(String, String)
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut digests = vec![];
     for p in [&key, &backup.to_path_buf()] {
-        run(&espsecure, &["generate_signing_key", "--version", "2", "--scheme", "rsa3072", &p.display().to_string()])?;
+        run(&espsecure, &["generate-signing-key", "--version", "2", "--scheme", "rsa3072", &p.display().to_string()])?;
         fs::set_permissions(p, fs::Permissions::from_mode(0o600)).map_err(|e| format!("{}: {e}", p.display()))?;
         digests.push(digest_of(&espsecure, p, &dir.join(".digest.tmp"))?);
     }
@@ -98,18 +98,18 @@ pub fn sign_bootloader(dir: &Path, backup: Option<&Path>, unsigned: &Path, out: 
     if !key.exists() {
         return Err(format!("no signing key {}", key.display()));
     }
-    let mut args = vec!["sign_data".to_string(), "--version".into(), "2".into(), "--keyfile".into(), key.display().to_string()];
+    let mut args = vec!["sign-data".to_string(), "--version".into(), "2".into(), "--keyfile".into(), key.display().to_string()];
     if let Some(b) = backup {
         if !b.exists() {
             return Err(format!("backup key {} not there: plug in its medium", b.display()));
         }
-        args.push(b.display().to_string());
+        args.extend(["--keyfile".into(), b.display().to_string()]);
     }
     let _ = fs::remove_file(out);
     args.extend(["--output".into(), out.display().to_string(), unsigned.display().to_string()]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run(&espsecure, &refs)?;
-    run(&espsecure, &["verify_signature", "--version", "2", "--keyfile", &key.display().to_string(), &out.display().to_string()])?;
+    run(&espsecure, &["verify-signature", "--version", "2", "--keyfile", &key.display().to_string(), &out.display().to_string()])?;
     fs::read(out).map_err(|e| format!("{}: {e}", out.display()))
 }
 
@@ -240,14 +240,14 @@ pub fn prepare(
         let (ks, bs) = (key.display().to_string(), p.backup.display().to_string());
         match name.as_str() {
             "bootloader.bin" => {
-                run(&espsecure, &["sign_data", "--version", "2", "--keyfile", &ks, &bs, "--output", &ss, &fs_])?;
+                run(&espsecure, &["sign-data", "--version", "2", "--keyfile", &ks, "--keyfile", &bs, "--output", &ss, &fs_])?;
                 for k in [&ks, &bs] {
-                    run(&espsecure, &["verify_signature", "--version", "2", "--keyfile", k, &ss])?;
+                    run(&espsecure, &["verify-signature", "--version", "2", "--keyfile", k, &ss])?;
                 }
             }
             "panicor.bin" => {
-                run(&espsecure, &["sign_data", "--version", "2", "--keyfile", &ks, "--output", &ss, &fs_])?;
-                run(&espsecure, &["verify_signature", "--version", "2", "--keyfile", &ks, &ss])?;
+                run(&espsecure, &["sign-data", "--version", "2", "--keyfile", &ks, "--output", &ss, &fs_])?;
+                run(&espsecure, &["verify-signature", "--version", "2", "--keyfile", &ks, &ss])?;
             }
             _ => {
                 fs::copy(f, &signed).map_err(|e| format!("{}: {e}", f.display()))?;
@@ -270,8 +270,8 @@ pub fn prepare(
     if a.trim() != "burn" {
         return Err("stopped, nothing flashed or burnt".into());
     }
-    run(&esptool, &["--chip", "esp32h2", "--port", &port, "erase_flash"])?;
-    let mut args: Vec<String> = ["--chip", "esp32h2", "--port", &port, "--after", "hard_reset", "write_flash"].iter().map(|s| s.to_string()).collect();
+    run(&esptool, &["--chip", "esp32h2", "--port", &port, "erase-flash"])?;
+    let mut args: Vec<String> = ["--chip", "esp32h2", "--port", &port, "--after", "hard-reset", "write-flash"].iter().map(|s| s.to_string()).collect();
     for (off, f) in &flash {
         args.push(format!("{off:#x}"));
         args.push(f.display().to_string());

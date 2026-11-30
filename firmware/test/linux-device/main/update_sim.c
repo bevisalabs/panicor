@@ -203,7 +203,12 @@ void update_fill_state(pc_update_state_t *s)
     strncpy(s->project, "panicor", sizeof(s->project) - 1);
     s->app_secure_version = env_u32("PANICOR_SIM_SECURE_VERSION", 0);
     s->efuse_secure_version = env_u32("PANICOR_SIM_SECURE_VERSION", 0);
-    s->bootloader_version = env_u32("PANICOR_SIM_BOOTLOADER_VERSION", 1);
+    s->bootloader_version = update_bootloader_version();
     s->pending = s_pending;
     s->self_check_ok = s_self_check_ok;
+}
+
+uint32_t update_bootloader_version(void)
+{
+    return env_u32("PANICOR_SIM_BOOTLOADER_VERSION", 1);
 }

@@ -3,7 +3,7 @@
 #include <string.h>
 
 #include "esp_app_desc.h"
-#include "esp_bootloader_desc.h"
+#include "update.h"
 #include "esp_efuse.h"
 #include "soc/efuse_reg.h"
 #include "esp_efuse_table.h"
@@ -105,6 +105,5 @@ void secinfo_report(uint8_t out[SECINFO_REPORT_LEN])
     /* Reed-Solomon error counters of BLOCK1..BLOCK10 (4 bits per block: errors, fail). */
     put32(out + 16, REG_READ(EFUSE_RD_RS_ERR0_REG));
     put32(out + 20, REG_READ(EFUSE_RD_RS_ERR1_REG));
-    const esp_bootloader_desc_t *bl = esp_bootloader_get_description();
-    put32(out + 24, bl ? bl->version : 0);
+    put32(out + 24, update_bootloader_version());
 }

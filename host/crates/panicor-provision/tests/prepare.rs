@@ -60,10 +60,10 @@ KEY_PURPOSE_3 (BLOCK0) x = USER R/W\nKEY_PURPOSE_4 (BLOCK0) x = USER R/W\nKEY_PU
     fs::write(tools.join("summary.txt"), blank).unwrap();
     let espsecure = script(&tools, "espsecure", &format!(
         "{ARG}\ncase \"$1\" in\n\
-         generate_signing_key) echo \"KEY $RANDOM\" > \"$(eval echo \\${{$#}})\" ;;\n\
-         digest_sbv2_public_key) head -c 32 /dev/urandom > \"$(arg --output \"$@\")\" ;;\n\
-         sign_data) out=$(arg --output \"$@\"); cp \"$(eval echo \\${{$#}})\" \"$out\"; echo SIGNED >> \"$out\" ;;\n\
-         verify_signature) grep -q SIGNED \"$(eval echo \\${{$#}})\" ;;\n\
+         generate-signing-key) echo \"KEY $RANDOM\" > \"$(eval echo \\${{$#}})\" ;;\n\
+         digest-sbv2-public-key) head -c 32 /dev/urandom > \"$(arg --output \"$@\")\" ;;\n\
+         sign-data) out=$(arg --output \"$@\"); cp \"$(eval echo \\${{$#}})\" \"$out\"; echo SIGNED >> \"$out\" ;;\n\
+         verify-signature) grep -q SIGNED \"$(eval echo \\${{$#}})\" ;;\n\
          esac\n"
     ));
     let espefuse = script(&tools, "espefuse", &format!("cat \"{}\"\n", tools.join("summary.txt").display()));
@@ -101,7 +101,7 @@ KEY_PURPOSE_3 (BLOCK0) x = USER R/W\nKEY_PURPOSE_4 (BLOCK0) x = USER R/W\nKEY_PU
     let e = prepare::prepare(&p, &mut Cursor::new(b"yes\n".to_vec()), &mut out, &mut info).unwrap_err();
     assert!(e.contains("nothing flashed"), "{e}");
     let calls = fs::read_to_string(tools.join("calls.log")).unwrap();
-    assert!(!calls.contains("write_flash") && !calls.contains("erase_flash"), "{calls}");
+    assert!(!calls.contains("write-flash") && !calls.contains("erase-flash"), "{calls}");
 
     // "burn": signed (bootloader with both keys), flashed, first boot reports the release state
     let mut out = Vec::new();
@@ -109,11 +109,11 @@ KEY_PURPOSE_3 (BLOCK0) x = USER R/W\nKEY_PURPOSE_4 (BLOCK0) x = USER R/W\nKEY_PU
     let text = String::from_utf8(out).unwrap();
     assert!(text.contains("release state   yes") && text.contains("DIS_DOWNLOAD_MODE"), "{text}");
     let calls = fs::read_to_string(tools.join("calls.log")).unwrap();
-    let sign_bl = calls.lines().find(|l| l.contains("sign_data") && l.contains("bootloader.bin")).unwrap();
+    let sign_bl = calls.lines().find(|l| l.contains("sign-data") && l.contains("bootloader.bin")).unwrap();
     assert!(sign_bl.contains(prepare::SIGNING_KEY) && sign_bl.contains("backup.pem"), "{sign_bl}");
-    let sign_app = calls.lines().find(|l| l.contains("sign_data") && l.contains("panicor.bin")).unwrap();
+    let sign_app = calls.lines().find(|l| l.contains("sign-data") && l.contains("panicor.bin")).unwrap();
     assert!(!sign_app.contains("backup.pem"), "the app is signed with the host key only: {sign_app}");
-    let wf = calls.lines().find(|l| l.contains("write_flash")).unwrap();
+    let wf = calls.lines().find(|l| l.contains("write-flash")).unwrap();
     assert!(wf.contains("0x0 ") && wf.contains("prepared/bootloader.bin") && wf.contains("0x20000") && wf.contains("prepared/panicor.bin"), "{wf}");
     drop(sim);
 
@@ -126,7 +126,7 @@ KEY_PURPOSE_3 (BLOCK0) x = USER R/W\nKEY_PURPOSE_4 (BLOCK0) x = USER R/W\nKEY_PU
     let p = Prepare { dir: &dir, port: &sim.path, images: &images, backup: &backup, work: dir.join("prepared") };
     let e = prepare::prepare(&p, &mut Cursor::new(b"burn\n".to_vec()), &mut Vec::new(), &mut info).unwrap_err();
     assert!(e.contains("not blank") && e.contains("KEY_PURPOSE_0"), "{e}");
-    assert!(!fs::read_to_string(tools.join("calls.log")).unwrap().contains("write_flash"));
+    assert!(!fs::read_to_string(tools.join("calls.log")).unwrap().contains("write-flash"));
 
     // a first boot that does not end in the release state is reported as such
     fs::write(tools.join("summary.txt"), blank).unwrap();

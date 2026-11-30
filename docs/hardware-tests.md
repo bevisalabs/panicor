@@ -181,6 +181,16 @@ the session (HISTORY.md). Fixed in `usb_link.c`; afterwards 6 of 6 updates in a 
 | 4 | Bootloader update (C30c) with the project-signed bootloader (48 KB, version 1) | pass: written, read back by the device, rebooted with it, reported version 1, record boot +1 |
 | 5 | Bootloader signed with a foreign RSA-3072 key | refused by the device after the transfer ("image rejected"), no reboot, bootloader unchanged |
 
+### ESP-IDF 6.1.1 (PLAN.md C32, 2026-11-30)
+
+| # | Test | Result |
+|---|---|---|
+| 1 | 6.1.1 bootloader (version 2) over the link, from the 5.5.6 app | pass: the USB boot log shows "ESP-IDF v6.1.1 2nd stage bootloader", the 5.5.6 app boots under it |
+| 2 | 6.1.1 app over the update mode, from the 5.5.6 app | pass: confirmed (pending, exact version), record boot +1; `state`: bootloader 2, self-check ok |
+| 3 | Existing enrolment after the port | pass: no re-enrolment; the epoch key from NVS (NVS encryption, flash-encryption scheme kept) works in TLS 1.3 |
+| 4 | Dry run on 6.1.1 | pass: armed, epoch-key challenges (PSA signatures) answered for 15 s, clean disarm |
+| 5 | First attempt | the "6.1.1" images were built by a stale 5.5.6 CMake cache; the device rolled the broken app back by itself (rollback protection worked). `secure.sh build` now starts from an empty directory and checks the ESP-IDF version in both binaries |
+
 ## 5. Release hardening (irreversible: production device)
 
 Follow `docs/hardening.md` "Procedure". Then:

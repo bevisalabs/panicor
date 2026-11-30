@@ -762,6 +762,23 @@ fn query_state<F: Read + Write + AsRawFd>(s: &mut Session<F>) -> Result<panicor_
     }
 }
 
+/// Read-only: the dongle's UPDATE_STATE (versions, counters, pending image) in the update mode,
+/// which every firmware from 1.0 on answers. Changes nothing, not even the record.
+pub fn query<F: Read + Write + AsRawFd>(
+    dir: &Path,
+    record_dir: &Path,
+    identity: &[u8; 32],
+    io: Framed<F>,
+) -> Result<panicor_proto::app::UpdateState, String> {
+    let host = host_identity(dir)?;
+    let record = Record::load(record_dir, identity)?;
+    let tls = client_config(&host, *identity, EpochPin::Expect(record.epoch)).map_err(|e| e.to_string())?;
+    let mut s = Session::connect_update(io, tls, Instant::now() + TIMEOUT).map_err(|e| e.to_string())?;
+    let st = query_state(&mut s);
+    s.close();
+    st
+}
+
 /// After the update's reboot: an update-mode session (frozen since 1.0, independent of the
 /// main protocol version) that checks the dongle runs exactly `version` as a pending image
 /// and is exactly where the record left it plus the update's one boot, then confirms it.

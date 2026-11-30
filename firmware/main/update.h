@@ -39,3 +39,5 @@ void update_session_ok(void);
 bool update_pending(void);
 /* The image part of UPDATE_STATE: versions, project, pending, self-check. */
 void update_fill_state(pc_update_state_t *s);
+/* The version of the bootloader in flash (esp_bootloader_desc_t at offset 0); 0 if unreadable. */
+uint32_t update_bootloader_version(void);

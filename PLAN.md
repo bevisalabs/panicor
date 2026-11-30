@@ -1126,7 +1126,9 @@ flowchart LR
       device checks it with a signature); marked TO BE REPLACED on the ESP32-C5
       (`psa_export_public_key`, `SOC_ECDSA_SUPPORT_EXPORT_PUBKEY`). The ESP32-C6 does not help
       here: it has no ECDSA peripheral.
-  2. [ ] Bootloader/app compatibility across 5.5 -> 6.1 from the source (image format, app
+  2. [x] Bootloader/app compatibility across 5.5 -> 6.1, tried on the devkit (2026-11-30): the 6.1.1
+         bootloader boots the 5.5.6 app, and the 5.5.6 app installs the 6.1.1 app over the frozen
+         update mode, which the 6.1.1 bootloader boots; order bootloader first, then app. (image format, app
          descriptor, MMU page size, Secure Boot verification).
   3. [x] Port the crypto to PSA (2026-11-29): `pcrypto.c` (SHA-256, P-256 verify, raw->DER),
          `rng_fill`; keystore_ecdsa.c: eFuse key as PSA opaque key (`esp_ecdsa_opaque_key_t`),
@@ -1148,11 +1150,25 @@ flowchart LR
          vectors and interop; on the devkit by the update without re-enrolment (step 5).: SHA-256, RNG, EK
          issuance, TLS server, eFuse key as opaque key. The wire format stays byte-for-byte (the
          golden vectors and interop prove it).
-  4. [ ] The rest of the build errors; `secure.sh`, `prepare` for esptool v5.
-  5. [ ] Tests: C core, interop (Linux build on 6.1.1), then the devkit: app update over the update
+  4. [x] The rest of the build errors; `secure.sh`, `prepare` for esptool v5 (2026-11-30):
+         hyphenated commands (`sign-data`, `verify-signature`, `write-flash`, `--after
+         hard-reset`, a repeated `--keyfile`); `secure.sh` loads ESP-IDF 6.1.1 also when another
+         ESP-IDF is loaded, builds into an empty directory (a CMake cache from 5.5.6 had built the
+         "6.1.1" bootloader and app with 5.5.6) and checks that both binaries carry the expected
+         ESP-IDF version. Bootloader version 2 = ESP-IDF 6.1.1.
+         Found: `esp_bootloader_get_description()` returns, in an app, the app's own compiled-in
+         copy, not the bootloader in flash; UPDATE_STATE, the INFO report and the device's "never
+         older" check now read the bootloader at offset 0 (`esp_ota_get_bootloader_description`).
+         New: `panicor-provision state` (read-only UPDATE_QUERY).
+  5. [x] Tests: C core, interop (Linux build on 6.1.1), then the devkit: app update over the update
          mode from the 5.5.6 firmware (bootloader first if step 2 says so); dry run arms; the old
          NVS (identity, epoch, chain) still accepted by the host without re-enrolment.
-      Open question: keep 5.5.6 as a fallback build for a while, or switch at once?
+         Done 2026-11-30: C core 1658, host 149, interop 47/47 on the 6.1.1 Linux firmware; devkit:
+         6.1.1 bootloader (version 2) and 6.1.1 app installed over the link, confirmed, the
+         existing enrolment (identity, epoch key in NVS, chain) accepted without re-enrolment,
+         self-check ok, dry run armed with epoch-key challenges answered and disarmed cleanly.
+      Decided 2026-11-30 (user: "update everything"): switched at once; the firmware no longer
+      builds with ESP-IDF 5.5.6 (PSA-only code).
 
 - [ ] C31. **Logs only to the host on release boards** (requested 2026-11-29, not started; waits
       for confirmation). Today: ESP-IDF console on UART0 (devkit GPIO24 TX; on the PCB a pin of

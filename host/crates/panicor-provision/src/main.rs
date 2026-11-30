@@ -14,6 +14,9 @@ usage:
   panicor-provision init   --dir DIR [--host-name NAME] [--ca-name NAME] [--role release|dev] [--no-ca]
       create the host identity in DIR: a project CA plus a CA-issued host certificate, or
       with --no-ca a self-signed host certificate (devices are then trusted by pinning only)
+  panicor-provision state --dir DIR --port TTY [--record-dir RDIR] [--identity HEX]
+      read-only: firmware and bootloader versions, pending update, counters (update mode,
+      answered by every firmware from 1.0 on)
   panicor-provision update-bootloader --dir DIR --port TTY --image FILE [--backup FILE]
                                       [--signed] [--identity HEX] [--yes]
       replace the dongle's bootloader (update mode): FILE is signed with this host's key (and
@@ -241,6 +244,30 @@ fn run(a: Args) -> Result<(), String> {
                 }
             };
             println!("firmware {} confirmed by the device; record: boot {}", info.version, r.boot_count);
+            Ok(())
+        }
+        "state" => {
+            let dir = need(&a.dir, "--dir")?;
+            let port = need(&a.port, "--port")?;
+            let identity = match &a.identity {
+                Some(h) => panicor_link::parse_fingerprint(h).ok_or("--identity must be 64 hex digits")?,
+                None => single_identity(&a.record_dir)?,
+            };
+            let st = panicor_provision::query(&dir, &a.record_dir, &identity, open(&port)?)?;
+            println!(
+                "firmware   {} ({}), secure version {} (eFuse {})\nbootloader version {}\npending    {}\nself-check {}\ncounters   boot {} session {} tamper {}\nflags      {}",
+                st.version,
+                st.project,
+                st.app_secure_version,
+                st.efuse_secure_version,
+                st.bootloader_version,
+                if st.pending { "yes (an update waits for confirmation)" } else { "no" },
+                if st.self_check_ok { "ok" } else { "FAILED" },
+                st.boot_count,
+                st.session_count,
+                st.tamper_count,
+                panicor_proto::app::state_flag::describe(st.flags)
+            );
             Ok(())
         }
         "update-bootloader" => {

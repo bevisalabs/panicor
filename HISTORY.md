@@ -2,6 +2,20 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2026-11-30 — The device's "never an older bootloader" check compared the wrong version (C30c)
+
+`update_ota.c` took the running bootloader's version from `esp_bootloader_get_description()`.
+In an app that returns the app's own compiled-in copy (`CONFIG_BOOTLOADER_PROJECT_VER` of the
+app's build), not the bootloader at offset 0. So the device-side refusal of an older
+bootloader compared against a build setting, and UPDATE_STATE and the INFO report showed that
+setting instead of the real bootloader. The host-side check (version recorded per dongle) was
+unaffected. Found on the devkit after installing the ESP-IDF 6.1.1 bootloader: the 5.5.6 app
+still reported version 1.
+
+Fix: `update_bootloader_version()` reads the bootloader in flash
+(`esp_ota_get_bootloader_description(NULL, ...)`); used by the check, UPDATE_STATE and INFO.
+Verified on the devkit: version 2 reported after the 6.1.1 bootloader.
+
 ## 2026-11-29 — A short USB "disconnect" ended sessions silently (could trigger a power-off while armed)
 
 ESP-IDF reports the USB-Serial-JTAG link as disconnected after 3 ms without a start-of-frame.
