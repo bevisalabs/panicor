@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "driver/usb_serial_jtag.h"
+#include "hal/usb_serial_jtag_ll.h"
 #include "esp_check.h"
 #include "esp_log.h"
 #include "freertos/stream_buffer.h"
@@ -31,6 +32,14 @@ static const char *TAG = "usb";
  * this long (a real unplug still ends the session within it; the host notices the link loss
  * on its own). */
 #define DISCONNECT_CONFIRM_MS 200
+/* The host was away this long (a reboot, a suspend, an unplug): when it is back, the USB block
+ * is reset before the link is used again. Measured 2026-11-30 on a ThinkPad: after a warm
+ * reboot (USB stays powered, the dongle keeps running) the USB-Serial-JTAG block took no more
+ * data; neither a chip reset through RTS (the block survives it on purpose) nor any host-side
+ * re-enumeration helped, only a power cut. Sector erases during an update last tens of ms. */
+#define REATTACH_RESET_MS 1000
+/* After a reset the host needs a moment to enumerate again: no second reset meanwhile. */
+#define RESET_HOLDOFF_MS 5000
 
 static StreamBufferHandle_t s_rx;
 /* NULL until usb_link_init(): wakes before that (e.g. a tamper latch at boot) are dropped;
@@ -41,6 +50,21 @@ static atomic_bool s_hangup;
 static atomic_bool s_woken;
 static atomic_bool s_overflow;
 
+static usb_serial_jtag_driver_config_t s_cfg = {.tx_buffer_size = DRIVER_BUF_SIZE, .rx_buffer_size = DRIVER_RX_BUF_SIZE};
+
+/* Reset the USB-Serial-JTAG block (endpoints, FIFOs, PHY): the host sees a disconnect and
+ * enumerates the device afresh, as after a replug. The driver's interrupt setup is part of
+ * the block, so the driver is installed again. Only from the RX task, or before it runs. */
+static esp_err_t reset_block(void)
+{
+    if (usb_serial_jtag_is_driver_installed()) {
+        ESP_RETURN_ON_ERROR(usb_serial_jtag_driver_uninstall(), TAG, "uninstall");
+    }
+    usb_serial_jtag_ll_reset_register();
+    usb_serial_jtag_ll_phy_set_defaults();
+    return usb_serial_jtag_driver_install(&s_cfg);
+}
+
 static pc_link_rx_t s_parser;
 static pc_frame_t s_frame;
 
@@ -49,6 +73,8 @@ static void rx_task(void *arg)
 {
     (void)arg;
     static uint8_t buf[RX_CHUNK];
+    TickType_t gone_since = 0, holdoff_until = 0;
+    bool gone = false;
     for (;;) {
         int n = usb_serial_jtag_read_bytes(buf, sizeof(buf), pdMS_TO_TICKS(RX_POLL_MS));
         bool notify = false;
@@ -62,16 +88,27 @@ static void rx_task(void *arg)
             }
             notify = true;
         }
-        static TickType_t gone_since;
-        static bool gone;
+        TickType_t now = xTaskGetTickCount();
         bool c = usb_serial_jtag_is_connected();
+        if (c && gone && (int32_t)(now - holdoff_until) >= 0 &&
+            now - gone_since >= pdMS_TO_TICKS(REATTACH_RESET_MS)) {
+            /* The host is back after a long absence: start from a clean USB block. The link
+             * stays "disconnected" (no sends) until the next round. */
+            esp_err_t err = reset_block();
+            /* A warning reaches the host's log in the next session (hostlog). */
+            ESP_LOGW(TAG, "host back after %lu ms: USB block reset (%s)",
+                     (unsigned long)((now - gone_since) * portTICK_PERIOD_MS), esp_err_to_name(err));
+            holdoff_until = xTaskGetTickCount() + pdMS_TO_TICKS(RESET_HOLDOFF_MS);
+            gone = false;
+            continue;
+        }
         if (c) {
             gone = false;
         } else if (!gone) {
             gone = true;
-            gone_since = xTaskGetTickCount();
+            gone_since = now;
         }
-        bool confirmed = c || (xTaskGetTickCount() - gone_since) < pdMS_TO_TICKS(DISCONNECT_CONFIRM_MS);
+        bool confirmed = c || (now - gone_since) < pdMS_TO_TICKS(DISCONNECT_CONFIRM_MS);
         if (atomic_exchange(&s_connected, confirmed) && !confirmed) {
             atomic_store(&s_hangup, true);
             notify = true;
@@ -89,8 +126,9 @@ esp_err_t usb_link_init(TaskHandle_t consumer)
     ESP_RETURN_ON_FALSE(s_rx, ESP_ERR_NO_MEM, TAG, "stream buffer");
     pc_link_rx_init(&s_parser);
 
-    usb_serial_jtag_driver_config_t cfg = {.tx_buffer_size = DRIVER_BUF_SIZE, .rx_buffer_size = DRIVER_RX_BUF_SIZE};
-    ESP_RETURN_ON_ERROR(usb_serial_jtag_driver_install(&cfg), TAG, "usb_serial_jtag");
+    /* Every boot starts from a clean USB block: a chip reset (RTS from the host, a crash, an
+     * update) leaves the block as it was, including a stuck state (REATTACH_RESET_MS). */
+    ESP_RETURN_ON_ERROR(reset_block(), TAG, "usb_serial_jtag");
     atomic_store(&s_connected, usb_serial_jtag_is_connected());
     atomic_store(&s_consumer, consumer);
     BaseType_t ok = xTaskCreate(rx_task, "usb_rx", 3072, NULL, 7, NULL);
