@@ -120,6 +120,11 @@ pub fn build(f: &Facts, env: &Env) -> Vec<Step> {
         let log = fs::read_to_string(env.path(&format!("{}/{}.log", c.system.record_dir.display(), panicor_link::ids::short_id(&id)))).ok()?;
         log.lines().last().map(|l| l.contains("refused"))
     });
+    if !f.link_picture.is_empty() {
+        v.push(step("usb_link", "Device", "USB path and link timing (picture)", State::Info,
+            format!("{}\n\nThe path is pinned at enrolment (and reconfirm). A hub or extender put in later adds a hop; a relay that buffers frames makes the lag grow. TLS cannot see either: it only proves who talks and that nothing was changed. Passive cables and extenders without a hub stay invisible.", f.link_picture.join("\n")),
+            "panicorctl status", Action::Text));
+    }
     v.push(step("reconfirm", "Device", "Accept the dongle's current state (reconfirm)",
         match refused { Some(true) => State::Open, _ if enrolled => State::Info, _ => State::Blocked("not enrolled".into()) },
         "After a refusal (powered up elsewhere, a session this host did not start): check the dongle, then accept its counters. A reset dongle needs a new enrolment instead.",

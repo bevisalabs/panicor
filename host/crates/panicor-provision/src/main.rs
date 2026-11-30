@@ -161,6 +161,7 @@ fn run(a: Args) -> Result<(), String> {
             let port = need(&a.port, "--port")?;
             let opts = EnrollOptions { burn_confirmed: a.burn_ecdsa_key, accept_tampered: a.accept_tampered, ik_public: a.ik_public.clone() };
             let e = enroll(&dir, &a.record_dir, || open(&port), &opts)?;
+            pin_link(&a.record_dir, &e.record.identity, &port);
             println!(
                 "{} device {} (identity {}, {}), enrol count {}",
                 if e.re_enrolment { "re-enrolled" } else { "enrolled" },
@@ -185,6 +186,7 @@ fn run(a: Args) -> Result<(), String> {
                 None => single_identity(&a.record_dir)?,
             };
             let r = reconfirm(&dir, &a.record_dir, &identity, open(&port)?, a.accept_tampered)?;
+            pin_link(&a.record_dir, &identity, &port);
             println!(
                 "reconfirmed device {}: boot {}, session {}, tamper {}",
                 label(&identity),
@@ -396,4 +398,34 @@ fn main() -> ExitCode {
 /// This machine's hostname (the default CA name, C30), empty if unknown.
 fn hostname() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname").map(|s| s.trim().to_string()).unwrap_or_default()
+}
+
+/// Pin the dongle's USB path as it is now (PLAN.md C34 #8): enrolment and reconfirm happen
+/// with the admin present and the dongle where it belongs. The challenge round trip is
+/// pinned again at the next arming.
+fn pin_link(record_dir: &std::path::Path, identity: &[u8; 32], port: &std::path::Path) {
+    let path = match panicor_link::usbpath::UsbPath::of_tty(port) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("note: USB path not pinned ({e}); panicord pins it at the next arming");
+            return;
+        }
+    };
+    let r = panicor_link::record::Record::load(record_dir, identity).and_then(|mut r| {
+        r.usb_path = Some(path.pinned());
+        r.rtt_ms = None;
+        r.store(record_dir).map(|_| r)
+    });
+    match r {
+        Ok(_) => {
+            println!("USB path pinned ({} hub(s) between host and dongle):", path.hubs());
+            for l in path.diagram() {
+                println!("  {l}");
+            }
+            if path.hubs() > 0 {
+                println!("NOTE: a hub sits between host and dongle: plug the dongle directly into the machine for a strict pin.");
+            }
+        }
+        Err(e) => eprintln!("note: USB path not pinned: {e}"),
+    }
 }

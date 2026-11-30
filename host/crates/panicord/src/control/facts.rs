@@ -68,6 +68,8 @@ pub struct Facts {
     pub estimate: Option<Estimate>,
     pub sysrq: Option<u32>,
     pub boot: super::edit::Boot,
+    /// The dongle's USB chain and link timing as a picture (PLAN.md C34 #8).
+    pub link_picture: Vec<String>,
 }
 
 pub struct Env {
@@ -273,6 +275,10 @@ pub fn gather(env: &Env) -> Facts {
     } else {
         item("udev", "udev rule", Level::Warn, "missing", "the rule printed by enroll gives the dongle /dev/panicor")
     });
+    let link_picture = match &config {
+        Some(c) => link_items(env, c, armed.as_deref() == Some("armed"), &mut dev),
+        None => vec![],
+    };
     sections.push(Section { name: "Device", items: dev });
 
     // --- configuration ---
@@ -422,7 +428,69 @@ pub fn gather(env: &Env) -> Facts {
     }
     sections.push(Section { name: "Service", items: sv });
 
-    Facts { header: h, sections, config, config_text, estimate: est, sysrq, boot }
+    Facts { header: h, sections, config, config_text, estimate: est, sysrq, boot, link_picture }
+}
+
+/// The `key=value` pairs of the control socket's `link` reply.
+fn link_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    line.split_whitespace().find_map(|kv| kv.strip_prefix(key).and_then(|r| r.strip_prefix('=')))
+}
+
+/// USB path against the pinned one, link timing while armed; returns the picture.
+fn link_items(env: &Env, c: &Config, armed: bool, dev: &mut Vec<Item>) -> Vec<String> {
+    let record = c.device_identity().ok().and_then(|id| panicor_link::record::Record::load(&env.path(&c.system.record_dir.display().to_string()), &id).ok());
+    let pinned = record.as_ref().and_then(|r| r.usb_path.clone());
+    let now = if env.live { panicor_link::usbpath::UsbPath::of_tty(&c.device).ok() } else { None };
+    let mut pic = vec![];
+    match (&now, &pinned) {
+        (Some(p), Some(pin)) => {
+            let v = p.compare(pin);
+            let level = match v {
+                panicor_link::usbpath::Verdict::Same => Level::Ok,
+                panicor_link::usbpath::Verdict::MoreHops(_) => Level::Bad,
+                _ => Level::Warn,
+            };
+            dev.push(item("usb_path", "USB path", level, format!("{} hub(s)", p.hubs()), v.to_string()));
+        }
+        (Some(p), None) => dev.push(item("usb_path", "USB path", Level::Warn, format!("{} hub(s)", p.hubs()), "not pinned yet: enrolment, reconfirm or the next arming pins it")),
+        (None, Some(_)) => dev.push(item("usb_path", "USB path", Level::Info, "pinned", "the dongle is not plugged in (or not a USB tty)")),
+        (None, None) => {}
+    }
+    if let Some(p) = &now {
+        pic.extend(p.diagram());
+    }
+    if let Some(pin) = &pinned {
+        pic.push(format!("pinned: {pin}"));
+    }
+    let live = if armed && env.live { crate::ctl::request(&c.system.state_dir, "link") } else { None };
+    let rtt_pin = record.as_ref().and_then(|r| r.rtt_ms);
+    match live.as_deref() {
+        Some(l) => {
+            let g = |k| link_value(l, k).unwrap_or("-").to_string();
+            let lag: i64 = g("lag").parse().unwrap_or(0);
+            let lag_max: i64 = g("lag_max").parse().unwrap_or(0);
+            let rtt_max: u32 = g("rtt_max").parse().unwrap_or(0);
+            let slow = rtt_pin.is_some_and(|p| rtt_max > p * 2 + 20);
+            dev.push(item(
+                "link_timing",
+                "Link timing",
+                if slow || lag_max * 2 > i64::from(c.link.max_lag_ms.max(1)) { Level::Warn } else { Level::Ok },
+                format!("round trip {} ms (pinned {})", g("rtt_last"), rtt_pin.map(|r| r.to_string()).unwrap_or("-".into())),
+                format!("challenge round trip min {} / max {} ms; telemetry lag now {lag} ms, at most {lag_max} ms (limit {} ms)", g("rtt_min"), g("rtt_max"), c.link.max_lag_ms),
+            ));
+            pic.push(String::new());
+            pic.push(format!("round trip  {} ms  (min {}, max {}, pinned {})", g("rtt_last"), g("rtt_min"), g("rtt_max"), rtt_pin.map(|r| r.to_string()).unwrap_or("-".into())));
+            let scale = c.link.max_lag_ms.max(1) as f64;
+            pic.push(format!("lag {:>5} ms {}", lag, super::tune::bar(lag.max(0) as f64 / scale * 100.0, 30)));
+            pic.push(format!("max {:>5} ms {}  limit {} ms", lag_max, super::tune::bar(lag_max.max(0) as f64 / scale * 100.0, 30), c.link.max_lag_ms));
+        }
+        None => {
+            if let Some(r) = rtt_pin {
+                dev.push(item("link_timing", "Link timing", Level::Info, format!("round trip pinned {r} ms"), "live values while panicord is armed"));
+            }
+        }
+    }
+    pic
 }
 
 /// LUKS volumes that open through the TPM without a PIN: a thief just boots the machine, the

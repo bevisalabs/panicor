@@ -256,6 +256,37 @@ fn run_inner(
 
     let ek = session.peer_point().ok_or_else(|| ArmError::Device("device presented no P-256 epoch key".into()))?;
 
+    // The USB path against the pinned one (PLAN.md C34 #8): TLS cannot see an extender.
+    let mut link = LinkInfo::default();
+    match panicor_link::usbpath::UsbPath::of_tty(&cfg.device) {
+        Ok(p) => {
+            link.hubs = p.hubs();
+            match record.usb_path.clone() {
+                None => {
+                    log::info(&format!("USB path pinned now (none in the record): {}", p.pinned()));
+                    record.usb_path = Some(p.pinned());
+                    link.usb = "pinned now".into();
+                }
+                Some(pin) => {
+                    let v = p.compare(&pin);
+                    link.usb = v.to_string();
+                    if v != panicor_link::usbpath::Verdict::Same && cfg.link.topology != crate::config::Topology::Off {
+                        let msg = format!("USB path: {v} (now {}, pinned {pin})", p.pinned());
+                        if cfg.link.topology == crate::config::Topology::Refuse {
+                            session.close();
+                            return Err(ArmError::Device(msg));
+                        }
+                        log::warn(&msg);
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            link.usb = format!("unknown ({e})");
+            log::info(&format!("USB path not checked: {e}"));
+        }
+    }
+
     // The nonce is durable before the device can count this session (PLAN.md C17): after a
     // crash at any later point, this host can still show that the session was its own.
     let nonce = new_nonce();
@@ -336,6 +367,7 @@ fn run_inner(
 
     // --- first epoch key challenge, before arming ---
     let c = challenge::new_challenge();
+    let c_sent = Instant::now();
     session.send(&Message::Challenge(c))?;
     let c_deadline = Instant::now() + cfg.challenge_timeout();
     loop {
@@ -347,7 +379,25 @@ fn run_inner(
                 }
                 log_frame(&t);
             }
-            Ok(Message::Response(sig)) if challenge::verify(&ek, &c, &sig) => break,
+            Ok(Message::Response(sig)) if challenge::verify(&ek, &c, &sig) => {
+                let rtt = c_sent.elapsed().as_millis() as u32;
+                link.rtt(rtt);
+                match record.rtt_ms {
+                    None => {
+                        record.rtt_ms = Some(rtt);
+                        log::info(&format!("challenge round trip {rtt} ms pinned now"));
+                        if let Err(e) = record.store_bounded(&cfg.system.record_dir, RECORD_SYNC_LIMIT) {
+                            log::warn(&format!("device record: {e}"));
+                        }
+                    }
+                    Some(pin) if rtt > rtt_limit(pin) => log::warn(&format!(
+                        "challenge round trip {rtt} ms, pinned {pin} ms: a relay or extender in between?"
+                    )),
+                    Some(_) => {}
+                }
+                link.rtt_pinned = record.rtt_ms;
+                break;
+            }
             Ok(_) => return Err(ArmError::Device("wrong answer to the epoch key challenge".into())),
             Err(LinkError::Interrupted) => continue,
             Err(LinkError::Timeout) if Instant::now() >= c_deadline => {
@@ -433,6 +483,9 @@ fn run_inner(
     // Epoch key challenge: at most one outstanding, a new one `challenge_interval` after the
     // last correct answer.
     let mut open_challenge: Option<([u8; 32], Instant)> = None;
+    let mut challenge_sent = Instant::now();
+    let mut next_publish = Instant::now();
+    coord.set_link(link.line());
     let mut next_challenge = Instant::now() + cfg.challenge_interval();
     let fire = |r: Reason| {
         monitor.stop();
@@ -497,6 +550,7 @@ fn run_inner(
                     return fire(link_reason(&e));
                 }
                 open_challenge = Some((c, now + cfg.challenge_timeout()));
+                challenge_sent = now;
             }
             _ => {}
         }
@@ -512,6 +566,11 @@ fn run_inner(
             Message::Telemetry(t) => t,
             Message::Response(sig) => match open_challenge.take() {
                 Some((c, _)) if challenge::verify(&ek, &c, &sig) => {
+                    let rtt = challenge_sent.elapsed().as_millis() as u32;
+                    link.rtt(rtt);
+                    if link.rtt_pinned.is_some_and(|p| rtt > rtt_limit(p)) {
+                        log::warn(&format!("challenge round trip {rtt} ms, pinned {} ms", link.rtt_pinned.unwrap_or(0)));
+                    }
                     next_challenge = Instant::now() + cfg.challenge_interval();
                     continue;
                 }
@@ -539,9 +598,15 @@ fn run_inner(
             }
             DeviceState::Baseline => return fire(Reason::UnexpectedBaseline),
         }
-        if let Err(r) = checks.frame(&t, Instant::now()) {
+        let now = Instant::now();
+        if let Err(r) = checks.frame(&t, now) {
             log::warn(&format!("{}: {}", r.as_str(), host_detail(r, &t)));
             return fire(r);
+        }
+        link.lag(checks.current_lag_ms(&t, now));
+        if now >= next_publish {
+            next_publish = now + Duration::from_secs(1);
+            coord.set_link(link.line());
         }
         last_ok = Instant::now();
         monitor.feed();
@@ -572,6 +637,52 @@ fn host_detail(r: Reason, t: &Telemetry) -> String {
             t.gyro_max_mrad_s, t.accel_max_mm_s2, t.tilt_max_mdeg, t.orientation_max_mdeg, t.mag_delta_max_cut
         ),
         _ => format!("seq {} uptime {} ms", t.seq, t.uptime_ms),
+    }
+}
+
+/// A challenge round trip above twice the pinned one plus 20 ms is reported.
+fn rtt_limit(pinned: u32) -> u32 {
+    pinned.saturating_mul(2).saturating_add(20)
+}
+
+/// The link as `panicorctl control` shows it (control socket `link`).
+#[derive(Default)]
+struct LinkInfo {
+    usb: String,
+    hubs: usize,
+    rtt_last: Option<u32>,
+    rtt_min: Option<u32>,
+    rtt_max: Option<u32>,
+    rtt_pinned: Option<u32>,
+    lag: i64,
+    lag_max: i64,
+}
+
+impl LinkInfo {
+    fn rtt(&mut self, ms: u32) {
+        self.rtt_last = Some(ms);
+        self.rtt_min = Some(self.rtt_min.map_or(ms, |m| m.min(ms)));
+        self.rtt_max = Some(self.rtt_max.map_or(ms, |m| m.max(ms)));
+    }
+
+    fn lag(&mut self, ms: i64) {
+        self.lag = ms;
+        self.lag_max = self.lag_max.max(ms);
+    }
+
+    fn line(&self) -> String {
+        let o = |v: Option<u32>| v.map(|x| x.to_string()).unwrap_or_else(|| "-".into());
+        format!(
+            "hubs={} rtt_last={} rtt_min={} rtt_max={} rtt_pinned={} lag={} lag_max={} usb={}",
+            self.hubs,
+            o(self.rtt_last),
+            o(self.rtt_min),
+            o(self.rtt_max),
+            o(self.rtt_pinned),
+            self.lag,
+            self.lag_max,
+            self.usb.replace(' ', "_")
+        )
     }
 }
 

@@ -47,6 +47,10 @@ pub struct Record {
     /// The IK public key (65 bytes), so this host can hand it back to an ESP32-H2 whose NVS was
     /// erased (PLAN.md C32 option B). None in records from before.
     pub ik_public: Option<Vec<u8>>,
+    /// The dongle's USB path at enrolment (`usbpath::UsbPath::pinned`, PLAN.md C34 #8), and
+    /// the epoch key challenge round trip then, ms. None: pinned at the next arming.
+    pub usb_path: Option<String>,
+    pub rtt_ms: Option<u32>,
 }
 
 /// Why a reported device state is not accepted.
@@ -126,6 +130,8 @@ impl Record {
             pending: vec![],
             bootloader_version: 0,
             ik_public: None,
+            usb_path: None,
+            rtt_ms: None,
         }
     }
 
@@ -188,6 +194,13 @@ impl Record {
                     }
                     r.ik_public = Some(b);
                 }
+                "usb_path" => {
+                    if v.is_empty() || v.len() > 512 || !v.chars().all(|c| c.is_ascii_graphic()) {
+                        return Err("usb_path: printable ASCII without spaces".into());
+                    }
+                    r.usb_path = Some(v.to_string());
+                }
+                "rtt_ms" => r.rtt_ms = Some(num()?),
                 "tamper_marker_accepted" => {
                     r.tamper_marker_accepted = match v {
                         "true" => true,
@@ -227,7 +240,7 @@ impl Record {
         format!(
             "# panicor device record: written by panicor-provision and panicord, do not edit\n\
              identity = {}\nepoch = {}\nboot_count = {}\nsession_count = {}\ntamper_count = {}\n\
-             tamper_marker_accepted = {}\nenrol_count = {}\nchain = {}\npending = {}\nbootloader_version = {}\n{}",
+             tamper_marker_accepted = {}\nenrol_count = {}\nchain = {}\npending = {}\nbootloader_version = {}\n{}{}{}",
             panicor_proto::to_hex(&self.identity),
             panicor_proto::to_hex(&self.epoch),
             self.boot_count,
@@ -239,6 +252,8 @@ impl Record {
             pending.join(","),
             self.bootloader_version,
             self.ik_public.as_ref().map(|k| format!("ik_public = {}\n", panicor_proto::to_hex(k))).unwrap_or_default(),
+            self.usb_path.as_ref().map(|p| format!("usb_path = {p}\n")).unwrap_or_default(),
+            self.rtt_ms.map(|r| format!("rtt_ms = {r}\n")).unwrap_or_default(),
         )
     }
 
@@ -379,6 +394,17 @@ mod tests {
         let yes = good.replace("tamper_marker_accepted = false", "tamper_marker_accepted = yes");
         assert_ne!(yes, good, "the record writes the flag");
         assert!(Record::parse(&yes).is_err());
+    }
+
+    #[test]
+    fn the_usb_path_and_round_trip_survive_a_write() {
+        let mut r = Record::new([1; 32], [2; 32], 1, false);
+        r.usb_path = Some("0000:00:14.0/usb1[1d6b:0002]/1-6[303a:1001]".into());
+        r.rtt_ms = Some(23);
+        let back = Record::parse(&r.text()).unwrap();
+        assert_eq!((back.usb_path, back.rtt_ms), (r.usb_path.clone(), Some(23)));
+        let spaced = r.text().replace("1-6[303a:1001]", "1-6 [303a:1001]");
+        assert!(Record::parse(&spaced).is_err());
     }
     use panicor_proto::app::Config;
 

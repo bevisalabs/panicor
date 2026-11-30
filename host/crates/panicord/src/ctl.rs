@@ -81,6 +81,8 @@ pub fn systemd_queued() -> Option<Kind> {
 struct State {
     announced: Option<(Kind, Instant)>,
     confirmed: Option<(Kind, Instant)>,
+    /// The link as panicord sees it (`link` request, PLAN.md C34 #8): `key=value` pairs.
+    link: String,
 }
 
 pub struct Coordination {
@@ -122,6 +124,14 @@ impl Coordination {
                 crate::log::warn(&format!("announced {} did not follow within {ANNOUNCE_TTL:?}: dropped", kind.as_str()));
             }
         });
+    }
+
+    pub fn set_link(&self, line: String) {
+        self.lock().link = line;
+    }
+
+    pub fn link(&self) -> String {
+        self.lock().link.clone()
     }
 
     /// The confirmed shutdown and since when it runs.
@@ -193,6 +203,7 @@ fn handle(mut c: UnixStream, coord: &Arc<Coordination>, armed: &AtomicBool, allo
             "denied".to_string()
         }
         ["status"] => if armed.load(Ordering::SeqCst) { "armed" } else { "disarmed" }.into(),
+        ["link"] => coord.link(),
         ["announce", k] => match Kind::parse(k) {
             Some(_) if !armed.load(Ordering::SeqCst) => "disarmed".into(),
             Some(kind) => {
