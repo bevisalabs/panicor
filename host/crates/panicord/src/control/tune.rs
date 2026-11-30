@@ -211,6 +211,22 @@ pub struct Recorder {
     pub triggers: Vec<Trig>,
     pub frames: u64,
     pub last: Option<Telemetry>,
+    /// The location itself (rest and allowed phases, quiet frames): for the host's frozen
+    /// sensor and field strength checks (PLAN.md C34 #11, #4).
+    pub env: EnvStats,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EnvStats {
+    pub frames: u64,
+    /// Longest runs of frames with exactly unchanged values.
+    pub same_mag: u32,
+    pub same_accel: u32,
+    run_mag: u32,
+    run_accel: u32,
+    /// Field strength range, µT.
+    pub field_min: Option<f64>,
+    pub field_max: Option<f64>,
 }
 
 impl Default for Recorder {
@@ -233,6 +249,7 @@ impl Recorder {
             triggers: vec![],
             frames: 0,
             last: None,
+            env: EnvStats::default(),
         }
     }
 
@@ -275,6 +292,19 @@ impl Recorder {
             self.triggers.push(Trig { t_ms, phase: self.phase, reasons: t.reasons });
             self.mark(t_ms, "trigger");
         }
+        if self.phase != Phase::Must && t.state == DeviceState::Quiet {
+            let e = &mut self.env;
+            if let Some(p) = &self.last {
+                e.run_mag = if p.mag_cut == t.mag_cut { e.run_mag + 1 } else { 0 };
+                e.run_accel = if p.accel_mm_s2 == t.accel_mm_s2 { e.run_accel + 1 } else { 0 };
+                e.same_mag = e.same_mag.max(e.run_mag);
+                e.same_accel = e.same_accel.max(e.run_accel);
+            }
+            let b = crate::plaus::field_ut(t);
+            e.field_min = Some(e.field_min.map_or(b, |m| m.min(b)));
+            e.field_max = Some(e.field_max.map_or(b, |m| m.max(b)));
+            e.frames += 1;
+        }
         self.history.push_back(Sample { t_ms, v });
         let keep = t_ms.saturating_sub(WINDOW_MS);
         while self.history.front().is_some_and(|s| s.t_ms < keep) {
@@ -313,7 +343,9 @@ impl Recorder {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Proposal {
-    pub check: Check,
+    /// Key in [detection] and its short name.
+    pub key: &'static str,
+    pub name: &'static str,
     pub old: u32,
     pub new: u32,
     /// How `new` came about.
@@ -334,7 +366,7 @@ pub fn propose(r: &Recorder, det: &Detection, margin: f64) -> Vec<Proposal> {
         .map(|(i, &c)| {
             let old = c.threshold(det);
             if old == 0 {
-                return Proposal { check: c, old, new: 0, basis: "off (0), left off".into(), warn: None };
+                return Proposal { key: c.key(), name: c.name(), old, new: 0, basis: "off (0), left off".into(), warn: None };
             }
             let rest = r.phase_peak[Phase::Rest.idx()][i];
             let allowed = r.phase_peak[Phase::Allowed.idx()][i];
@@ -365,7 +397,7 @@ pub fn propose(r: &Recorder, det: &Detection, margin: f64) -> Vec<Proposal> {
                 }
                 (None, None) => match rest {
                     Some(p) => (p as f64 * margin, format!("rest {p} x{margin}")),
-                    None => return Proposal { check: c, old, new: old, basis: "no data".into(), warn: None },
+                    None => return Proposal { key: c.key(), name: c.name(), old, new: old, basis: "no data".into(), warn: None },
                 },
             };
             let mut v = candidate;
@@ -388,9 +420,58 @@ pub fn propose(r: &Recorder, det: &Detection, margin: f64) -> Vec<Proposal> {
                     ));
                 }
             }
-            Proposal { check: c, old, new, basis, warn }
+            Proposal { key: c.key(), name: c.name(), old, new, basis, warn }
         })
         .collect()
+}
+
+/// Environment measurement needed before the frozen-sensor proposal (one minute at 50 Hz).
+pub const ENV_MIN_FRAMES: u64 = 3000;
+/// Tolerance on the longest unchanged run measured at the location.
+pub const FROZEN_TOLERANCE: u32 = 5;
+/// Never propose a frozen-sensor time below this.
+pub const FROZEN_FLOOR_MS: u32 = 500;
+
+/// The host checks from the location (rest and allowed phases), with tolerance: the frozen
+/// sensor time (longest unchanged run x5, at least 0.5 s) and the field strength range (the
+/// defaults, widened to 0.6 x the weakest and 1.5 x the strongest field measured).
+pub fn environment(r: &Recorder, det: &Detection) -> Vec<Proposal> {
+    let e = &r.env;
+    let mut out = vec![];
+    if e.frames < ENV_MIN_FRAMES {
+        return out;
+    }
+    let frame_ms = 1000 / u32::from(det.frame_rate_hz.max(1));
+    let longest = e.same_mag.max(e.same_accel);
+    let frozen = nice(f64::from((longest + 1) * frame_ms * FROZEN_TOLERANCE)).max(FROZEN_FLOOR_MS).max(4 * frame_ms);
+    out.push(Proposal {
+        key: "frozen_ms",
+        name: "frozen",
+        old: det.frozen_ms,
+        new: frozen,
+        basis: format!(
+            "longest unchanged: magnetometer {} ms, acceleration {} ms (x{FROZEN_TOLERANCE}, at least {FROZEN_FLOOR_MS} ms)",
+            (e.same_mag + 1) * frame_ms,
+            (e.same_accel + 1) * frame_ms
+        ),
+        warn: None,
+    });
+    if let (Some(lo), Some(hi)) = (e.field_min, e.field_max) {
+        let defaults = Detection::default();
+        let min = ((lo * 0.6).floor() as u32).min(defaults.mag_min_ut);
+        let max = ((hi * 1.5).ceil() as u32).max(defaults.mag_max_ut);
+        let basis = format!("field here {lo:.0}..{hi:.0} µT");
+        let warn = (hi > f64::from(defaults.mag_max_ut)).then(|| {
+            format!("{hi:.0} µT is a strong field for this place (a magnet or a speaker nearby?): a wider range also lets a magnet placed before arming pass")
+        });
+        if det.mag_min_ut != 0 {
+            out.push(Proposal { key: "mag_min_ut", name: "field min", old: det.mag_min_ut, new: min, basis: basis.clone(), warn: None });
+        }
+        if det.mag_max_ut != 0 {
+            out.push(Proposal { key: "mag_max_ut", name: "field max", old: det.mag_max_ut, new: max, basis, warn });
+        }
+    }
+    out
 }
 
 /// Notes for the whole calibration (not per check).
@@ -398,6 +479,12 @@ pub fn notes(r: &Recorder) -> Vec<String> {
     let mut v = vec![];
     if r.phase_frames[Phase::Rest.idx()] == 0 {
         v.push("no rest phase recorded: the proposal has no noise level".into());
+    }
+    if r.env.frames < ENV_MIN_FRAMES {
+        v.push(format!(
+            "environment: {} of {ENV_MIN_FRAMES} frames at rest/allowed: measure about a minute at the real location for the frozen-sensor and field proposals",
+            r.env.frames
+        ));
     }
     let fa = r.false_alarms();
     if fa > 0 {
@@ -576,7 +663,7 @@ fn proposal_lines(v: &View, p: &[Proposal], chosen: &[bool], cur: usize, w: usiz
         let line = format!(
             "{}{mark} {:<6} {:>6} -> {:<6} {}",
             if k == cur { '▸' } else { ' ' },
-            pr.check.name(),
+            pr.name,
             pr.old,
             pr.new,
             pr.basis
@@ -763,8 +850,8 @@ fn drive(
 
 /// Write one threshold through the usual edit path (validated by `Config::parse`, atomic,
 /// comments kept). Returns the changed line as it reads now.
-pub fn write_threshold(config: &Path, c: Check, v: u32) -> Result<String, String> {
-    let ch = edit::config_change(config, "detection", c.key(), Some(&v.to_string()))?;
+pub fn write_threshold(config: &Path, key: &str, v: u32) -> Result<String, String> {
+    let ch = edit::config_change(config, "detection", key, Some(&v.to_string()))?;
     ch.apply()?;
     Ok(ch.new_line.unwrap_or_default())
 }
@@ -840,7 +927,7 @@ fn screen_loop(config: &Path, drv: &Driver, logs: &Receiver<String>, det: &mut D
         if pending.iter().any(Option::is_some) && last_edit.elapsed() >= EDIT_SETTLE {
             for (i, p) in pending.iter_mut().enumerate() {
                 if let Some(v) = p.take() {
-                    match write_threshold(config, Check::ALL[i], v) {
+                    match write_threshold(config, Check::ALL[i].key(), v) {
                         Ok(l) => {
                             messages.push(format!("written: {l}"));
                             written.push(format!("{} {v}", Check::ALL[i].key()));
@@ -889,10 +976,10 @@ fn screen_loop(config: &Path, drv: &Driver, logs: &Receiver<String>, det: &mut D
                 Key::Enter => {
                     for (pr, &yes) in p.iter().zip(chosen.iter()) {
                         if yes && pr.new != pr.old {
-                            match write_threshold(config, pr.check, pr.new) {
+                            match write_threshold(config, pr.key, pr.new) {
                                 Ok(l) => {
                                     messages.push(format!("written: {l}"));
-                                    written.push(format!("{} {} -> {}", pr.check.key(), pr.old, pr.new));
+                                    written.push(format!("{} {} -> {}", pr.key, pr.old, pr.new));
                                 }
                                 Err(e) => messages.push(format!("not written: {e}")),
                             }
@@ -939,7 +1026,8 @@ fn screen_loop(config: &Path, drv: &Driver, logs: &Receiver<String>, det: &mut D
             Key::Char('0') => rec.reset_peaks(),
             Key::Char('l') => log_scale = !log_scale,
             Key::Char('a') => {
-                let p = propose(&rec, det, margin);
+                let mut p = propose(&rec, det, margin);
+                p.extend(environment(&rec, det));
                 let chosen = p.iter().map(|x| x.new != x.old).collect();
                 proposal = Some((p, chosen, 0));
             }
@@ -1016,10 +1104,11 @@ pub fn lines(
     }
     drv.stop();
     crate::log::capture(None);
-    let p = propose(&rec, &det0, margin);
+    let mut p = propose(&rec, &det0, margin);
+    p.extend(environment(&rec, &det0));
     writeln!(out, "proposal:").ok();
     for pr in &p {
-        writeln!(out, "  {:<18} {:>6} -> {:<6} {}", pr.check.key(), pr.old, pr.new, pr.basis).ok();
+        writeln!(out, "  {:<18} {:>6} -> {:<6} {}", pr.key, pr.old, pr.new, pr.basis).ok();
         if let Some(wr) = &pr.warn {
             writeln!(out, "      ! {wr}").ok();
         }
@@ -1039,8 +1128,8 @@ pub fn lines(
     }
     let mut done = vec![];
     for pr in changes {
-        writeln!(out, "written: {}", write_threshold(config, pr.check, pr.new)?).ok();
-        done.push(pr.check.key());
+        writeln!(out, "written: {}", write_threshold(config, pr.key, pr.new)?).ok();
+        done.push(pr.key);
     }
     Ok(format!("written: {} (panicord applies them at its next start)", done.join(", ")))
 }
@@ -1138,6 +1227,41 @@ mod tests {
         }
     }
 
+    /// The devkit on the desk (2026-11-30): 44 µT, magnetometer unchanged for at most 3
+    /// frames, acceleration for at most 6.
+    #[test]
+    fn the_environment_proposes_frozen_time_and_field_range() {
+        let d = Detection::default();
+        let mut r = Recorder::new();
+        let desk = |k: u32| {
+            let mut t = frame(k, 0, 30, DeviceState::Quiet, 0);
+            t.mag_cut = [-476 + (k / 3 % 5) as i32, -3968, 1911];
+            t.accel_mm_s2 = [(k / 6 % 7) as i32, 0, 0];
+            t
+        };
+        for k in 0..100 {
+            r.frame(&desk(k), u64::from(k) * 20, &d);
+        }
+        assert!(environment(&r, &d).is_empty(), "too short");
+        assert!(notes(&r).iter().any(|n| n.contains("environment")));
+        for k in 100..3100 {
+            r.frame(&desk(k), u64::from(k) * 20, &d);
+        }
+        // a must-trigger phase does not count (the sensor may lie still in a hand)
+        r.set_phase(Phase::Must, 62_000);
+        for k in 3100..3500 {
+            let mut t = desk(k);
+            t.mag_cut = [1, 2, 3];
+            r.frame(&t, u64::from(k) * 20, &d);
+        }
+        let p = environment(&r, &d);
+        let get = |k: &str| p.iter().find(|x| x.key == k).unwrap().clone();
+        assert_eq!(r.env.same_accel, 5);
+        assert_eq!(get("frozen_ms").new, 600, "{:?}", get("frozen_ms")); // 6 frames x 20 ms x 5
+        assert_eq!((get("mag_min_ut").new, get("mag_max_ut").new), (15, 150), "44 µT: the defaults stay");
+        assert!(get("mag_max_ut").warn.is_none());
+    }
+
     #[test]
     fn nice_rounds_up_to_two_digits() {
         assert_eq!(nice(54.0), 54);
@@ -1156,7 +1280,7 @@ mod tests {
         feed(&mut r, &d, &mut t, 50, 18, 126);
         let p = propose(&r, &d, 3.0);
         let g = &p[0];
-        assert_eq!((g.check, g.old, g.new), (Check::Gyro, d.gyro_mrad_s, 54));
+        assert_eq!((g.key, g.old, g.new), (Check::Gyro.key(), d.gyro_mrad_s, 54));
         let a = &p[1];
         assert_eq!(a.new, 380); // 126 x 3 = 378 -> 380
         // tilt rest 50 x 3 = 150 is below the floor 1000

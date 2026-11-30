@@ -107,7 +107,7 @@ fn driver_rearms_after_a_dry_run_trigger_and_sends_written_thresholds() {
     wait_msg(&drv, Duration::from_secs(10), |m| *m == Msg::Armed);
 
     // adopt a threshold: written (comments kept), the session re-arms and the device gets it
-    let line = tune::write_threshold(&cfg, Check::Gyro, 230).unwrap();
+    let line = tune::write_threshold(&cfg, Check::Gyro.key(), 230).unwrap();
     assert_eq!(line.trim(), "gyro_mrad_s = 230");
     let text = std::fs::read_to_string(&cfg).unwrap();
     assert!(text.contains("# the gyro threshold, tuned below") && text.contains("# tuning test"), "{text}");

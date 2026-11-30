@@ -428,6 +428,8 @@ fn run_inner(
     }
 
     let mut last_ok = Instant::now();
+    let hotplug = cfg.trigger.on_hotplug.then(|| crate::hotplug::Watch::start(std::path::Path::new("/")));
+    let mut next_hotplug = Instant::now();
     // Epoch key challenge: at most one outstanding, a new one `challenge_interval` after the
     // last correct answer.
     let mut open_challenge: Option<([u8; 32], Instant)> = None;
@@ -475,6 +477,14 @@ fn run_inner(
             return fire(r);
         }
         let now = Instant::now();
+        if let Some(w) = hotplug.as_ref().filter(|_| now >= next_hotplug) {
+            next_hotplug = now + HOTPLUG_POLL;
+            let new = w.new_devices();
+            if !new.is_empty() {
+                log::warn(&format!("device plugged in while armed: {}", new.join(", ")));
+                return fire(Reason::Hotplug);
+            }
+        }
         match open_challenge {
             Some((_, until)) if now >= until => {
                 log::warn("epoch key challenge not answered in time");
@@ -564,6 +574,8 @@ fn host_detail(r: Reason, t: &Telemetry) -> String {
         _ => format!("seq {} uptime {} ms", t.seq, t.uptime_ms),
     }
 }
+
+const HOTPLUG_POLL: Duration = Duration::from_millis(250);
 
 const RECORD_SYNC_LIMIT: Duration = Duration::from_secs(2);
 

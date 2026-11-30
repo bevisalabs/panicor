@@ -11,6 +11,7 @@ pub mod ctl;
 pub mod daemon;
 pub mod dmcrypt;
 pub mod guard;
+pub mod hotplug;
 pub mod inhibit;
 pub mod log;
 pub mod plaus;
