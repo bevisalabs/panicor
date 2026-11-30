@@ -161,7 +161,10 @@ void app_main(void)
     ESP_ERROR_CHECK(store_init());
     if (store_committed()) {
         /* Power-ups since COMMIT: the host refuses a device that was powered elsewhere. */
-        ESP_LOGI(TAG, "boot %lu of this epoch", (unsigned long)store_counter_inc(STORE_CNT_BOOT));
+        /* Never inside the log macro: below the log level ESP_LOGI is compiled out, arguments
+         * included (release builds log warnings only), and the boot would not be counted. */
+        uint32_t boot = store_counter_inc(STORE_CNT_BOOT);
+        ESP_LOGI(TAG, "boot %lu of this epoch", (unsigned long)boot);
     }
     esp_err_t ks = ks_init();
     if (ks != ESP_OK) {

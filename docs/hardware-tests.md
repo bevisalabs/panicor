@@ -191,6 +191,26 @@ the session (HISTORY.md). Fixed in `usb_link.c`; afterwards 6 of 6 updates in a 
 | 4 | Dry run on 6.1.1 | pass: armed, epoch-key challenges (PSA signatures) answered for 15 s, clean disarm |
 | 5 | First attempt | the "6.1.1" images were built by a stale 5.5.6 CMake cache; the device rolled the broken app back by itself (rollback protection worked). `secure.sh build` now starts from an empty directory and checks the ESP-IDF version in both binaries |
 
+### Lockdown of the H2 devkit, variant A with key rotation (PLAN.md C30e, 2026-11-30)
+
+Host `~/.panicor` (release CA "panicor CA nagini-arch-639c59a1", host key 86f62474..., backup key
+c819e69c... in `~/.panicor/backup/`). Each burn group confirmed separately.
+
+| # | Step | Result |
+|---|---|---|
+| 1 | Burn: KEY3 = SECURE_BOOT_DIGEST1 (host key), KEY4 = SECURE_BOOT_DIGEST2 (backup key) | read back equal, write-protected, no new eFuse errors |
+| 2 | Bootloader 6.1.1 with three signatures (dev, host, backup) and an app signed with the host key, over the link | both accepted and booted; signature blocks' digests = KEY1/KEY3/KEY4 |
+| 3 | Burn: SECURE_BOOT_KEY_REVOKE0 | ROM: "Valid secure boot key blocks: 1 2", boots; a dev-key-signed image is refused ("image rejected") |
+| 4 | NVS erase (`esptool erase-region --force`: esptool refuses on a secured chip without it) | unprovisioned, IK kept; INFO security report listed exactly the remaining gaps (first run on hardware) |
+| 5 | Burn: CRYPT_CNT 0b111, DIS_DOWNLOAD_MANUAL_ENCRYPT, DIS_PAD_JTAG, DIS_USB_JTAG, SOFT_DIS_JTAG 0b111; write protection of CRYPT_CNT and DIS_ICACHE; DIS_DOWNLOAD_MODE | INFO: "release state yes"; esptool can no longer connect. **Side effect not listed beforehand:** the DIS_ICACHE write protection froze its whole group, among them POWERGLITCH_EN/EN1 (the H2's glitch detector stays off; no firmware switch on the H2) |
+| 6 | Enrolment with the release CA (option B: `--ik-public`) | ok; first hardware use of the eFuse key as PSA opaque key (SET_PUBKEY) and of the IK-signed TBS route. The first attempt timed out: the esptool connect test had left the chip stopped in the ROM (download mode refused) until a reset |
+| 7 | panicord (dry run) with the release CA | armed without the development warning, clean disarm |
+| 8 | Release build (release config, devkit: no tamper marker) | first try: boot not counted (boot counter inside ESP_LOGI, compiled out at warning level - HISTORY.md); not confirmed, **rolled back by the 60 s timer** (first hardware test of that path). Fixed build: confirmed, boot +1, dry run armed |
+
+State afterwards: release firmware 1.0.0 (ESP-IDF 6.1.1), bootloader version 2, Secure Boot with
+the `~/.panicor` keys only, flash encryption release, JTAG and ROM download mode off, enrolled
+with the release CA. This board stays as it is (experiment); new boards will be ESP32-C5.
+
 ## 5. Release hardening (irreversible: production device)
 
 Follow `docs/hardening.md` "Procedure". Then:

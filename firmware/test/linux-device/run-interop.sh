@@ -105,6 +105,7 @@ wait_exit() { # $1 = pid, $2 = timeout s; sets rc to the exit code (or "timeout"
     wait "$1" || rc=$?
 }
 
+"$here/../../tools/check-log-side-effects.sh" >/dev/null && ok "no side effects inside log macros" || bad "side effect inside a log macro"
 start_device
 
 # 1. Blank device

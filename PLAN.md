@@ -1170,22 +1170,23 @@ flowchart LR
       Decided 2026-11-30 (user: "update everything"): switched at once; the firmware no longer
       builds with ESP-IDF 5.5.6 (PSA-only code).
 
-- [ ] C30e. **Lock down the H2 devkit (variant A, key rotation)** (requested 2026-11-30: do the
+- [x] C30e. **Lock down the H2 devkit (variant A, key rotation)** (done 2026-11-30, all steps;
+      results in docs/hardware-tests.md) (requested 2026-11-30: do the
       release experiment on this devkit and keep it as it is afterwards; new boards will be
       ESP32-C5). Host for it: `~/.panicor` (CA named after this machine, role release, its own
       signing key, backup key in `~/.panicor/backup/`). Each burn group is confirmed on its own.
-  1. [ ] Read-only: eFuses, the IK public key from the certificate chain (option B after the
+  1. [x] Read-only: eFuses, the IK public key from the certificate chain (option B after the
          NVS erase), `~/.panicor` init + signing keys (no burn).
-  2. [ ] **Burn group 1**: KEY3 = SECURE_BOOT_DIGEST1 (host key), KEY4 = SECURE_BOOT_DIGEST2
+  2. [x] **Burn group 1**: KEY3 = SECURE_BOOT_DIGEST1 (host key), KEY4 = SECURE_BOOT_DIGEST2
          (backup key), via espefuse (download mode still open).
-  3. [ ] Over the link: bootloader version 3 signed with the dev, host and backup key; app signed
+  3. [x] Over the link: bootloader (version 2, the same 6.1.1 binary) signed with the dev, host and backup key; app signed
          with the host key; both checked (signature blocks, reported version).
-  4. [ ] **Burn group 2**: SECURE_BOOT_KEY_REVOKE0 (the development key is dead from then on).
-  5. [ ] NVS erase (esptool, download mode): the device is unprovisioned, the IK stays in eFuse.
-  6. [ ] **Burn group 3**: SPI_BOOT_CRYPT_CNT -> 0b111 and its write protection,
+  4. [x] **Burn group 2**: SECURE_BOOT_KEY_REVOKE0 (the development key is dead from then on).
+  5. [x] NVS erase (esptool, download mode): the device is unprovisioned, the IK stays in eFuse.
+  6. [x] **Burn group 3**: SPI_BOOT_CRYPT_CNT -> 0b111 and its write protection,
          DIS_DOWNLOAD_MANUAL_ENCRYPT, DIS_PAD_JTAG, DIS_USB_JTAG, SOFT_DIS_JTAG; last
          DIS_DOWNLOAD_MODE. Not DIS_USB_SERIAL_JTAG (the link).
-  7. [ ] Release app (release config, devkit: no tamper marker) over the link; enrol with the
+  7. [x] Release app (release config, devkit: no tamper marker) over the link; enrol with the
          `~/.panicor` release CA (`--ik-public`); INFO security report "release state yes";
          panicord with the release CA arms (dry run); a dev-key-signed image is refused.
 

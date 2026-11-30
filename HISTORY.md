@@ -2,6 +2,20 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2026-11-30 — Release builds did not count power-ups (boot counter inside a log macro)
+
+`app_main.c` incremented the boot counter as an argument of `ESP_LOGI`. Below the configured
+log level ESP-IDF compiles the macro out together with its arguments; release builds log
+warnings only, so a release dongle never counted a power-up. The host's detection of a
+power-up outside the host (boot count in STATUS and in the session chain) did not work on any
+release build. Development builds (info level) were not affected, which is why no test
+caught it. Found on the H2 devkit with the first release build that ran on hardware
+(C30e): after an update the device reported boot 0.
+
+Fix: the increment is a statement of its own. `firmware/tools/check-log-side-effects.sh`
+fails on calls with effects (store, keystore, eFuse, NVS, update, PSA, OTA) inside ESP_LOG
+arguments; it runs before every `secure.sh build` and at the start of interop.
+
 ## 2026-11-30 — The device's "never an older bootloader" check compared the wrong version (C30c)
 
 `update_ota.c` took the running bootloader's version from `esp_bootloader_get_description()`.

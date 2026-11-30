@@ -7,6 +7,12 @@ step in `PLAN.md`.
   `psa_export_public_key` (`SOC_ECDSA_SUPPORT_EXPORT_PUBKEY`) and drop `ks_adopt_public_key`,
   PROV SET_PUBKEY and status 6; certificates can then use mbedTLS's issuer path directly
   (`mbedtls_pk_wrap_psa` works when the public key is exportable).
+- **Release lockdown on the C5: decide the power-glitch detector first** (2026-11-30): on the H2,
+  write-protecting DIS_ICACHE (as ESP-IDF's release switch does) froze its whole WR_DIS group,
+  POWERGLITCH_EN included. List every member of a write-protection group before burning it;
+  `panicor-provision prepare` / the release flow should burn the wanted glitch settings before.
+- **After DIS_DOWNLOAD_MODE an esptool connect stops the chip in the ROM until a reset**
+  (2026-11-30, H2): document for users; never run esptool against a release dongle.
 - **ESP32-C5 will most probably replace the H2** (noted 2026-11-29, user): it has features we
   want; ESP-IDF 5.5.6 `soc_caps.h` already shows a recovery bootloader in ROM
   (`SOC_RECOVERY_BOOTLOADER_SUPPORTED`: a failed bootloader update no longer bricks it) and

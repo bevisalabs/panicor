@@ -108,6 +108,7 @@ build)
     # defaults (it kept SECURE_VERSION 0 after they were raised to 1), and a CMake cache from
     # another ESP-IDF keeps building with that one (the bootloader sub-project too).
     rm -rf "$b"
+    "$here/tools/check-log-side-effects.sh"
     (cd "$here" && idf.py -B "$b" -D SDKCONFIG="$b/sdkconfig" -D SDKCONFIG_DEFAULTS="$(defaults "$m")" build)
     grep -q '^CONFIG_SECURE_BOOT=y' "$b/sdkconfig" || { echo "not a Secure Boot build"; exit 1; }
     want=$(git -C "$IDF_PATH" describe --tags 2>/dev/null || cat "$IDF_PATH/version.txt")
