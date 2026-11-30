@@ -25,10 +25,10 @@ use panicor_proto::app::{
 };
 use ring::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
 use panicor_proto::link::{ack, HelloAck, Kind};
-use panicor_proto::prov::{self, DeviceProvState, Info, KeyBackend};
+use panicor_proto::prov::{self, efuse, DeviceProvState, Info, KeyBackend, SecurityReport};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
-pub const FIRMWARE: [u8; 3] = [0, 1, 0];
+pub const FIRMWARE: [u8; 3] = [1, 0, 0];
 pub const SERIAL: [u8; 6] = [0x5a, 0x11, 0x00, 0x00, 0x00, 0x01];
 
 /// Faults and events the test injects into a running session.
@@ -102,6 +102,34 @@ pub struct Store {
     /// Behave like the eFuse ECDSA backend: the first GENKEY "burns" the key and needs the
     /// burn confirmation; later GENKEYs return the same key. Otherwise: software backend.
     pub efuse_backend: bool,
+    /// Secure version of the running image (anti-rollback, PLAN.md C29).
+    pub secure_version: u32,
+    /// The last image accepted by an update session (the simulated "boot slot").
+    pub updated_image: Option<Vec<u8>>,
+    /// Running an updated image not yet confirmed by an accepted session.
+    pub pending_verify: bool,
+    /// The BNO085 user record (PLAN.md C34 #3): survives everything but a sensor swap; written
+    /// once from CONFIG `sensor_label` while empty (all zero).
+    pub sensor_label: [u8; 16],
+    /// The main protocol version the running firmware speaks (0 = the current one): another
+    /// value plays a dongle of another firmware generation. The update mode (frozen, version
+    /// 1) works whatever it is.
+    pub protocol_version: u8,
+    /// Log lines the simulated firmware hands to the host in the next session (PLAN.md C31).
+    pub pending_logs: std::collections::VecDeque<(char, String)>,
+    pub log_seq: u32,
+    /// The bootloader version (0 reads as 1, the first one) and the last installed image.
+    pub bootloader_version: u32,
+    pub bootloader_image: Option<Vec<u8>>,
+    /// The running firmware's version string (UPDATE_STATE); an accepted update sets it from
+    /// the image's app description.
+    pub running_version: String,
+    /// eFuse backend: the device knows the public key of its burnt key (NVS). Lost with an
+    /// NVS erase, like on the ESP32-H2; SET_PUBKEY hands it back.
+    pub ik_public_lost: bool,
+    /// The chip is locked down (PLAN.md C30b): Secure Boot, flash encryption release, JTAG and
+    /// ROM download mode off. Reported in STATUS flags and the INFO security report.
+    pub release: bool,
 }
 
 impl Store {
@@ -159,6 +187,7 @@ impl Store {
         let keep = (self.ik.take(), self.efuse_backend, self.tamper_marker);
         *self = Self { efuse_backend: keep.1, tamper_marker: keep.2, ..Self::default() };
         if keep.1 {
+            self.ik_public_lost = keep.0.is_some();
             self.ik = keep.0;
         }
     }
@@ -172,7 +201,41 @@ impl Store {
         if self.efuse_backend {
             c.flags |= state_flag::EFUSE_IDENTITY;
         }
+        if self.pending_verify {
+            c.flags |= state_flag::UPDATE_PENDING;
+        }
+        if self.release {
+            c.flags |= state_flag::RELEASE & !state_flag::EFUSE_IDENTITY;
+        }
         c
+    }
+
+    /// The INFO security report: a locked-down chip or the development devkit's eFuses.
+    pub fn security_report(&self) -> SecurityReport {
+        let flags = self.report().flags;
+        if self.release {
+            SecurityReport {
+                flags,
+                efuse: efuse::SECURE_BOOT_EN
+                    | efuse::DIS_DIRECT_BOOT
+                    | efuse::DIS_DOWNLOAD_MODE
+                    | efuse::DIS_DOWNLOAD_MANUAL_ENCRYPT
+                    | efuse::DIS_PAD_JTAG
+                    | efuse::DIS_USB_JTAG
+                    | efuse::SOFT_DIS_JTAG
+                    | efuse::REVOKE2
+                    | efuse::WR_DIS_CRYPT_CNT,
+                crypt_cnt: 3,
+                secure_version: self.secure_version.min(16) as u8,
+                key_purpose: [9, 10, 4, if self.efuse_backend { 1 } else { 0 }, 0, 0],
+                rd_dis: 0b0100 | if self.efuse_backend { 0b1000 } else { 0 },
+                app_secure_version: self.secure_version as u16,
+                rs_err: [0, 0],
+                bootloader_version: 1,
+            }
+        } else {
+            SecurityReport { flags, app_secure_version: self.secure_version as u16, ..Default::default() }
+        }
     }
 
     fn identity(&self) -> Option<Identity> {
@@ -197,6 +260,8 @@ pub enum Event {
     Telemetry(u32, DeviceState),
     SessionEnded(String),
     Provisioned,
+    /// An update session finished: image size and secure version; the device "rebooted".
+    Updated(u32, u32),
 }
 
 pub struct SimHandle {
@@ -244,6 +309,9 @@ impl Drop for SimHandle {
 }
 
 /// Start a simulated device. Returns once the pty exists.
+/// Update slot size, as in `firmware/partitions.csv`.
+pub use panicor_proto::app::update::SLOT_SIZE;
+
 pub fn spawn(store: Store, quirks: Quirks) -> std::io::Result<SimHandle> {
     let pty = pty::open()?;
     let path = pty.slave_path.clone();
@@ -314,17 +382,29 @@ impl Device {
                     }
                     continue;
                 }
+                // garbage between sessions: resynchronise, as the firmware does
+                Err(LinkError::Proto(_)) => {
+                    self.io().resync();
+                    continue;
+                }
                 Err(_) => return,
             };
             if frame.kind != Kind::Hello || frame.payload.len() != 2 {
                 continue;
             }
             self.emit(Event::Hello(frame.payload[1]));
-            let next = match frame.payload[1] {
-                1 => self.session(),
+            let (version, mode) = (frame.payload[0], frame.payload[1]);
+            let want = if mode == 3 { panicor_proto::UPDATE_PROTOCOL_VERSION } else { self.main_version() };
+            if (1..=3).contains(&mode) && version != want {
+                let _ = self.ack(mode, ack::UNSUPPORTED_VERSION);
+                continue;
+            }
+            let next = match mode {
+                1 => self.session(false),
                 2 => self.provisioning(),
+                3 => self.session(true),
                 _ => {
-                    let _ = self.ack(frame.payload[1], ack::UNSUPPORTED_MODE);
+                    let _ = self.ack(mode, ack::UNSUPPORTED_MODE);
                     Next::Continue
                 }
             };
@@ -341,8 +421,16 @@ impl Device {
             stale.truncate(40);
             std::io::Write::write_all(self.io().port_mut(), &stale).map_err(LinkError::Io)?;
         }
-        let a = HelloAck { version: panicor_proto::PROTOCOL_VERSION, mode, status };
+        let version = if mode == 3 { panicor_proto::UPDATE_PROTOCOL_VERSION } else { self.main_version() };
+        let a = HelloAck { version, mode, status };
         self.io().send(Kind::HelloAck, &a.encode())
+    }
+
+    fn main_version(&self) -> u8 {
+        match self.store.lock().unwrap().protocol_version {
+            0 => panicor_proto::PROTOCOL_VERSION,
+            v => v,
+        }
     }
 
     fn provisioning(&mut self) -> Next {
@@ -391,7 +479,7 @@ impl Device {
         }
         match cmd {
             prov::CMD_INFO => {
-                let info = Info { firmware: FIRMWARE, state: s.state(), backend: s.backend(), serial: SERIAL };
+                let info = Info { firmware: FIRMWARE, state: s.state(), backend: s.backend(), serial: SERIAL, security: s.security_report() };
                 (prov::status::OK, info.encode().to_vec())
             }
             prov::CMD_GENKEY => {
@@ -400,6 +488,9 @@ impl Device {
                 };
                 if s.efuse_backend {
                     if let Some(k) = &s.ik {
+                        if s.ik_public_lost {
+                            return (prov::status::PUBKEY_UNKNOWN, vec![]);
+                        }
                         return (prov::status::OK, k.public_raw.clone());
                     }
                     if !burn {
@@ -414,6 +505,20 @@ impl Device {
                         (prov::status::OK, pubkey)
                     }
                     Err(_) => (prov::status::INTERNAL, vec![]),
+                }
+            }
+            prov::CMD_SET_PUBKEY => {
+                // the firmware checks a fresh signature against the offered key; here: equality
+                match &s.ik {
+                    Some(k) if s.efuse_backend && s.ik_public_lost => {
+                        if data == k.public_raw.as_slice() {
+                            s.ik_public_lost = false;
+                            (prov::status::OK, vec![])
+                        } else {
+                            (prov::status::BAD_REQUEST, vec![])
+                        }
+                    }
+                    _ => (prov::status::WRONG_STATE, vec![]),
                 }
             }
             prov::CMD_SET_CERT | prov::CMD_SET_CA => {
@@ -446,16 +551,17 @@ impl Device {
         }
     }
 
-    fn session(&mut self) -> Next {
+    fn session(&mut self, update_mode: bool) -> Next {
+        let mode = if update_mode { 3 } else { 1 };
         let identity = {
             let s = self.store.lock().unwrap();
             if s.committed { s.identity().zip(s.host_pin) } else { None }
         };
         let Some((identity, host_pin)) = identity else {
-            let _ = self.ack(1, ack::NOT_PROVISIONED);
+            let _ = self.ack(mode, ack::NOT_PROVISIONED);
             return Next::Continue;
         };
-        if self.ack(1, ack::OK).is_err() {
+        if self.ack(mode, ack::OK).is_err() {
             return Next::Stop;
         }
         let cfg = match panicor_link::tls::server_config(&identity, host_pin) {
@@ -477,7 +583,7 @@ impl Device {
             }
         };
         self.emit(Event::HandshakeOk);
-        let r = self.serve(&mut s);
+        let r = if update_mode { self.serve_update_mode(&mut s) } else { self.serve(&mut s) };
         let ended = matches!(r, Ok(())) && !self.unplugged;
         self.emit(Event::SessionEnded(match &r {
             Ok(()) => "ended".into(),
@@ -493,6 +599,139 @@ impl Device {
         }
     }
 
+    /// An update session, like the firmware's `serve_update` (size, secure version, SHA-256,
+    /// image and app-description magic). Success "reboots": boot count +1, new secure version.
+    /// `bootloader`: a bootloader update (C30c), `secure_version` is then its version.
+    fn serve_update(&mut self, s: &mut Session<File>, size: u32, secure_version: u32, sha256: [u8; 32], bootloader: bool) -> Result<(), LinkError> {
+        use panicor_proto::app::update as u;
+        let ack = |s: &mut Session<File>, stage, status, offset| s.send(&Message::UpdateAck { stage, status, offset });
+        let (current, pending) = {
+            let st = self.store.lock().unwrap();
+            (if bootloader { st.bootloader_version.max(1) } else { st.secure_version }, st.pending_verify)
+        };
+        let limit = if bootloader { 0x10000 } else { SLOT_SIZE };
+        let status = if self.quirks.tampered {
+            u::TAMPERED
+        } else if bootloader && pending {
+            u::NOT_NOW
+        } else if size == 0 || size > limit {
+            u::TOO_LARGE
+        } else if secure_version < current {
+            u::OLDER_VERSION
+        } else {
+            u::OK
+        };
+        ack(s, u::STAGE_BEGIN, status, 0)?;
+        if status != u::OK {
+            let _ = s.recv(Instant::now() + Duration::from_secs(5));
+            return Ok(());
+        }
+        let mut img: Vec<u8> = Vec::with_capacity(size as usize);
+        loop {
+            match s.recv(Instant::now() + Duration::from_secs(10))? {
+                Message::UpdateData { offset, data } => {
+                    let ok = offset as usize == img.len() && img.len() + data.len() <= size as usize;
+                    if ok {
+                        img.extend_from_slice(&data);
+                    }
+                    ack(s, u::STAGE_DATA, if ok { u::OK } else { u::BAD_OFFSET }, img.len() as u32)?;
+                    if !ok {
+                        let _ = s.recv(Instant::now() + Duration::from_secs(5));
+                        return Ok(());
+                    }
+                }
+                Message::UpdateEnd => {
+                    let digest = ring::digest::digest(&ring::digest::SHA256, &img);
+                    let le32 = |o: usize| img.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+                    let status = if img.len() != size as usize {
+                        u::BAD_OFFSET
+                    } else if digest.as_ref() != sha256 {
+                        u::HASH_MISMATCH
+                    } else if bootloader && (img[0] != 0xE9 || img.get(32) != Some(&0x50) || le32(36) != Some(secure_version)) {
+                        u::IMAGE_REJECTED
+                    } else if !bootloader && (img[0] != 0xE9 || le32(32) != Some(0xABCD_5432) || le32(36) != Some(secure_version)) {
+                        u::IMAGE_REJECTED
+                    } else {
+                        u::OK
+                    };
+                    ack(s, u::STAGE_END, status, img.len() as u32)?;
+                    if status != u::OK {
+                        let _ = s.recv(Instant::now() + Duration::from_secs(5));
+                        return Ok(());
+                    }
+                    if bootloader {
+                        let mut st = self.store.lock().unwrap();
+                        st.bootloader_version = secure_version;
+                        st.bootloader_image = Some(img);
+                        st.counters.boot_count += 1; // the reboot with the new bootloader
+                        drop(st);
+                        self.emit(Event::Updated(size, secure_version));
+                        s.close();
+                        return Ok(());
+                    }
+                    {
+                        let mut st = self.store.lock().unwrap();
+                        st.running_version = img.get(48..80).map(|v| String::from_utf8_lossy(v).trim_end_matches('\0').to_string()).unwrap_or_default();
+                        st.updated_image = Some(img);
+                        st.secure_version = secure_version;
+                        st.counters.boot_count += 1; // the reboot into the new image
+                        st.pending_verify = true;
+                    }
+                    self.emit(Event::Updated(size, secure_version));
+                    s.close();
+                    return Ok(());
+                }
+                _ => return Err(LinkError::Unexpected("expected UPDATE_DATA or UPDATE_END")),
+            }
+        }
+    }
+
+    /// The update mode (frozen since 1.0), like the firmware's `serve_update_mode`: QUERY and
+    /// CONFIRM any number of times, BEGIN ends it. Not counted as a session.
+    fn serve_update_mode(&mut self, s: &mut Session<File>) -> Result<(), LinkError> {
+        use panicor_proto::app::{update as u, UpdateState};
+        loop {
+            let m = match s.recv(Instant::now() + Duration::from_secs(10)) {
+                Err(LinkError::PeerClosed) | Err(LinkError::Eof) => return Ok(()),
+                other => other?,
+            };
+            match m {
+                Message::UpdateQuery => {
+                    let st = {
+                        let st = self.store.lock().unwrap();
+                        let c = st.report();
+                        UpdateState {
+                            update_protocol: u32::from(panicor_proto::UPDATE_PROTOCOL_VERSION),
+                            version: st.running_version.clone(),
+                            project: "panicor".into(),
+                            app_secure_version: st.secure_version,
+                            efuse_secure_version: st.secure_version,
+                            bootloader_version: st.bootloader_version.max(1),
+                            pending: st.pending_verify,
+                            self_check_ok: true,
+                            flags: c.flags,
+                            boot_count: c.boot_count,
+                            session_count: c.session_count,
+                            tamper_count: c.tamper_count,
+                            chain: st.chain,
+                        }
+                    };
+                    s.send(&Message::UpdateState(st))?;
+                }
+                Message::UpdateConfirm => {
+                    let status = {
+                        let mut st = self.store.lock().unwrap();
+                        if std::mem::take(&mut st.pending_verify) { u::OK } else { u::NOT_NOW }
+                    };
+                    s.send(&Message::UpdateAck { stage: u::STAGE_CONFIRM, status, offset: 0 })?;
+                }
+                Message::UpdateBegin { size, secure_version, sha256 } => return self.serve_update(s, size, secure_version, sha256, false),
+                Message::UpdateBeginBootloader { size, version, sha256 } => return self.serve_update(s, size, version, sha256, true),
+                _ => return Err(LinkError::Unexpected("update mode: expected UPDATE_QUERY, UPDATE_CONFIRM or UPDATE_BEGIN")),
+            }
+        }
+    }
+
     fn serve(&mut self, s: &mut Session<File>) -> Result<(), LinkError> {
         let cfg = match s.recv(Instant::now() + Duration::from_secs(5))? {
             Message::Config(c) => c,
@@ -500,8 +739,11 @@ impl Device {
         };
         self.emit(Event::ConfigReceived(cfg));
         // Counted at CONFIG, like the firmware: chain and recent boots as before this session.
-        let (state, chain_before, recent_boots, ek) = {
+        let (state, chain_before, recent_boots, ek, sensor_label) = {
             let mut st = self.store.lock().unwrap();
+            if cfg.sensor_label != [0; 16] && st.sensor_label == [0; 16] {
+                st.sensor_label = cfg.sensor_label;
+            }
             let before = st.chain;
             let mut recent = [0u32; RECENT_BOOTS];
             let tail: Vec<u32> = st.session_boots.iter().rev().take(RECENT_BOOTS).rev().copied().collect();
@@ -510,7 +752,7 @@ impl Device {
             let boot = st.counters.boot_count;
             st.chain = panicor_link::record::chain_step(&before, &cfg.nonce, boot);
             st.session_boots.push(boot);
-            (st.report(), before, recent, st.ek.as_ref().map(|k| k.pkcs8_der.clone()))
+            (st.report(), before, recent, st.ek.as_ref().map(|k| k.pkcs8_der.clone()), st.sensor_label)
         };
         let ek = ek.ok_or(LinkError::Unexpected("no epoch key"))?;
         let rng = ring::rand::SystemRandom::new();
@@ -542,7 +784,11 @@ impl Device {
             state,
             chain_before,
             recent_boots,
+            sensor_label,
         }))?;
+        if result == status_result::OK {
+            self.store.lock().unwrap().pending_verify = false; // the update is confirmed
+        }
         if result != status_result::OK {
             // Like the firmware: keep the session until the host hangs up, so the STATUS is
             // not lost when the transport goes away.
@@ -646,6 +892,16 @@ impl Device {
                     rotation_q14: [0, 0, 0, 16384],
                 };
                 s.send(&Message::Telemetry(t))?;
+                // like the firmware: at most one log line per telemetry frame (PLAN.md C31)
+                let line = self.store.lock().unwrap().pending_logs.pop_front();
+                if let Some((level, text)) = line {
+                    let seq = {
+                        let mut st = self.store.lock().unwrap();
+                        st.log_seq += 1;
+                        st.log_seq - 1
+                    };
+                    s.send(&Message::Log(panicor_proto::app::DeviceLog { seq, dropped: 0, level, text }))?;
+                }
                 self.emit(Event::Telemetry(t.seq, t.state));
                 if override_seq.take().is_none() {
                     seq = seq.wrapping_add(1);

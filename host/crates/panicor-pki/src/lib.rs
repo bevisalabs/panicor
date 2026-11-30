@@ -13,7 +13,7 @@
 //! (`firmware/main/epoch.c`), so issuer and subject names match byte for byte.
 
 use rcgen::{
-    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, GeneralSubtree,
+    BasicConstraints, CertificateParams, CustomExtension, DistinguishedName, DnType, ExtendedKeyUsagePurpose, GeneralSubtree,
     IsCa, Issuer, KeyPair, KeyUsagePurpose, NameConstraints, PublicKeyData, SignatureAlgorithm,
     PKCS_ECDSA_P256_SHA256,
 };
@@ -65,9 +65,17 @@ fn dn(cn: &str) -> DistinguishedName {
     dn
 }
 
-fn ca_params() -> CertificateParams {
+/// Common name of a CA created without a name (the CAs from before C30 keep it).
+pub const DEFAULT_CA_CN: &str = "panicor CA";
+
+/// Common name of a named CA (C30: production CAs are named after their host).
+pub fn ca_cn(name: &str) -> String {
+    if name.is_empty() { DEFAULT_CA_CN.to_string() } else { format!("{DEFAULT_CA_CN} {name}") }
+}
+
+fn ca_params(cn: &str) -> CertificateParams {
     let mut p = CertificateParams::default();
-    p.distinguished_name = dn("panicor CA");
+    p.distinguished_name = dn(cn);
     // pathLen 1: the CA issues IK certificates, which issue EK certificates.
     p.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
     p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::DigitalSignature];
@@ -89,9 +97,20 @@ fn identity_params(identity: &[u8; 32]) -> CertificateParams {
     p
 }
 
-/// EK certificate profile (the device's TLS server certificate).
+/// Subject Key Identifier for a non-CA certificate (rcgen writes it for CA certificates only);
+/// same key-id method as rcgen's own.
+fn add_subject_key_id(p: &mut CertificateParams, key: &impl PublicKeyData) {
+    let id = p.key_identifier(key);
+    let mut content = vec![0x04, id.len() as u8];
+    content.extend_from_slice(&id);
+    p.custom_extensions.push(CustomExtension::from_oid_content(&[2, 5, 29, 14], content));
+}
+
+/// EK certificate profile (the device's TLS server certificate). Issued by IK: carries the
+/// IK's key identifier (AKID); the caller adds its own SKID.
 fn epoch_params(identity: &[u8; 32]) -> Result<CertificateParams, Error> {
     let mut p = CertificateParams::new(vec![device_name(identity)])?;
+    p.use_authority_key_identifier_extension = true;
     p.distinguished_name = dn(&format!("panicor epoch {}", short_id(identity)));
     p.is_ca = IsCa::ExplicitNoCa;
     p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
@@ -112,8 +131,13 @@ fn host_params(name: &str) -> CertificateParams {
 
 /// Create a new CA key and self-signed CA certificate.
 pub fn create_ca() -> Result<Issued, Error> {
+    create_ca_named(DEFAULT_CA_CN)
+}
+
+/// As [`create_ca`], with the common name `cn` (see [`ca_cn`]).
+pub fn create_ca_named(cn: &str) -> Result<Issued, Error> {
     let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
-    let cert = ca_params().self_signed(&key)?;
+    let cert = ca_params(cn).self_signed(&key)?;
     Ok(Issued::from(cert, Some(&key)))
 }
 
@@ -131,8 +155,14 @@ pub struct Ca {
 
 impl Ca {
     pub fn from_key_pem(key_pem: &str) -> Result<Self, Error> {
+        Self::from_key_pem_named(key_pem, DEFAULT_CA_CN)
+    }
+
+    /// The issuer of a CA created with [`create_ca_named`]`(cn)`: its certificates then name
+    /// that CA as issuer (the key identifier comes from the key).
+    pub fn from_key_pem_named(key_pem: &str, cn: &str) -> Result<Self, Error> {
         let key = KeyPair::from_pem(key_pem)?;
-        Ok(Self { issuer: Issuer::new(ca_params(), key) })
+        Ok(Self { issuer: Issuer::new(ca_params(cn), key) })
     }
 
     /// New host key pair and client certificate.
@@ -147,7 +177,10 @@ impl Ca {
     /// IK certificate over the device's 65-byte uncompressed P-256 public key.
     pub fn issue_identity(&self, public_key: &[u8]) -> Result<Issued, Error> {
         let pk = RawP256(validate_point(public_key)?);
-        let cert = identity_params(&key_id(public_key)).signed_by(&pk, &self.issuer)?;
+        let mut p = identity_params(&key_id(public_key));
+        // AKID = the CA's SKID (rcgen derives both with the same method from the CA key)
+        p.use_authority_key_identifier_extension = true;
+        let cert = p.signed_by(&pk, &self.issuer)?;
         Ok(Issued::from(cert, None))
     }
 }
@@ -176,7 +209,9 @@ impl DeviceIssuer {
     /// New epoch key and its certificate, issued by IK.
     pub fn issue_epoch(&self) -> Result<(SoftwareKey, Issued), Error> {
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
-        let cert = epoch_params(&self.identity)?.signed_by(&key, &self.issuer)?;
+        let mut p = epoch_params(&self.identity)?;
+        add_subject_key_id(&mut p, &key);
+        let cert = p.signed_by(&key, &self.issuer)?;
         let sk = SoftwareKey { pkcs8_der: key.serialize_der(), public_raw: key.public_key_raw().to_vec() };
         Ok((sk, Issued::from(cert, None)))
     }
@@ -185,6 +220,7 @@ impl DeviceIssuer {
     pub fn issue_epoch_for_name(&self, name: &str) -> Result<(SoftwareKey, Issued), Error> {
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
         let mut p = epoch_params(&self.identity)?;
+        add_subject_key_id(&mut p, &key);
         p.subject_alt_names = vec![rcgen::SanType::DnsName(name.try_into()?)];
         let cert = p.signed_by(&key, &self.issuer)?;
         let sk = SoftwareKey { pkcs8_der: key.serialize_der(), public_raw: key.public_key_raw().to_vec() };
@@ -238,6 +274,48 @@ pub fn fingerprint_hex(der: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Value of a certificate extension, found by its OID bytes (2.5.29.x = 55 1d x) followed
+    /// by an OCTET STRING: enough for SKID / AKID in our own certificates.
+    fn ext<'a>(der: &'a [u8], last: u8) -> Option<&'a [u8]> {
+        let oid = [0x06, 0x03, 0x55, 0x1d, last];
+        let i = der.windows(5).position(|w| w == oid)? + 5;
+        let rest = &der[i..];
+        // optional BOOLEAN critical
+        let rest = if rest.first() == Some(&0x01) { &rest[3..] } else { rest };
+        (rest[0] == 0x04).then(|| &rest[2..2 + rest[1] as usize])
+    }
+
+    /// SKID: OCTET STRING inside the extension value.
+    pub fn skid(der: &[u8]) -> Option<Vec<u8>> {
+        let v = ext(der, 0x0e)?;
+        (v[0] == 0x04).then(|| v[2..2 + v[1] as usize].to_vec())
+    }
+
+    /// AKID keyIdentifier: SEQUENCE { [0] keyIdentifier }.
+    pub fn akid(der: &[u8]) -> Option<Vec<u8>> {
+        let v = ext(der, 0x23)?;
+        (v[0] == 0x30 && v[2] == 0x80).then(|| v[4..4 + v[3] as usize].to_vec())
+    }
+
+    #[test]
+    fn key_identifiers_chain_up() {
+        let ca = create_ca().unwrap();
+        let issuer = Ca::from_key_pem(ca.key_pem.as_deref().unwrap()).unwrap();
+        let ca_skid = skid(&ca.cert_der).expect("CA SKID");
+        let host = issuer.issue_host("test").unwrap();
+        assert_eq!(akid(&host.cert_der).as_ref(), Some(&ca_skid), "host AKID");
+        let dev = generate_software_key().unwrap();
+        let ik = issuer.issue_identity(&dev.public_raw).unwrap();
+        assert_eq!(akid(&ik.cert_der).as_ref(), Some(&ca_skid), "IK AKID");
+        let ik_skid = skid(&ik.cert_der).expect("IK SKID");
+        let d = DeviceIssuer::new(&dev.pkcs8_der, &dev.public_raw).unwrap();
+        let (_, ek) = d.issue_epoch().unwrap();
+        assert_eq!(akid(&ek.cert_der).as_ref(), Some(&ik_skid), "EK AKID");
+        assert!(skid(&ek.cert_der).is_some(), "EK SKID");
+        // self-issued IK: same SKID as the CA-issued one (same key, same method)
+        assert_eq!(skid(&d.self_issue_identity().unwrap().cert_der), Some(ik_skid));
+    }
 
     #[test]
     fn ca_issues_host_and_identity() {

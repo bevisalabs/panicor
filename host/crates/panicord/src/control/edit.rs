@@ -3,9 +3,7 @@
 //! directory, mode kept) and only if the file did not change since it was read. Comments and
 //! the layout of the file stay untouched.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// A planned change of one file.
@@ -42,18 +40,11 @@ impl Change {
     }
 }
 
-/// Temporary file in the same directory, fsync, rename, fsync of the directory. An existing
-/// file keeps its mode; a new one gets `new_mode`.
+/// Atomic, link-safe, owner-keeping write (`panicor_link::fsutil::write_atomic`): `control`
+/// runs as root and the configuration may live in a user's directory. An existing file keeps
+/// its mode; a new one gets `new_mode`.
 pub fn write_atomic(path: &Path, text: &str, new_mode: u32) -> Result<(), String> {
-    let dir = path.parent().ok_or("no directory")?;
-    let mode = fs::metadata(path).map(|m| m.permissions().mode() & 0o7777).unwrap_or(new_mode);
-    let tmp = dir.join(format!(".{}.panicor-tmp", path.file_name().and_then(|n| n.to_str()).unwrap_or("file")));
-    let e = |x: std::io::Error| format!("{}: {x}", path.display());
-    let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(mode).open(&tmp).map_err(e)?;
-    f.set_permissions(fs::Permissions::from_mode(mode)).map_err(e)?;
-    f.write_all(text.as_bytes()).and_then(|_| f.sync_all()).map_err(e)?;
-    fs::rename(&tmp, path).map_err(e)?;
-    File::open(dir).and_then(|d| d.sync_all()).map_err(e)
+    panicor_link::fsutil::write_atomic(path, text.as_bytes(), new_mode).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn header(line: &str) -> Option<&str> {
@@ -226,9 +217,38 @@ pub fn sysrq_change(root: &Path, value: u32) -> Change {
     Change { path, before, after, old_line, new_line: Some(line) }
 }
 
+pub const LOGIND_FILE: &str = "etc/systemd/logind.conf.d/50-panicor.conf";
+
+/// Closing the lid respects block inhibitors (panicord's suspend block): logind's default
+/// LidSwitchIgnoreInhibited=yes suspends anyway (PLAN.md C34 #2).
+pub fn lid_change(root: &Path) -> Change {
+    let path = root.join(LOGIND_FILE);
+    let before = fs::read_to_string(&path).ok();
+    let line = "LidSwitchIgnoreInhibited=no".to_string();
+    let text = before.clone().unwrap_or_else(|| "# panicor: a lid close respects panicord's suspend block while armed\n[Login]\n".into());
+    let (after, old_line) = match text.lines().find(|l| l.trim_start().starts_with("LidSwitchIgnoreInhibited")) {
+        Some(l) => (text.replacen(l, &line, 1), Some(l.to_string())),
+        None => (format!("{}{line}\n", if text.ends_with('\n') { text.clone() } else { format!("{text}\n") }), None),
+    };
+    Change { path, before, after, old_line, new_line: Some(line) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lid_drop_in_is_created_and_then_kept() {
+        let root = std::env::temp_dir().join(format!("panicord-lid-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let c = lid_change(&root);
+        assert!(c.before.is_none() && c.after.contains("[Login]\nLidSwitchIgnoreInhibited=no\n"), "{}", c.after);
+        fs::create_dir_all(c.path.parent().unwrap()).unwrap();
+        fs::write(&c.path, "[Login]\nLidSwitchIgnoreInhibited=yes\n").unwrap();
+        let c = lid_change(&root);
+        assert_eq!(c.after, "[Login]\nLidSwitchIgnoreInhibited=no\n");
+        assert_eq!(c.old_line.as_deref(), Some("LidSwitchIgnoreInhibited=yes"));
+    }
 
     const T: &str = "device = \"/dev/panicor\"\ndry_run = true\n\n[link]\n# gap\ntimeout_ms = 300   # frames\nhandshake_timeout_ms = 5000\n\n[trigger]\nmode = \"protect\"\n";
 

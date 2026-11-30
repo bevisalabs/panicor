@@ -2,7 +2,7 @@
 //! live in panicor.toml, their range and what they do. The final word on a new value is the
 //! daemon's own `Config::parse` (also the checks between values).
 
-use crate::config::{Config, DmCrypt, DropCache, TriggerMode};
+use crate::config::{Config, DmCrypt, DropCache, Topology, TriggerMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -95,6 +95,15 @@ fn dc(d: DropCache) -> String {
     .into()
 }
 
+fn topo(t: Topology) -> String {
+    match t {
+        Topology::Off => "off",
+        Topology::Warn => "warn",
+        Topology::Refuse => "refuse",
+    }
+    .into()
+}
+
 pub fn dm(d: &DmCrypt) -> String {
     match d {
         DmCrypt::None => "none".into(),
@@ -109,6 +118,8 @@ pub static SETTINGS: &[Setting] = &[
     Setting { section: "link", key: "handshake_timeout_ms", kind: int(500, 60_000, "ms"), explain: "HELLO, TLS handshake and CONFIG/STATUS must finish within this when arming.", get: |c| c.link.handshake_timeout_ms.to_string() },
     Setting { section: "link", key: "challenge_interval_ms", kind: int(500, 600_000, "ms"), explain: "How often the dongle must prove with its epoch key that it is still the enrolled one.", get: |c| c.link.challenge_interval_ms.to_string() },
     Setting { section: "link", key: "challenge_timeout_ms", kind: int(500, 60_000, "ms"), explain: "Time the dongle has to answer a challenge; no or a wrong answer triggers.", get: |c| c.link.challenge_timeout_ms.to_string() },
+    Setting { section: "link", key: "max_lag_ms", kind: int(0, 60_000, "ms"), explain: "Telemetry may lag behind the dongle's own clock by at most this (a relay that buffers frames makes the lag grow); 0 = off.", get: |c| c.link.max_lag_ms.to_string() },
+    Setting { section: "link", key: "topology", kind: Kind::Choice(&["off", "warn", "refuse"]), explain: "The dongle's USB path (port, hubs) against the one pinned at enrolment. warn: log it; refuse: arming fails (with red mode or as evidence it triggers).", get: |c| topo(c.link.topology) },
     Setting { section: "detection", key: "frame_rate_hz", kind: int(1, 200, "Hz"), explain: "Telemetry frames per second.", get: |c| c.detection.frame_rate_hz.to_string() },
     Setting { section: "detection", key: "sensor_rate_hz", kind: int(10, 400, "Hz"), explain: "Sensor samples per second (at least the frame rate).", get: |c| c.detection.sensor_rate_hz.to_string() },
     Setting { section: "detection", key: "gyro_mrad_s", kind: int(0, 35_000, "mrad/s"), explain: "Rotation speed that counts as motion (0 = off).", get: |c| c.detection.gyro_mrad_s.to_string() },
@@ -119,12 +130,18 @@ pub static SETTINGS: &[Setting] = &[
     Setting { section: "detection", key: "baseline_samples", kind: int(1, 1000, "samples"), explain: "Samples averaged at arming.", get: |c| c.detection.baseline_samples.to_string() },
     Setting { section: "detection", key: "sensor_timeout_ms", kind: int(10, 10_000, "ms"), explain: "The dongle reports a sensor fault after this much sensor silence.", get: |c| c.detection.sensor_timeout_ms.to_string() },
     Setting { section: "detection", key: "mag_delta_cut", kind: int(0, 50_000, "0.01 µT"), explain: "Change of the magnetic field since arming (catches sliding without rotating; 0 = off).", get: |c| c.detection.mag_delta_cut.to_string() },
+    Setting { section: "detection", key: "mag_min_ut", kind: int(0, 5000, "µT"), explain: "Host check: the magnetic field must be at least this strong at arming and while armed (a shielded magnetometer reads too little); 0 = off.", get: |c| c.detection.mag_min_ut.to_string() },
+    Setting { section: "detection", key: "mag_max_ut", kind: int(0, 5000, "µT"), explain: "Host check: at most this strong (a magnet placed before arming saturates the magnetometer and blinds the magnetic check); 0 = off.", get: |c| c.detection.mag_max_ut.to_string() },
+    Setting { section: "detection", key: "frozen_ms", kind: int(0, 60_000, "ms"), explain: "Host check: magnetometer or acceleration values exactly unchanged this long = frozen sensor (real sensors always show noise); 0 = off. The tuning's rest phase measures the location and proposes a value.", get: |c| c.detection.frozen_ms.to_string() },
+    Setting { section: "detection", key: "switch_loop", kind: Kind::Bool, explain: "Switch loop on the dongle's switch input: normally-closed switches (case, drawer, door) in series to GND; one opening or the wire cut counts as motion. Only with a loop wired: an open input triggers at once.", get: |c| c.detection.switch_loop.to_string() },
     Setting { section: "trigger", key: "mode", kind: Kind::Choice(&["protect", "demo"]), explain: "protect: every step bounded. demo: sync until done, then wipe and power off (no data loss, NOT protected in time).", get: |c| tm(c.trigger.mode) },
     Setting { section: "trigger", key: "sync_ms", kind: int(0, 5_000, "ms"), explain: "0: wipe at once, sync after. > 0: sync first, wipe at the latest after this (measured: under write load a sync first delays the wipe by seconds).", get: |c| c.trigger.sync_ms.to_string() },
     Setting { section: "trigger", key: "power_off_ms", kind: int(1, 10_000, "ms"), explain: "Latest power-off after the trigger (sysrq o); earlier as soon as the wipe and the page-cache emptying are done.", get: |c| c.trigger.power_off_ms.to_string() },
     Setting { section: "trigger", key: "retry_ms", kind: int(100, 10_000, "ms"), explain: "If the machine still runs this long after sysrq o: the power-off system call.", get: |c| c.trigger.retry_ms.to_string() },
     Setting { section: "trigger", key: "rescan_ms", kind: int(100, 60_000, "ms"), explain: "How often to look for dm-crypt volumes opened while armed.", get: |c| c.trigger.rescan_ms.to_string() },
     Setting { section: "trigger", key: "drop_cache", kind: Kind::Choice(&["auto", "on", "off"]), explain: "Empty the page cache after the wipe (bounded by power_off_ms). auto: only with init_on_free=1, otherwise the freed pages keep their content.", get: |c| dc(c.trigger.drop_cache) },
+    Setting { section: "trigger", key: "on_hotplug", kind: Kind::Bool, explain: "A new USB, Thunderbolt or PCI device while armed triggers (DMA, keystroke injection). Plugging in a mouse then powers the machine off.", get: |c| c.trigger.on_hotplug.to_string() },
+    Setting { section: "system", key: "red_mode", kind: Kind::Bool, explain: "Red mode: every failed arming triggers, also a missing dongle at boot. Without it only failures that point to an attack trigger. Recovery: boot with systemd.mask=panicord.service.", get: |c| c.system.red_mode.to_string() },
     Setting { section: "system", key: "inhibit_suspend", kind: Kind::Bool, explain: "Block suspend while armed (a suspended machine is unprotected).", get: |c| c.system.inhibit_suspend.to_string() },
     Setting { section: "system", key: "watchdog", kind: Kind::OptPath, explain: "Hardware watchdog, e.g. /dev/watchdog0: resets the machine if panicord hangs or a trigger's power-off fails.", get: |c| c.system.watchdog.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "none".into()) },
     Setting { section: "system", key: "watchdog_timeout_s", kind: int(2, 60, "s"), explain: "Watchdog timeout; longer than power_off_ms + retry_ms.", get: |c| c.system.watchdog_timeout_s.to_string() },

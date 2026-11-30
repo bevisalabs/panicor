@@ -3,6 +3,7 @@
 //! `RealPowerOff::prepare`).
 
 use std::fs;
+use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -23,7 +24,7 @@ fn cmdline_has(cmdline: &str, opt: &str) -> bool {
     cmdline.split_whitespace().any(|w| w == opt)
 }
 
-pub fn run(inhibit_suspend: bool, watchdog: Option<&std::path::Path>) -> Vec<Finding> {
+pub fn run(inhibit_suspend: bool, watchdog: Option<&std::path::Path>, on_hotplug: bool) -> Vec<Finding> {
     let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
     let cpuinfo = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     let flags: Vec<&str> = cpuinfo
@@ -101,6 +102,9 @@ pub fn run(inhibit_suspend: bool, watchdog: Option<&std::path::Path>) -> Vec<Fin
         }
     });
 
+    out.push(lid_finding(Path::new("/"), inhibit_suspend));
+    out.extend(dma_findings(Path::new("/")));
+    out.push(hotplug_finding(on_hotplug));
     out.push(watchdog_finding(watchdog));
     out.extend(power_off_findings(&crate::poweroff::Routes::probe()));
     out.extend(shutdown_path_findings());
@@ -132,6 +136,111 @@ fn shutdown_path_findings() -> Vec<Finding> {
     // in RAM. /proc/sysrq-trigger (panicord's power-off) is not affected by this setting.
     out.push(sysrq_finding(fs::read_to_string("/proc/sys/kernel/sysrq").ok().and_then(|v| v.trim().parse::<u32>().ok())));
     out
+}
+
+/// The last value of `key` in logind's configuration under `root` (main file, then the
+/// drop-ins in name order, /etc after /usr/lib and /run as systemd reads them).
+fn logind_value(root: &Path, key: &str) -> Option<String> {
+    let mut files = vec![root.join("etc/systemd/logind.conf")];
+    let mut drop_ins: Vec<std::path::PathBuf> = ["usr/lib/systemd/logind.conf.d", "run/systemd/logind.conf.d", "etc/systemd/logind.conf.d"]
+        .iter()
+        .filter_map(|d| fs::read_dir(root.join(d)).ok())
+        .flat_map(|r| r.filter_map(|e| e.ok().map(|e| e.path())))
+        .filter(|p| p.extension().is_some_and(|x| x == "conf"))
+        .collect();
+    drop_ins.sort_by_key(|p| p.file_name().map(|n| n.to_owned()));
+    files.extend(drop_ins);
+    let mut v = None;
+    for f in files {
+        for l in fs::read_to_string(f).unwrap_or_default().lines() {
+            if let Some((k, val)) = l.trim().split_once('=') {
+                if k.trim() == key {
+                    v = Some(val.trim().to_string());
+                }
+            }
+        }
+    }
+    v
+}
+
+/// Suspend on a lid close (PLAN.md C34 #2): logind ignores inhibitors for the lid switch by
+/// default (LidSwitchIgnoreInhibited=yes), so inhibit_suspend alone does not stop it.
+pub fn lid_finding(root: &Path, inhibit_suspend: bool) -> Finding {
+    let what = "lid switch";
+    if fs::symlink_metadata(root.join("etc/systemd/system/sleep.target")).is_ok_and(|m| m.file_type().is_symlink())
+        && fs::read_link(root.join("etc/systemd/system/sleep.target")).is_ok_and(|t| t == Path::new("/dev/null"))
+    {
+        return Finding { level: Level::Ok, what, detail: "sleep.target is masked: no suspend at all".into() };
+    }
+    let action = logind_value(root, "HandleLidSwitch").unwrap_or_else(|| "suspend".into());
+    let ignores = logind_value(root, "LidSwitchIgnoreInhibited").unwrap_or_else(|| "yes".into());
+    let sleeps = matches!(action.as_str(), "suspend" | "hibernate" | "hybrid-sleep" | "suspend-then-hibernate");
+    if !sleeps {
+        return Finding { level: Level::Ok, what, detail: format!("HandleLidSwitch={action}: closing the lid does not suspend") };
+    }
+    if ignores == "no" && inhibit_suspend {
+        return Finding { level: Level::Ok, what, detail: "closing the lid respects panicord's suspend block (LidSwitchIgnoreInhibited=no)".into() };
+    }
+    Finding {
+        level: Level::Warn,
+        what,
+        detail: format!(
+            "closing the lid suspends (HandleLidSwitch={action}){}: the machine is unprotected while suspended; \
+             set inhibit_suspend = true and LidSwitchIgnoreInhibited=no (control does both)",
+            if ignores == "no" { "" } else { " even while panicord blocks suspend (LidSwitchIgnoreInhibited=yes, the default)" }
+        ),
+    }
+}
+
+/// DMA from Thunderbolt/USB4 and PCIe devices (PLAN.md C34 #6): without an IOMMU a device
+/// plugged into a free port can read the RAM, keys included, while the machine runs.
+pub fn dma_findings(root: &Path) -> Vec<Finding> {
+    let mut out = vec![];
+    let units = fs::read_dir(root.join("sys/class/iommu")).map(|r| r.count()).unwrap_or(0);
+    out.push(if units > 0 {
+        Finding { level: Level::Ok, what: "IOMMU", detail: format!("active ({units} unit(s)): devices see only memory mapped for them") }
+    } else {
+        Finding {
+            level: Level::Warn,
+            what: "IOMMU",
+            detail: "not active: a PCIe/Thunderbolt device can read all RAM (DMA); enable VT-d / AMD-Vi in the firmware \
+                     (and intel_iommu=on on older kernels)"
+                .into(),
+        }
+    });
+    let domains: Vec<std::path::PathBuf> = fs::read_dir(root.join("sys/bus/thunderbolt/devices"))
+        .map(|r| r.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("domain"))).collect())
+        .unwrap_or_default();
+    if domains.is_empty() {
+        out.push(Finding { level: Level::Ok, what: "Thunderbolt", detail: "no Thunderbolt/USB4 controller".into() });
+    }
+    for d in domains {
+        let read = |f: &str| fs::read_to_string(d.join(f)).map(|s| s.trim().to_string()).unwrap_or_default();
+        let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let (sec, prot) = (read("security"), read("iommu_dma_protection"));
+        out.push(if prot == "1" {
+            Finding { level: Level::Ok, what: "Thunderbolt", detail: format!("{name}: kernel DMA protection on (security {sec})") }
+        } else if matches!(sec.as_str(), "secure" | "user" | "dponly" | "usbonly" | "nopcie") {
+            Finding { level: Level::Warn, what: "Thunderbolt", detail: format!("{name}: no DMA protection, but security level {sec}: new PCIe tunnels need approval") }
+        } else {
+            Finding { level: Level::Warn, what: "Thunderbolt", detail: format!("{name}: no DMA protection and security level {sec:?}: any device gets DMA") }
+        });
+    }
+    out
+}
+
+pub fn hotplug_finding(on: bool) -> Finding {
+    if on {
+        Finding { level: Level::Ok, what: "hotplug", detail: "a new USB/Thunderbolt/PCI device while armed triggers".into() }
+    } else {
+        Finding {
+            level: Level::Warn,
+            what: "hotplug",
+            detail: "devices plugged in while armed are not noticed (trigger.on_hotplug = true: keystroke injection and DMA \
+                     devices trigger, so does a mouse)"
+                .into(),
+        }
+    }
 }
 
 /// The power-off routes the trigger uses (PLAN.md C18). Arming fails without any.
@@ -212,6 +321,65 @@ fn watchdog_finding(configured: Option<&std::path::Path>) -> Finding {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn tree(name: &str, files: &[(&str, &str)], links: &[(&str, &str)]) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("panicord-checks-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for (p, c) in files {
+            let f = root.join(p);
+            fs::create_dir_all(f.parent().unwrap()).unwrap();
+            fs::write(f, c).unwrap();
+        }
+        for (p, t) in links {
+            let f = root.join(p);
+            fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(t, f).unwrap();
+        }
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn the_lid_ignores_the_inhibitor_by_default() {
+        let r = tree("lid-default", &[], &[]);
+        let f = lid_finding(&r, true);
+        assert_eq!(f.level, Level::Warn);
+        assert!(f.detail.contains("LidSwitchIgnoreInhibited=yes"), "{}", f.detail);
+        let r = tree("lid-fixed", &[("etc/systemd/logind.conf.d/panicor.conf", "[Login]\nLidSwitchIgnoreInhibited=no\n")], &[]);
+        assert_eq!(lid_finding(&r, true).level, Level::Ok);
+        assert_eq!(lid_finding(&r, false).level, Level::Warn, "no inhibitor to respect");
+        let r = tree("lid-ignore", &[("etc/systemd/logind.conf", "[Login]\nHandleLidSwitch=ignore\n")], &[]);
+        assert_eq!(lid_finding(&r, false).level, Level::Ok);
+        let r = tree("lid-masked", &[], &[("etc/systemd/system/sleep.target", "/dev/null")]);
+        assert!(lid_finding(&r, false).detail.contains("masked"));
+    }
+
+    #[test]
+    fn dma_protection_is_reported() {
+        let r = tree("dma-none", &[], &[]);
+        let f = dma_findings(&r);
+        assert_eq!(f[0].level, Level::Warn, "no IOMMU");
+        assert_eq!(f[1].detail, "no Thunderbolt/USB4 controller");
+        let r = tree(
+            "dma-tb",
+            &[
+                ("sys/class/iommu/dmar0/x", ""),
+                ("sys/bus/thunderbolt/devices/domain0/security", "none\n"),
+                ("sys/bus/thunderbolt/devices/domain0/iommu_dma_protection", "0\n"),
+                ("sys/bus/thunderbolt/devices/domain1/security", "user\n"),
+                ("sys/bus/thunderbolt/devices/domain1/iommu_dma_protection", "1\n"),
+            ],
+            &[],
+        );
+        let f = dma_findings(&r);
+        assert_eq!(f[0].level, Level::Ok);
+        let tb: Vec<&Finding> = f.iter().filter(|x| x.what == "Thunderbolt").collect();
+        assert_eq!(tb.len(), 2);
+        assert!(tb.iter().any(|x| x.level == Level::Warn && x.detail.contains("any device gets DMA")));
+        assert!(tb.iter().any(|x| x.level == Level::Ok && x.detail.contains("domain1")));
+    }
+
     #[test]
     fn cmdline_matching_is_exact() {
         assert!(super::cmdline_has("quiet init_on_free=1 rw", "init_on_free=1"));

@@ -120,8 +120,24 @@ fn launch(
     extra: &str,
     telemetry_out: Option<Box<dyn std::io::Write + Send>>,
 ) -> Run {
+    launch_opts(name, pki, store, quirks, identity, extra, telemetry_out, false, None)
+}
+
+/// `arm_triggers`: as the service (a failed arming may fire); `device`: another port path.
+#[allow(clippy::too_many_arguments)]
+fn launch_opts(
+    name: &str,
+    pki: &TestPki,
+    store: Store,
+    quirks: Quirks,
+    identity: Option<&str>,
+    extra: &str,
+    telemetry_out: Option<Box<dyn std::io::Write + Send>>,
+    arm_triggers: bool,
+    device: Option<&Path>,
+) -> Run {
     let sim = panicor_sim::spawn(store, quirks).unwrap();
-    let cfg = config(pki, &sim.path, identity.unwrap_or(&pki.device_identity), &state_dir(name), extra);
+    let cfg = config(pki, device.unwrap_or(&sim.path), identity.unwrap_or(&pki.device_identity), &state_dir(name), extra);
     let (etx, erx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let power_offs = Arc::new(AtomicUsize::new(0));
@@ -139,6 +155,7 @@ fn launch(
         }),
         events: Some(etx),
         telemetry_out,
+        frames: None,
         queued: Box::new(move || match q.load(Ordering::SeqCst) {
             1 => Some(Kind::Reboot),
             2 => Some(Kind::Poweroff),
@@ -146,6 +163,7 @@ fn launch(
         }),
         ctl_uid: unsafe { libc::geteuid() },
         power_key: false,
+        arm_failure_triggers: arm_triggers,
     };
     let daemon = thread::spawn(move || daemon::run(&cfg, deps));
     Run { sim, daemon, events: erx, stop, shutdown, queued, power_offs }
@@ -236,6 +254,43 @@ fn coordinated_reboot_disarms_on_stop() {
     let (res, n) = outcome(r);
     assert_eq!(res.unwrap(), Outcome::Stopped);
     assert_eq!(n, 0, "no power off");
+}
+
+/// PLAN.md C36: the systemd-sleep hook reports a suspend while armed; panicord triggers, and the
+/// hook's request is answered only after that (the suspend must not go ahead first).
+#[test]
+fn a_suspend_while_armed_triggers_before_the_hook_returns() {
+    let name = "suspend-hook";
+    let r = armed(name);
+    settle(&r);
+    let reply = ctl::request_within(&state_dir(name), "suspend", Duration::from_secs(8));
+    assert_eq!(reply.as_deref(), Some("triggered"));
+    let (res, n) = outcome(r);
+    assert_eq!(res.unwrap(), Outcome::Triggered(Reason::Suspend));
+    assert_eq!(n, 1);
+}
+
+/// PLAN.md C37: Ctrl-Alt-Del while armed triggers like the power button, answered after it ran.
+#[test]
+fn ctrl_alt_del_while_armed_triggers() {
+    let name = "ctrl-alt-del";
+    let r = armed(name);
+    settle(&r);
+    let reply = ctl::request_within(&state_dir(name), "ctrl-alt-del", Duration::from_secs(8));
+    assert_eq!(reply.as_deref(), Some("triggered"));
+    let (res, n) = outcome(r);
+    assert_eq!(res.unwrap(), Outcome::Triggered(Reason::CtrlAltDel));
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn a_suspend_while_disarmed_goes_ahead() {
+    let name = "suspend-disarmed";
+    let r = armed(name);
+    r.stop.store(true, Ordering::SeqCst);
+    assert_eq!(outcome(r).0.unwrap(), Outcome::Stopped);
+    // the socket is gone with the daemon: the hook gets no answer and lets the suspend run
+    assert_eq!(ctl::request_within(&state_dir(name), "suspend", Duration::from_secs(1)), None);
 }
 
 #[test]
@@ -391,6 +446,90 @@ fn unknown_identity_refuses_to_arm() {
 fn impostor_with_same_ca_refuses_to_arm() {
     let e = expect_arm_failure("impostor", TestPki::impostor_store, Quirks::default(), None);
     assert!(e.contains("identity key is not the pinned one"), "{e}");
+}
+
+// --- a failed arming as the service sees it (PLAN.md C34, Q13) ---
+
+fn service_run(name: &str, store: impl FnOnce(&TestPki) -> Store, extra: &str, device: Option<&Path>) -> (Result<Outcome, ArmError>, usize) {
+    let pki = TestPki::generate(&tmp(name));
+    outcome(launch_opts(name, &pki, store(&pki), Quirks::default(), None, extra, None, true, device))
+}
+
+#[test]
+fn an_impostor_at_arming_triggers_for_the_service() {
+    let (res, n) = service_run("q13-impostor", TestPki::impostor_store, "", None);
+    assert_eq!(res.unwrap(), Outcome::Triggered(Reason::ArmFailed));
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn a_tampered_dongle_at_arming_triggers_for_the_service() {
+    let name = "q13-tampered";
+    let pki = TestPki::generate(&tmp(name));
+    let quirks = Quirks { tampered: true, ..Default::default() };
+    let (res, n) = outcome(launch_opts(name, &pki, TestPki::device_store(&pki), quirks, None, "", None, true, None));
+    assert_eq!(res.unwrap(), Outcome::Triggered(Reason::ArmFailed));
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn no_dongle_only_refuses_unless_red_mode() {
+    let missing = Path::new("/nonexistent/panicor-dongle");
+    let (res, n) = service_run("q13-no-dongle", TestPki::device_store, "", Some(missing));
+    assert!(matches!(res, Err(ArmError::Setup(_))), "{res:?}");
+    assert_eq!(n, 0);
+    let (res, n) = service_run("q13-red", TestPki::device_store, "red_mode = true\n", Some(missing));
+    assert_eq!(res.unwrap(), Outcome::Triggered(Reason::ArmFailed));
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn evidence_rules() {
+    use panicor_link::LinkError;
+    assert!(!daemon::is_evidence(&ArmError::Setup("no dongle".into()), false));
+    assert!(!daemon::is_evidence(&ArmError::Link(LinkError::Timeout), false), "a dongle that does not answer yet");
+    assert!(daemon::is_evidence(&ArmError::Link(LinkError::Timeout), true));
+    assert!(daemon::is_evidence(&ArmError::Device("boot jump".into()), true));
+}
+
+// --- the motion sensor's label (PLAN.md C34 #3) ---
+
+#[test]
+fn the_sensor_label_is_written_once_and_pinned() {
+    let name = "label-pin";
+    let pki = TestPki::generate(&tmp(name));
+    let r = launch(name, &pki, pki.device_store(), Quirks::default(), None, "", None);
+    wait_armed(&r);
+    let written = r.sim.store.lock().unwrap().sensor_label;
+    r.stop.store(true, Ordering::SeqCst);
+    assert_eq!(outcome(r).0.unwrap(), Outcome::Stopped);
+    assert_ne!(written, [0; 16], "the sensor got a label");
+    let id = panicor_link::parse_fingerprint(&pki.device_identity).unwrap();
+    let rec = panicor_link::record::Record::load(&pki.record_dir, &id).unwrap();
+    assert_eq!(rec.sensor_label, Some(written));
+}
+
+#[test]
+fn another_sensor_refuses_and_triggers_for_the_service() {
+    let name = "label-swap";
+    let pki = TestPki::generate(&tmp(name));
+    let id = panicor_link::parse_fingerprint(&pki.device_identity).unwrap();
+    let mut rec = panicor_link::record::Record::load(&pki.record_dir, &id).unwrap();
+    rec.sensor_label = Some([0x42; 16]);
+    rec.store(&pki.record_dir).unwrap();
+    // the simulated dongle carries a fresh sensor: empty user record
+    let e = failure_of(name, launch(name, &pki, pki.device_store(), Quirks::default(), None, "", None));
+    assert!(e.contains("motion sensor was replaced"), "{e}");
+    // as the service: evidence, the trigger fires
+    let name = "label-swap-service";
+    let pki = TestPki::generate(&tmp(name));
+    let id = panicor_link::parse_fingerprint(&pki.device_identity).unwrap();
+    let mut rec = panicor_link::record::Record::load(&pki.record_dir, &id).unwrap();
+    rec.sensor_label = Some([0x42; 16]);
+    rec.store(&pki.record_dir).unwrap();
+    let (res, n) = outcome(launch_opts(name, &pki, pki.device_store(), Quirks::default(), None, "", None, true, None));
+    assert_eq!(res.unwrap(), Outcome::Triggered(Reason::ArmFailed));
+    assert_eq!(n, 1);
 }
 
 // --- trust epoch and device state (PLAN.md C14) ---
@@ -663,9 +802,11 @@ fn start_with_kept(name: &str, state: &Path) -> Run {
         shutdown: Box::new(|| Ok(false)),
         events: Some(etx),
         telemetry_out: None,
+        frames: None,
         queued: Box::new(|| None),
         ctl_uid: unsafe { libc::geteuid() },
         power_key: false,
+        arm_failure_triggers: false,
     };
     let daemon = thread::spawn(move || daemon::run(&cfg, deps));
     Run { sim, daemon, events: erx, stop, shutdown, queued: Arc::new(AtomicU8::new(0)), power_offs }
@@ -680,4 +821,27 @@ fn configured_watchdog_that_cannot_be_opened_refuses() {
     let e = res.expect_err("arming must fail").to_string();
     assert!(e.contains("watchdog"), "{e}");
     assert!(!state_dir(name).join("armed").exists(), "no marker after a failed arming");
+}
+
+/// PLAN.md C31: the device's log lines reach panicord's log over the session, marked as the
+/// device's, one per telemetry frame.
+#[test]
+fn device_log_lines_reach_the_host_log() {
+    let name = "device-log";
+    let pki = TestPki::generate(&tmp(name));
+    let (tx, rx) = mpsc::channel();
+    panicord::log::capture(Some(tx));
+    let mut store = pki.device_store();
+    store.pending_logs.push_back(('W', "W (1234) session: something worth knowing".into()));
+    store.pending_logs.push_back(('I', "I (1240) sensor: BNO08x sw 3.2.13".into()));
+    let r = launch(name, &pki, store, Quirks::default(), None, "", None);
+    wait_armed(&r);
+    settle(&r);
+    r.stop.store(true, Ordering::SeqCst);
+    let (res, _) = outcome(r);
+    assert_eq!(res.unwrap(), Outcome::Stopped);
+    panicord::log::capture(None);
+    let lines: Vec<String> = rx.try_iter().collect();
+    let got = |s: &str| lines.iter().any(|l| l.contains("device: ") && l.contains(s));
+    assert!(got("something worth knowing") && got("BNO08x sw 3.2.13"), "{lines:#?}");
 }

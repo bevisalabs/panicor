@@ -26,6 +26,12 @@ handshake_timeout_ms = 5000
 # random challenge); no correct answer within the timeout is a trigger.
 challenge_interval_ms = 5000
 challenge_timeout_ms = 2000
+# Telemetry arriving later and later against the device's own clock (a relay that buffers
+# frames) triggers above this lag; 0 = off.
+max_lag_ms = 1000
+# The dongle's USB path (port, hubs) against the one pinned at enrolment: "off", "warn"
+# (log it, arm anyway) or "refuse" (arming fails: an extender or hub was put in between).
+topology = "warn"
 
 [detection]
 # Thresholds: a value of 0 disables that check (at least one must stay enabled).
@@ -41,6 +47,13 @@ baseline_samples = 50      # samples averaged at arming
 sensor_timeout_ms = 200    # device reports a sensor fault after this much silence
 mag_delta_cut = 1000       # change of the magnetic field vector since arming, 0.01 uT
                            # (10 uT): catches sliding the machine without rotating it
+# Checked by the host itself (the dongle does not see these):
+mag_min_ut = 15            # plausible magnetic field strength at arming and while armed;
+mag_max_ut = 150           # outside = saturated or shielded magnetometer (Earth: 25..65 uT)
+frozen_ms = 0              # magnetometer or acceleration values unchanged this long = frozen
+                           # sensor; 0 = off. The tuning's rest phase measures and proposes it.
+switch_loop = false        # normally-closed switches in series on the dongle's switch input
+                           # (to GND): one opening or the wire cut counts as motion
 
 [trigger]
 # "all" = every dm-crypt device (also ones opened while armed), "none", or a list: ["cryptroot"]
@@ -59,11 +72,18 @@ power_off_ms = 800
 retry_ms = 700
 # How often to look for dm-crypt devices opened while armed.
 rescan_ms = 1000
+# A new USB, Thunderbolt or PCI device while armed triggers (DMA or keystroke injection
+# through a free port). Off by default: plugging in a mouse would power the machine off.
+on_hotplug = false
 
 [system]
-# Block suspend while armed (systemd-logind inhibitor). Suspend otherwise leaves the machine
-# unprotected and the resume triggers a power off.
-inhibit_suspend = false
+# Block suspend while armed (systemd-logind inhibitor; the package makes the lid switch respect
+# it). A sleeping machine keeps the disk keys in RAM. A suspend that starts anyway while armed
+# (`systemctl suspend -i`) triggers, through the package's systemd-sleep hook.
+inhibit_suspend = true
+# Red mode: every failed arming triggers, also a missing dongle at boot (otherwise only
+# failures that point to an attack do). Recovery: boot with systemd.mask=panicord.service.
+red_mode = false
 mlock = true
 # Armed marker: exists while armed. If panicord dies while armed (crash, kill, OOM killer),
 # the next start finds it and triggers instead of arming again. Must be a per-boot tmpfs

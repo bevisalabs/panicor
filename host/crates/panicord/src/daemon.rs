@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use panicor_link::role::CaRole;
 use panicor_link::challenge;
 use panicor_link::framed::Framed;
 use panicor_link::record::{new_nonce, Record};
@@ -73,12 +74,18 @@ pub struct Deps {
     pub events: Option<Sender<Event>>,
     /// CSV telemetry log for threshold tuning.
     pub telemetry_out: Option<Box<dyn Write + Send>>,
+    /// Every accepted telemetry frame (also the one that fires), for live tuning
+    /// (`panicorctl control`, PLAN.md C27).
+    pub frames: Option<Sender<Telemetry>>,
     /// Which shutdown systemd has queued (coordinated reboot/power-off, PLAN.md C20).
     pub queued: crate::ctl::QueuedProbe,
     /// Who may announce a shutdown on the control socket (0 = root; tests: their own uid).
     pub ctl_uid: u32,
     /// Take over the power button while armed (PLAN.md C21).
     pub power_key: bool,
+    /// A failed arming fires the trigger when it shows evidence (or always in red mode,
+    /// PLAN.md C34). The service sets it; tuning and tests that expect a refusal do not.
+    pub arm_failure_triggers: bool,
 }
 
 const CSV_HEADER: &str = "seq,uptime_ms,state,reasons,samples,gyro_max_mrad_s,accel_max_mm_s2,tilt_max_mdeg,\
@@ -127,9 +134,47 @@ fn link_reason(e: &LinkError) -> Reason {
     }
 }
 
-pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
+/// Whether a failed arming points to an attack rather than to a missing or unready dongle
+/// (PLAN.md C34, Q13): authentication, the record checks, the dongle's refusals, motion or a
+/// fault in the baseline, a link error after the TLS handshake. "No dongle", no answer and
+/// configuration or disk errors do not.
+pub fn is_evidence(e: &ArmError, answered: bool) -> bool {
+    match e {
+        ArmError::Setup(_) => false,
+        ArmError::Device(_) => true,
+        ArmError::Link(LinkError::Tls(_)) => true,
+        ArmError::Link(_) => answered,
+    }
+}
+
+pub fn run(cfg: &Config, deps: Deps) -> Result<Outcome, ArmError> {
+    let triggers = deps.arm_failure_triggers;
+    let mut trigger = None;
+    let mut answered = false;
+    match run_inner(cfg, deps, &mut trigger, &mut answered) {
+        Err(e) if triggers && (cfg.system.red_mode || is_evidence(&e, answered)) => match trigger {
+            Some(t) => {
+                let why = if is_evidence(&e, answered) { "" } else { " (red mode)" };
+                log::warn(&format!("arming failed{why}: {e}: triggering"));
+                t.fire(Reason::ArmFailed);
+                Ok(Outcome::Triggered(t.fired().unwrap_or(Reason::ArmFailed)))
+            }
+            None => Err(e),
+        },
+        r => r,
+    }
+}
+
+fn run_inner(
+    cfg: &Config,
+    mut deps: Deps,
+    trigger_out: &mut Option<Arc<Trigger>>,
+    answered: &mut bool,
+) -> Result<Outcome, ArmError> {
     // --- prepare everything the trigger needs before touching the device ---
     let device = cfg.device_identity().map_err(ArmError::Setup)?;
+    // PLAN.md C30b: a release CA arms only a locked-down dongle (checked on its STATUS).
+    let role = panicor_link::role::of_ca_cert(cfg.pki.ca_cert.as_deref()).map_err(ArmError::Setup)?;
     let mut record = Record::load(&cfg.system.record_dir, &device).map_err(ArmError::Setup)?;
     let identity = Identity::load(cfg.pki.ca_cert.as_deref(), &cfg.pki.host_cert, &cfg.pki.host_key)
         .map_err(ArmError::Setup)?;
@@ -166,6 +211,7 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
         .map_err(|e| ArmError::Setup(format!("trigger: {e}")))?,
     );
     log::info(&format!("key wipe stage: {}", trigger.describe_wipe()));
+    *trigger_out = Some(trigger.clone());
     let coord = crate::ctl::Coordination::new(std::mem::replace(&mut deps.queued, Box::new(|| None)));
     let armed = Arc::new(AtomicBool::new(false));
     let _ctl = match crate::ctl::Server::start(&cfg.system.state_dir, coord.clone(), armed.clone(), deps.ctl_uid) {
@@ -192,12 +238,54 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
         .map_err(|e| ArmError::Setup(format!("{}: {e}", cfg.device.display())))?;
     let deadline = Instant::now() + cfg.handshake_timeout();
     let mut session = Session::connect(Framed::new(port), tls, deadline)?;
+    *answered = true;
+    // The device's log, over the authenticated session only (PLAN.md C31).
+    session.set_log_sink(|l| {
+        let lost = if l.dropped > 0 { format!(" ({} earlier line(s) lost on the device)", l.dropped) } else { String::new() };
+        let line = format!("device: {}{lost}", l.text);
+        if matches!(l.level, 'E' | 'W') {
+            log::warn(&line)
+        } else {
+            log::info(&line)
+        }
+    });
     log::info(&format!(
         "device authenticated (TLS 1.3, identity and epoch pinned{})",
         if cfg.pki.ca_cert.is_some() { ", project CA chain" } else { "" }
     ));
 
     let ek = session.peer_point().ok_or_else(|| ArmError::Device("device presented no P-256 epoch key".into()))?;
+
+    // The USB path against the pinned one (PLAN.md C34 #8): TLS cannot see an extender.
+    let mut link = LinkInfo::default();
+    match panicor_link::usbpath::UsbPath::of_tty(&cfg.device) {
+        Ok(p) => {
+            link.hubs = p.hubs();
+            match record.usb_path.clone() {
+                None => {
+                    log::info(&format!("USB path pinned now (none in the record): {}", p.pinned()));
+                    record.usb_path = Some(p.pinned());
+                    link.usb = "pinned now".into();
+                }
+                Some(pin) => {
+                    let v = p.compare(&pin);
+                    link.usb = v.to_string();
+                    if v != panicor_link::usbpath::Verdict::Same && cfg.link.topology != crate::config::Topology::Off {
+                        let msg = format!("USB path: {v} (now {}, pinned {pin})", p.pinned());
+                        if cfg.link.topology == crate::config::Topology::Refuse {
+                            session.close();
+                            return Err(ArmError::Device(msg));
+                        }
+                        log::warn(&msg);
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            link.usb = format!("unknown ({e})");
+            log::info(&format!("USB path not checked: {e}"));
+        }
+    }
 
     // The nonce is durable before the device can count this session (PLAN.md C17): after a
     // crash at any later point, this host can still show that the session was its own.
@@ -211,11 +299,15 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
         session.close();
         return Err(ArmError::Setup(e));
     }
-    let device_cfg = cfg.device_config(nonce);
+    // The sensor label (PLAN.md C34 #3): requested only while none is pinned.
+    let label_req = if record.sensor_label.is_none() { panicor_link::record::new_label() } else { [0; 16] };
+    let device_cfg = cfg.device_config_labelled(nonce, label_req);
     session.send(&Message::Config(device_cfg))?;
     // Refusals end the session with a TLS close, so the device sees an orderly end.
-    let status = session.recv(deadline)?;
-    if let Err(e) = check_status(cfg, &mut record, status, &device_cfg, &nonce) {
+    // Writing the sensor label resets the sensor once more (about 2 s, PLAN.md C34 #3).
+    let status_deadline = if label_req == [0; 16] { deadline } else { deadline + Duration::from_secs(5) };
+    let status = session.recv(status_deadline)?;
+    if let Err(e) = check_status(cfg, role, &mut record, status, &device_cfg, &nonce, label_req) {
         session.close();
         return Err(e);
     }
@@ -224,9 +316,13 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
     if let Some(out) = csv.as_mut() {
         let _ = writeln!(out, "{CSV_HEADER}");
     }
+    let frames = deps.frames.take();
     let mut log_frame = |t: &Telemetry| {
         if let Some(out) = csv.as_mut() {
             let _ = writeln!(out, "{}", csv_line(t));
+        }
+        if let Some(f) = &frames {
+            let _ = f.send(*t);
         }
         if let Some(ev) = &deps.events {
             let _ = ev.send(Event::Telemetry(t.seq));
@@ -235,6 +331,7 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
 
     // --- baseline ---
     let mut tracker = Tracker { next_seq: 0, last_uptime: None };
+    let mut checks = crate::plaus::Checks::new(crate::plaus::Limits::from_config(cfg));
     let baseline_end = Instant::now() + cfg.baseline_timeout();
     loop {
         if deps.stop.load(Ordering::SeqCst) {
@@ -255,7 +352,10 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
         log_frame(&t);
         match t.state {
             DeviceState::Baseline => continue,
-            DeviceState::Quiet => break,
+            DeviceState::Quiet => {
+                checks.baseline_field(&t).map_err(ArmError::Device)?;
+                break;
+            }
             other => {
                 return Err(ArmError::Device(format!(
                     "device reported {other:?} ({}) during baseline",
@@ -271,6 +371,7 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
 
     // --- first epoch key challenge, before arming ---
     let c = challenge::new_challenge();
+    let c_sent = Instant::now();
     session.send(&Message::Challenge(c))?;
     let c_deadline = Instant::now() + cfg.challenge_timeout();
     loop {
@@ -282,7 +383,25 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
                 }
                 log_frame(&t);
             }
-            Ok(Message::Response(sig)) if challenge::verify(&ek, &c, &sig) => break,
+            Ok(Message::Response(sig)) if challenge::verify(&ek, &c, &sig) => {
+                let rtt = c_sent.elapsed().as_millis() as u32;
+                link.rtt(rtt);
+                match record.rtt_ms {
+                    None => {
+                        record.rtt_ms = Some(rtt);
+                        log::info(&format!("challenge round trip {rtt} ms pinned now"));
+                        if let Err(e) = record.store_bounded(&cfg.system.record_dir, RECORD_SYNC_LIMIT) {
+                            log::warn(&format!("device record: {e}"));
+                        }
+                    }
+                    Some(pin) if rtt > rtt_limit(pin) => log::warn(&format!(
+                        "challenge round trip {rtt} ms, pinned {pin} ms: a relay or extender in between?"
+                    )),
+                    Some(_) => {}
+                }
+                link.rtt_pinned = record.rtt_ms;
+                break;
+            }
             Ok(_) => return Err(ArmError::Device("wrong answer to the epoch key challenge".into())),
             Err(LinkError::Interrupted) => continue,
             Err(LinkError::Timeout) if Instant::now() >= c_deadline => {
@@ -314,12 +433,14 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
     // Coordinated reboot/power-off: the button and panicorctl announce, systemd confirms.
     let power_key = deps.power_key
         && match crate::powerkey::watch({
-            let (coord, armed) = (coord.clone(), armed.clone());
+            let (armed, trigger) = (armed.clone(), trigger.clone());
             move || {
+                // Every press while armed (C37): a tap and a hold look the same on ACPI
+                // buttons, and a hold cuts the power with the keys in RAM. The coordinated
+                // power-off is panicorctl's.
                 if armed.load(Ordering::SeqCst) {
-                    log::warn("power button while armed: coordinated power-off");
-                    coord.announce(crate::ctl::Kind::Poweroff);
-                    let _ = crate::ctl::start_shutdown(crate::ctl::Kind::Poweroff).stdin(std::process::Stdio::null()).spawn();
+                    log::warn("power button pressed while armed: triggering");
+                    trigger.fire(Reason::PowerKey);
                 }
             }
         }) {
@@ -330,12 +451,19 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
                 false
             }
         };
-    let _shutdown_inhibitor = match inhibit::Inhibitor::acquire_shutdown(power_key) {
-        Ok(i) => Some(i),
-        Err(e) => {
-            log::warn(&format!("could not block reboot/power-off through logind: {e}"));
-            None
+    // Armed for real: reboot/power-off go through panicorctl. A dry run keeps the block too
+    // while it watches the power button (else logind would act on a test press), but a tuning
+    // session (no power button) must not tell logind "panicor is armed".
+    let _shutdown_inhibitor = if !cfg.dry_run || deps.power_key {
+        match inhibit::Inhibitor::acquire_shutdown(power_key) {
+            Ok(i) => Some(i),
+            Err(e) => {
+                log::warn(&format!("could not block reboot/power-off through logind: {e}"));
+                None
+            }
         }
+    } else {
+        None
     };
     armed.store(true, Ordering::SeqCst);
     let cap = Duration::from_secs(cfg.system.shutdown_cap_s.into());
@@ -356,9 +484,14 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
     }
 
     let mut last_ok = Instant::now();
+    let hotplug = cfg.trigger.on_hotplug.then(|| crate::hotplug::Watch::start(std::path::Path::new("/")));
+    let mut next_hotplug = Instant::now();
     // Epoch key challenge: at most one outstanding, a new one `challenge_interval` after the
     // last correct answer.
     let mut open_challenge: Option<([u8; 32], Instant)> = None;
+    let mut challenge_sent = Instant::now();
+    let mut next_publish = Instant::now();
+    coord.set_link(link.line());
     let mut next_challenge = Instant::now() + cfg.challenge_interval();
     let fire = |r: Reason| {
         monitor.stop();
@@ -397,12 +530,28 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
             log::warn("coordinated shutdown takes too long (system.shutdown_cap_s)");
             return fire(Reason::ShutdownTimeout);
         }
+        if let Some(p) = coord.physical() {
+            let reason = match p {
+                crate::ctl::Physical::Suspend => Reason::Suspend,
+                crate::ctl::Physical::CtrlAltDel => Reason::CtrlAltDel,
+            };
+            log::warn(&format!("{}: triggering", reason.as_str()));
+            return fire(reason);
+        }
         if let Some(r) = trigger.fired() {
-            // The monitor thread fired (timeout); in a dry run we end here.
-            monitor.stop();
-            return Ok(Outcome::Triggered(r));
+            // The monitor thread fired (timeout): wait for the power-off like any caller (for
+            // real it never returns), then end the dry run.
+            return fire(r);
         }
         let now = Instant::now();
+        if let Some(w) = hotplug.as_ref().filter(|_| now >= next_hotplug) {
+            next_hotplug = now + HOTPLUG_POLL;
+            let new = w.new_devices();
+            if !new.is_empty() {
+                log::warn(&format!("device plugged in while armed: {}", new.join(", ")));
+                return fire(Reason::Hotplug);
+            }
+        }
         match open_challenge {
             Some((_, until)) if now >= until => {
                 log::warn("epoch key challenge not answered in time");
@@ -415,6 +564,7 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
                     return fire(link_reason(&e));
                 }
                 open_challenge = Some((c, now + cfg.challenge_timeout()));
+                challenge_sent = now;
             }
             _ => {}
         }
@@ -430,6 +580,11 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
             Message::Telemetry(t) => t,
             Message::Response(sig) => match open_challenge.take() {
                 Some((c, _)) if challenge::verify(&ek, &c, &sig) => {
+                    let rtt = challenge_sent.elapsed().as_millis() as u32;
+                    link.rtt(rtt);
+                    if link.rtt_pinned.is_some_and(|p| rtt > rtt_limit(p)) {
+                        log::warn(&format!("challenge round trip {rtt} ms, pinned {} ms", link.rtt_pinned.unwrap_or(0)));
+                    }
                     next_challenge = Instant::now() + cfg.challenge_interval();
                     continue;
                 }
@@ -457,10 +612,26 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
             }
             DeviceState::Baseline => return fire(Reason::UnexpectedBaseline),
         }
+        let now = Instant::now();
+        if let Err(r) = checks.frame(&t, now) {
+            log::warn(&format!("{}: {}", r.as_str(), host_detail(r, &t)));
+            return fire(r);
+        }
+        link.lag(checks.current_lag_ms(&t, now));
+        if now >= next_publish {
+            next_publish = now + Duration::from_secs(1);
+            coord.set_link(link.line());
+        }
         last_ok = Instant::now();
         monitor.feed();
     } };
     let outcome = armed_loop();
+    std::mem::drop(armed_loop);
+    if cfg.dry_run && matches!(outcome, Ok(Outcome::Triggered(_))) {
+        // Dry run only (for real the machine is off by now): end the session in order, so the
+        // device stops at once and is ready for the next HELLO (tuning re-arms right away).
+        session.close();
+    }
     armed.store(false, Ordering::SeqCst);
     monitor.stop();
     if let Some(w) = &watchdog {
@@ -472,16 +643,77 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
     outcome
 }
 
+fn host_detail(r: Reason, t: &Telemetry) -> String {
+    match r {
+        Reason::MagRange => format!("{:.0} µT", crate::plaus::field_ut(t)),
+        Reason::HostMotion => format!(
+            "frame maxima gyro {} accel {} tilt {} orientation {} magnetic {} above the host's thresholds",
+            t.gyro_max_mrad_s, t.accel_max_mm_s2, t.tilt_max_mdeg, t.orientation_max_mdeg, t.mag_delta_max_cut
+        ),
+        _ => format!("seq {} uptime {} ms", t.seq, t.uptime_ms),
+    }
+}
+
+/// A challenge round trip above twice the pinned one plus 20 ms is reported.
+fn rtt_limit(pinned: u32) -> u32 {
+    pinned.saturating_mul(2).saturating_add(20)
+}
+
+/// The link as `panicorctl control` shows it (control socket `link`).
+#[derive(Default)]
+struct LinkInfo {
+    usb: String,
+    hubs: usize,
+    rtt_last: Option<u32>,
+    rtt_min: Option<u32>,
+    rtt_max: Option<u32>,
+    rtt_pinned: Option<u32>,
+    lag: i64,
+    lag_max: i64,
+}
+
+impl LinkInfo {
+    fn rtt(&mut self, ms: u32) {
+        self.rtt_last = Some(ms);
+        self.rtt_min = Some(self.rtt_min.map_or(ms, |m| m.min(ms)));
+        self.rtt_max = Some(self.rtt_max.map_or(ms, |m| m.max(ms)));
+    }
+
+    fn lag(&mut self, ms: i64) {
+        self.lag = ms;
+        self.lag_max = self.lag_max.max(ms);
+    }
+
+    fn line(&self) -> String {
+        let o = |v: Option<u32>| v.map(|x| x.to_string()).unwrap_or_else(|| "-".into());
+        format!(
+            "hubs={} rtt_last={} rtt_min={} rtt_max={} rtt_pinned={} lag={} lag_max={} usb={}",
+            self.hubs,
+            o(self.rtt_last),
+            o(self.rtt_min),
+            o(self.rtt_max),
+            o(self.rtt_pinned),
+            self.lag,
+            self.lag_max,
+            self.usb.replace(' ', "_")
+        )
+    }
+}
+
+const HOTPLUG_POLL: Duration = Duration::from_millis(250);
+
 const RECORD_SYNC_LIMIT: Duration = Duration::from_secs(2);
 
 /// STATUS: device result, configuration echo, then the device state against the record
 /// (PLAN.md C14). An accepted state is written to the record.
 fn check_status(
     cfg: &Config,
+    role: CaRole,
     record: &mut Record,
     status: Message,
     device_cfg: &panicor_proto::app::Config,
     nonce: &[u8; 16],
+    label_req: [u8; 16],
 ) -> Result<(), ArmError> {
     match status {
         Message::Status(s) if s.result != status_result::OK => {
@@ -501,6 +733,23 @@ fn check_status(
                 s.state.tamper_count,
                 state_flag::describe(s.state.flags)
             ));
+            let missing = state_flag::release_missing(s.state.flags);
+            match (role, missing.is_empty()) {
+                (CaRole::Release, false) => {
+                    let r = format!(
+                        "the dongle is not in the release state (missing: {}); this host's CA is a release CA and \
+                         arms only locked-down dongles",
+                        missing.join(", ")
+                    );
+                    record.log(&cfg.system.record_dir, &format!("refused: {r}"));
+                    return Err(ArmError::Device(r));
+                }
+                (CaRole::Dev, false) => log::warn(&format!(
+                    "development dongle (missing for release: {}): trusted only because this host's CA is a dev CA",
+                    missing.join(", ")
+                )),
+                _ => {}
+            }
             let chain = match record.check(&s, nonce) {
                 Ok(c) => c,
                 Err(r) => {
@@ -508,6 +757,21 @@ fn check_status(
                     return Err(ArmError::Device(r.to_string()));
                 }
             };
+            // The motion sensor's label (PLAN.md C34 #3): another BNO085 or an emulator that
+            // did not copy it shows up here.
+            use panicor_link::record::LabelCheck;
+            match panicor_link::record::check_label(record.sensor_label, label_req, s.sensor_label) {
+                LabelCheck::Match => {}
+                c @ LabelCheck::Mismatch { .. } => {
+                    record.log(&cfg.system.record_dir, &format!("refused: {c}"));
+                    return Err(ArmError::Device(c.to_string()));
+                }
+                c @ LabelCheck::NotWritten => log::warn(&c.to_string()),
+                c @ (LabelCheck::PinNew(l) | LabelCheck::AdoptExisting(l)) => {
+                    log::info(&c.to_string());
+                    record.sensor_label = Some(l);
+                }
+            }
             record.accept(&s.state, chain);
             // Bounded (PLAN.md C17): a hanging disk must not block arming; if the write is
             // lost, the pending nonce on disk still explains this session next time.

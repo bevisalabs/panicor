@@ -60,9 +60,9 @@ Remaining risks:
 
 | Use | Blocks | Note |
 |---|---|---|
-| Secure Boot v2 digest (RSA-3072 signing key) | 1 (up to 3 for key rotation) | put it in **KEY5**: KEY5 (BLOCK9) cannot hold XTS-AES or ECDSA keys on the H2 (hardware quirk, `SOC_EFUSE_BLOCK9_KEY_PURPOSE_QUIRK`) |
-| Flash encryption, XTS-AES-128 | 1 | generated on the chip at the first release boot |
-| Device key, purpose `ECDSA_KEY` | 1 | burnt by the firmware at enrolment, never KEY5 |
+| Device key, purpose `ECDSA_KEY` | 1 | burnt by the firmware at enrolment into the first free block (devkit: KEY0); never KEY5 |
+| Secure Boot v2 digest (RSA-3072 signing key) | 1 (up to 3 for key rotation) | the bootloader takes the first free block at the first secure boot (after an enrolment: KEY1). KEY5 (BLOCK9) is the only block that can *only* take a digest (`SOC_EFUSE_BLOCK9_KEY_PURPOSE_QUIRK`) |
+| Flash encryption, XTS-AES-128 | 1 | generated on the chip at the first secure boot, next free block (devkit: KEY2) |
 | NVS encryption | 0 | keys in the `nvs_keys` partition, protected by flash encryption (`NVS_SEC_KEY_PROTECT_USING_FLASH_ENC`) |
 
 That uses 3 of 6 blocks and leaves room for two more Secure Boot digests.
@@ -96,62 +96,95 @@ the eFuse key (`PLAN.md` C0b) before re-enrolment.
 |---|---|
 | `SECURE_BOOT_V2_ENABLED`, `SECURE_SIGNED_APPS_RSA_SCHEME` | RSA-3072 (PSS) signature check of bootloader and app. ESP-IDF 5.5 marks ECDSA-based Secure Boot on the H2 as insecure (`SECURE_BOOT_V2_ECDSA_INSECURE`: a hardware erratum, some inputs are not verified correctly) and offers it only as a forced insecure option, so RSA it is. This key only signs firmware images; the TLS device key stays P-256 |
 | `SECURE_BOOT_BUILD_SIGNED_BINARIES=n` | images are signed offline; the signing key never needs to be on the build machine |
-| `SECURE_BOOT_ENABLE_AGGRESSIVE_KEY_REVOKE` | a failed signature check with one key revokes it |
+| no `SECURE_BOOT_ENABLE_AGGRESSIVE_KEY_REVOKE` | with it, one failed signature check would revoke that key for good (C30: the board must stay updatable) |
+| no `SECURE_BOOT_ALLOW_UNUSED_DIGEST_SLOTS` | the first boot burns one digest per bootloader signature (primary, and the backup key if `PANICOR_SIGNING_KEY_BACKUP` is set) and revokes the unused slots: nobody can add a key later, and a revoked slot never comes back |
 | `SECURE_FLASH_ENC_ENABLED`, `SECURE_FLASH_ENCRYPTION_MODE_RELEASE` | XTS-AES-128 flash encryption (the H2's only mode) with a key generated on the chip, never readable; release mode also disables plaintext reflashing |
 | `SECURE_BOOT_ALLOW_JTAG` off (default) | the bootloader permanently disables JTAG on the first secure boot, including the JTAG part of USB-Serial-JTAG. The USB serial part stays, because it carries the panicor link (VERIFY that it remains usable) |
 | `NVS_ENCRYPTION` with `NVS_SEC_KEY_PROTECT_USING_FLASH_ENC` | provisioning data (certificates, host pin, committed flag, public key) encrypted with keys in the `nvs_keys` partition |
-| `SECURE_ENABLE_SECURE_ROM_DL_MODE` | ROM download mode only accepts a restricted command set (no flash or eFuse readout) |
+| `SECURE_DISABLE_ROM_DL_MODE` | ROM download mode permanently off (C30): no RAM loading, no flash access, no eFuse access, also no read-only check. Burnt on the first boot; the firmware reports the burnt eFuses in INFO instead (C30b) |
+| `BOOTLOADER_APP_ANTI_ROLLBACK`, secure version 1 | as in the development configuration (one numbering for all boards) |
+| `PANICOR_TAMPER_EFUSE_MARKER` on, except on devkits | `sdkconfig.defaults.devkit` comes last and switches it off: the devkit "mesh" is a GPIO13–GPIO14 wire, a loose wire would mark the die for good |
 | `PANICOR_KEYSTORE_EFUSE_ECDSA` (default on the H2) → `MBEDTLS_HARDWARE_ECDSA_SIGN` | TLS signs through the eFuse key; also in development builds |
 | `ESP_SYSTEM_PANIC_SILENT_REBOOT`, log level WARN | less information on the UART pins |
 
 After the release image is flashed and booted once, the firmware can no longer be replaced
-with plaintext images. Updates would need signed images *and* pre-encrypted flashing, which
-this project does not implement: treat a released dongle as final.
+with plaintext images. Updates go over the authenticated panicor link instead
+(`panicor-provision update`, PLAN.md C29): the image must be signed with the project key
+(checked by `esp_ota_end` against the burnt digest), its secure version must not be below the
+running one or the eFuse (anti-rollback), and it is written through the flash encryption by
+the device itself. A new image boots "pending verify" and stays only after an accepted
+session within 60 s; a reset before that rolls back (verified on the devkit 2026-11-29).
 
-## Procedure (not executed by any script)
+## Secure configurations and `firmware/tools/secure.sh`
 
-Each step that burns eFuses or locks something needs your explicit decision. Order:
+| File | For |
+|---|---|
+| `sdkconfig.defaults.secure-dev` | development mode: Secure Boot v2, flash encryption *development*, NVS encryption, anti-rollback; JTAG, unused digest slots and plaintext ROM download (with encrypted writes) kept; eFuse tamper marker off |
+| `sdkconfig.defaults.release` | release: as above, but flash encryption release, ROM download mode off, digest slots revoked, JTAG off, tamper marker on (not on devkits) |
 
-1. **Signing key** (on an offline machine, keep a backup; the file name is gitignored):
-   ```
-   espsecure.py generate_signing_key --version 2 --scheme rsa3072 secure_boot_signing_key.pem
-   ```
-2. **Build** the release configuration:
-   ```
-   cd firmware
-   idf.py -B build-release -D SDKCONFIG=build-release/sdkconfig \
-          -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.release" build
-   ```
-3. **Sign** bootloader and app (offline machine):
-   ```
-   espsecure.py sign_data --version 2 --keyfile secure_boot_signing_key.pem \
-       --output bootloader-signed.bin build-release/bootloader/bootloader.bin
-   espsecure.py sign_data --version 2 --keyfile secure_boot_signing_key.pem \
-       --output panicor-signed.bin build-release/panicor.bin
-   ```
-4. **Flash** (device in ROM download mode). Take the offsets from `build-release/flash_args`:
-   ```
-   esptool.py --chip esp32h2 write_flash 0x0 bootloader-signed.bin \
-       <partition table offset> build-release/partition_table/partition-table.bin \
-       <app offset> panicor-signed.bin
-   ```
-5. **First boot — irreversible.** The bootloader:
-   - burns the Secure Boot key digest;
-   - generates the flash encryption key and encrypts the flash in place;
-   - disables JTAG;
-   - enables secure download mode.
+`firmware/tools/secure.sh` (settings in the gitignored `firmware/secure.env`, template
+`secure.env.example`; one file per board via `PANICOR_ENV`) is the development tool:
+`keygen`, `build dev|release`, `sign dev`, `efuse-check` (read-only, then resets the chip into
+the app: `espefuse.py` alone leaves it in the ROM download mode), `flash-first dev` (checks
+that the chip is still unsecured, refuses a chip with another serial, lists what the first
+boot burns, needs the typed word `burn`, shows the eFuses before/after), `update dev|release`
+(signed image over the link) and `export release DIR` (the unsigned release image set with
+`flash.txt` and `SHA256SUMS`). `build` always starts from the committed defaults. Release
+boards are never flashed with it: their host prepares them (below).
 
-   Do not unplug during this boot.
-6. **Enrol — irreversible.**
-   ```
-   panicor-provision enroll --dir /etc/panicor --port /dev/panicor --burn-ecdsa-key
-   ```
-   The firmware generates the P-256 key, burns it into a free key block (not KEY5) and keeps
-   only the public key. `COMMIT` then makes provisioning final.
-7. **Verify**:
-   - `panicor-provision info` reports "Committed (provisioning locked)";
-   - `espefuse.py summary` (in secure download mode) shows the burnt security eFuses and one
-     read-protected `ECDSA_KEY` block.
+## Release procedure for a blank board (PLAN.md C30b)
+
+Each host owns its dongle: its own CA (role `release`, named after the host), its own Secure
+Boot signing key and an offline backup key. The project only ships the unsigned release
+image set. Everything runs from `panicorctl control` (section Device) or by hand:
+
+```mermaid
+flowchart TD
+  A["project: secure.sh build release + export release DIR<br/>(unsigned image set, flash.txt)"] --> B
+  B["host: init (CA 'panicor CA &lt;host&gt;', role release)"] --> C["signing-key: host key + backup key on a stick"]
+  C --> D["prepare: eFuses read-only (must be blank), sign (bootloader with both keys),<br/>typed 'burn', flash"]
+  D --> E["first boot burns: Secure Boot (DIGEST0 host, DIGEST1 backup, slot 2 revoked),<br/>flash encryption release, JTAG off, ROM download mode off"]
+  E --> F["INFO security report: release state yes"]
+  F --> G["enrol (burns the device key, KEY3); release CA checks the report"]
+  G --> H["panicord arms only while STATUS shows the release flags"]
+```
+
+```
+panicor-provision init        --dir /etc/panicor                 # CA named after the host, role release
+panicor-provision signing-key --dir /etc/panicor --backup /media/STICK/panicor-backup-key.pem
+panicor-provision prepare     --dir /etc/panicor --port /dev/ttyACM0 --backup /media/STICK/panicor-backup-key.pem \
+                              --images /usr/share/panicor/firmware
+panicor-provision enroll      --dir /etc/panicor --port /dev/ttyACM0 --burn-ecdsa-key
+```
+
+Needs on the host: the esptool package (`esptool`, `espefuse`, `espsecure`) for `prepare` only;
+no ESP-IDF. Key blocks afterwards: KEY0 host digest, KEY1 backup digest, KEY2 flash encryption,
+KEY3 device key, KEY4 free, KEY5 digest only; digest slot 2 revoked.
+
+What stays possible: signed updates over the authenticated session (with the host key or the
+backup key), the INFO security report before enrolment, the STATUS flags. What is gone:
+esptool/espefuse, JTAG, plaintext or manually encrypted flashing, a third signing key.
+
+## Bootloader update (PLAN.md C30c)
+
+The bootloader can be replaced over the link (update mode, `UPDATE_BEGIN_BOOTLOADER`), from
+`panicorctl control` (Device -> "Update the dongle's bootloader") or
+`panicor-provision update-bootloader`. What protects it:
+
+- only a bootloader signed with a key whose digest is burnt runs (the ROM checks it at every
+  boot; the dongle checks it before copying);
+- the host signs it with its key **and** the backup key and refuses images with fewer
+  signatures than the dongle trusts keys (`secure_boot_digests.txt`): after a revocation of
+  slot 0 the bootloader still verifies with the backup key;
+- never older: the dongle refuses a version below the running one, the host one below the
+  version it installed (device record `bootloader_version`);
+- only while the running app is confirmed (the passive app slot is the staging area; the
+  previous app image is gone afterwards).
+
+Risk, accepted: the H2 has no recovery bootloader in ROM and no bootloader anti-rollback
+(ESP-IDF 5.5.6 `soc_caps.h`). A power loss during the copy (about 0.5 s) leaves a release
+board unbootable for good; a development board can be reflashed over USB. The ESP32-C5 has a
+recovery bootloader (relevant for TODO.md "C6 instead of the H2").
 
 ## Host side
 
@@ -227,8 +260,13 @@ the power cut, without decay.
   systemd 262 passes nothing, from PID 1's command line (`systemd-shutdown VERB`).
 - Caught paths while armed: logind block inhibitor (root's interactive `systemctl reboot` and
   the desktop are refused with a pointer to panicorctl), the power button (panicord reads the
-  input device, logind leaves it alone), Ctrl-Alt-Del (`ctrl-alt-del.target` runs
-  `panicorctl ctrl-alt-del`: armed = power-off, otherwise reboot; `CtrlAltDelBurstAction=none`).
+  input device, logind leaves it alone; every press triggers, C37: an ACPI button reports
+  press and release together, so a tap and a hold, which ends in the controller's power cut
+  after ~4 s with the keys in RAM, cannot be told apart), suspend (blocked by
+  default, the lid switch respects the block through the package's logind drop-in, a suspend
+  that ignores the block triggers through the systemd-sleep hook; C36), Ctrl-Alt-Del (`ctrl-alt-del.target` runs
+  `panicorctl ctrl-alt-del`: armed = trigger, C37, otherwise reboot; `CtrlAltDelBurstAction=none`).
+  While armed the coordinated power-off is only `panicorctl poweroff` / `reboot` (root).
   Not catchable: Alt+SysRq+B (`--check` warns if `kernel.sysrq` allows it; Debian's default
   438 does).
 - RAM after the shutdown with the hook installed (`ramdump-exp.sh`, PKG=1), Debian and Arch:
@@ -243,7 +281,7 @@ the power cut, without decay.
 - Tested in the VMs (`vmtest.sh NAME --coord`, 43/43 on both): coordinated reboot and power-off with a
   workload service (stopped in order, data written right before intact, no fsck errors,
   re-armed after the boot), motion during the shutdown, the PID 1 bypass, power button,
-  Ctrl-Alt-Del armed and not armed, the cap, the hook without panicord, removal while armed,
+  Ctrl-Alt-Del armed (trigger) and not armed, the cap, the hook without panicord, removal while armed,
   purge and reinstall.
 
 ### Emptying the page cache in the trigger (PLAN.md C24, C26: implemented, `trigger.drop_cache`)

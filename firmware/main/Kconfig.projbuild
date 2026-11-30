@@ -50,6 +50,47 @@ menu "panicor"
         range 20 5000
         default 200
 
+    config PANICOR_BROWNOUT_SLEEP
+        bool "Ride out supply dips in deep sleep"
+        default n
+        help
+            PLAN.md C35: a host reboot dips VBUS; the chip makes a power-on reset at low
+            voltage, samples the boot straps as "USB download" (disabled by eFuse) and
+            restarts in the ROM until the next real power-up. With this option the brownout
+            interrupt puts the chip into deep sleep instead of restarting: microamps instead of
+            milliamps, so the supply capacitors may bridge the dip, and the deep-sleep wake
+            (PANICOR_BROWNOUT_SLEEP_MS later) is no power-on reset. Combine with the highest
+            brownout level (ESP_BROWNOUT_DET_LVL_SEL_7, 2.94 V) for the earliest reaction.
+            On in release builds (sdkconfig.defaults.release).
+
+    config PANICOR_BROWNOUT_SLEEP_MS
+        int "Deep sleep after a brownout (ms)"
+        depends on PANICOR_BROWNOUT_SLEEP
+        range 50 10000
+        default 500
+
+    config PANICOR_USB_DIAG
+        bool "USB link diagnosis on the console (warnings)"
+        default n
+        help
+            Diagnosis builds only (PLAN.md C35: the dongle goes deaf after a warm host
+            reboot): every connect/disconnect the firmware sees, and every 5 s the byte
+            counters, the stream buffer and the USB-Serial-JTAG FIFO and interrupt state, as
+            warnings on UART0 (and to the host in sessions). Build with
+            PANICOR_EXTRA_DEFAULTS=sdkconfig.defaults.usbdiag.
+
+    config PANICOR_SWITCH_GPIO
+        int "Switch loop GPIO (-1: none)"
+        depends on IDF_TARGET_ESP32H2
+        range -1 27
+        default 11
+        help
+            Normally-closed switches in series from this GPIO to GND (PLAN.md C34): the
+            internal pull-up makes an open switch or a cut wire read high, which counts as
+            motion when the host enables the switch loop (CONFIG input bit 0). The PCB brings
+            IO11 to the connector J2 through R12. On a devkit choose a GPIO the board brings
+            out; it must not be the BNO085 NRST GPIO.
+
     config PANICOR_DEVKIT_BNO_RST_GPIO
         int "BNO085 NRST GPIO on an ESP32-H2 devkit (-1: none, PCB)"
         depends on IDF_TARGET_ESP32H2

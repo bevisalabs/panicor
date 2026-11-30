@@ -196,3 +196,18 @@ esp_err_t bno08x_enable_report(bno08x_t *b, uint8_t report_id, uint32_t interval
 {
     return to_esp(bnoc_enable_report(&b->core, report_id, interval_us));
 }
+
+esp_err_t bno08x_frs_read(bno08x_t *b, uint16_t type, uint32_t *words, size_t cap, size_t *n)
+{
+    return to_esp(bnoc_frs_read(&b->core, type, words, cap, n));
+}
+
+esp_err_t bno08x_frs_write(bno08x_t *b, uint16_t type, const uint32_t *words, size_t n)
+{
+    return to_esp(bnoc_frs_write(&b->core, type, words, n));
+}
+
+int bno08x_frs_status(bno08x_t *b)
+{
+    return b->core.last_frs_status;
+}

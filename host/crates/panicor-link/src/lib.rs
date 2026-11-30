@@ -2,9 +2,12 @@
 
 pub mod challenge;
 pub mod framed;
+pub mod fsutil;
 pub mod ids;
 pub mod record;
+pub mod role;
 pub mod serial;
+pub mod usbpath;
 pub mod session;
 pub mod tls;
 

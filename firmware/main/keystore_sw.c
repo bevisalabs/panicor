@@ -1,6 +1,6 @@
 /* Development backend: the private scalar lives in NVS. Extractable with physical access
  * unless flash + NVS encryption are on, and even then by anyone who can run code on the chip.
- * Do not use for a deployed device. */
+ * Do not use for a deployed device. PSA: the scalar is imported for each use. */
 #include "sdkconfig.h"
 
 #if CONFIG_PANICOR_KEYSTORE_SOFTWARE
@@ -11,22 +11,10 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "keystore.h"
-#include "mbedtls/ecp.h"
 #include "mbedtls/platform_util.h"
-#include "rng.h"
 #include "store.h"
 
 static const char *TAG = "ks-sw";
-
-/* SEC1 ECPrivateKey for prime256v1 without the optional public key; mbedTLS derives it. */
-static const uint8_t SEC1_HEAD[] = {0x30, 0x31, 0x02, 0x01, 0x01, 0x04, 0x20};
-static const uint8_t SEC1_TAIL[] = {0xa0, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07};
-#define SEC1_LEN (sizeof(SEC1_HEAD) + 32 + sizeof(SEC1_TAIL))
-
-/* SubjectPublicKeyInfo prefix for an uncompressed P-256 point. */
-static const uint8_t SPKI_P256_PREFIX[] = {0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48,
-                                           0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48,
-                                           0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00};
 
 esp_err_t ks_init(void)
 {
@@ -59,62 +47,64 @@ void ks_serial(uint8_t out[KS_SERIAL_LEN])
     }
 }
 
-static esp_err_t load_pk(mbedtls_pk_context *pk)
+/* The stored scalar as a volatile PSA key; destroy after use. */
+static esp_err_t load(mbedtls_svc_key_id_t *id)
 {
-    uint8_t der[SEC1_LEN];
-    memcpy(der, SEC1_HEAD, sizeof(SEC1_HEAD));
-    esp_err_t err = store_get_sw_key(der + sizeof(SEC1_HEAD));
+    uint8_t d[32];
+    esp_err_t err = store_get_sw_key(d);
     if (err == ESP_OK) {
-        memcpy(der + sizeof(SEC1_HEAD) + 32, SEC1_TAIL, sizeof(SEC1_TAIL));
-        int r = mbedtls_pk_parse_key(pk, der, sizeof(der), NULL, 0, rng_mbedtls, NULL);
-        err = r == 0 ? ESP_OK : ESP_FAIL;
+        psa_key_attributes_t a;
+        pc_p256_attributes(&a, false);
+        err = psa_import_key(&a, d, sizeof(d), id) == PSA_SUCCESS ? ESP_OK : ESP_FAIL;
+        psa_reset_key_attributes(&a);
     }
-    mbedtls_platform_zeroize(der, sizeof(der));
+    mbedtls_platform_zeroize(d, sizeof(d));
     return err;
-}
-
-static esp_err_t public_of(mbedtls_pk_context *pk, uint8_t pub[KS_PUBKEY_LEN])
-{
-    uint8_t buf[sizeof(SPKI_P256_PREFIX) + KS_PUBKEY_LEN];
-    int n = mbedtls_pk_write_pubkey_der(pk, buf, sizeof(buf));
-    ESP_RETURN_ON_FALSE(n == (int)sizeof(buf) && memcmp(buf, SPKI_P256_PREFIX, sizeof(SPKI_P256_PREFIX)) == 0,
-                        ESP_FAIL, TAG, "unexpected public key encoding");
-    memcpy(pub, buf + sizeof(SPKI_P256_PREFIX), KS_PUBKEY_LEN);
-    return ESP_OK;
 }
 
 esp_err_t ks_public_key(uint8_t pub[KS_PUBKEY_LEN])
 {
-    mbedtls_pk_context pk;
-    mbedtls_pk_init(&pk);
-    esp_err_t err = load_pk(&pk);
-    if (err == ESP_OK) {
-        err = public_of(&pk, pub);
-    }
-    mbedtls_pk_free(&pk);
-    return err;
+    mbedtls_svc_key_id_t id = MBEDTLS_SVC_KEY_ID_INIT;
+    ESP_RETURN_ON_ERROR(load(&id), TAG, "no key");
+    size_t n = 0;
+    psa_status_t st = psa_export_public_key(id, pub, KS_PUBKEY_LEN, &n);
+    psa_destroy_key(id);
+    return st == PSA_SUCCESS && n == KS_PUBKEY_LEN ? ESP_OK : ESP_FAIL;
 }
 
 esp_err_t ks_generate(uint8_t pub[KS_PUBKEY_LEN])
 {
-    mbedtls_ecp_keypair kp;
-    mbedtls_ecp_keypair_init(&kp);
+    psa_key_attributes_t a;
+    pc_p256_attributes(&a, true);
+    mbedtls_svc_key_id_t id = MBEDTLS_SVC_KEY_ID_INIT;
     uint8_t d[32];
-    size_t dlen = 0;
-    int r = mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, &kp, rng_mbedtls, NULL);
-    if (r == 0) {
-        r = mbedtls_ecp_write_key_ext(&kp, &dlen, d, sizeof(d));
+    size_t n = 0;
+    esp_err_t err = ESP_FAIL;
+    if (psa_generate_key(&a, &id) == PSA_SUCCESS && psa_export_key(id, d, sizeof(d), &n) == PSA_SUCCESS &&
+        n == sizeof(d)) {
+        err = store_set_sw_key(d);
     }
-    mbedtls_ecp_keypair_free(&kp);
-    esp_err_t err = (r == 0 && dlen == sizeof(d)) ? store_set_sw_key(d) : ESP_FAIL;
+    psa_destroy_key(id);
+    psa_reset_key_attributes(&a);
     mbedtls_platform_zeroize(d, sizeof(d));
-    ESP_RETURN_ON_ERROR(err, TAG, "generate/store key (%d)", r);
+    ESP_RETURN_ON_ERROR(err, TAG, "generate/store key");
     return ks_public_key(pub);
 }
 
-esp_err_t ks_tls_key(mbedtls_pk_context *pk)
+esp_err_t ks_adopt_public_key(const uint8_t pub[KS_PUBKEY_LEN])
 {
-    return load_pk(pk);
+    (void)pub;
+    return ESP_ERR_INVALID_STATE; /* the software key always knows its public key */
+}
+
+esp_err_t ks_sign_hash(const uint8_t hash[32], uint8_t sig[PC_P256_SIG_LEN])
+{
+    mbedtls_svc_key_id_t id = MBEDTLS_SVC_KEY_ID_INIT;
+    ESP_RETURN_ON_ERROR(load(&id), TAG, "no key");
+    size_t n = 0;
+    psa_status_t st = psa_sign_hash(id, PSA_ALG_ECDSA(PSA_ALG_SHA_256), hash, 32, sig, PC_P256_SIG_LEN, &n);
+    psa_destroy_key(id);
+    return st == PSA_SUCCESS && n == PC_P256_SIG_LEN ? ESP_OK : ESP_FAIL;
 }
 
 #endif

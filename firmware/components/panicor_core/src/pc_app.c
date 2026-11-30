@@ -1,4 +1,5 @@
 #include "pc_app.h"
+#include "pc_link.h"
 
 #include <string.h>
 
@@ -47,7 +48,7 @@ bool pc_config_valid(const pc_config_t *c)
         return false;
     }
     return in_range(c->debounce_samples, 1, 1000) && in_range(c->baseline_samples, 1, 1000) &&
-           in_range(c->sensor_timeout_ms, 10, 10000);
+           in_range(c->sensor_timeout_ms, 10, 10000) && (c->inputs & ~(uint32_t)PC_INPUT_ALL) == 0;
 }
 
 void pc_config_encode(const pc_config_t *c, uint8_t b[PC_CONFIG_LEN])
@@ -63,6 +64,8 @@ void pc_config_encode(const pc_config_t *c, uint8_t b[PC_CONFIG_LEN])
     w32(b + 24, c->sensor_timeout_ms);
     w32(b + 28, c->mag_delta_cut);
     memcpy(b + 32, c->nonce, PC_NONCE_LEN);
+    w32(b + 48, c->inputs);
+    memcpy(b + 52, c->sensor_label, PC_LABEL_LEN);
 }
 
 void pc_config_decode(const uint8_t b[PC_CONFIG_LEN], pc_config_t *c)
@@ -78,6 +81,8 @@ void pc_config_decode(const uint8_t b[PC_CONFIG_LEN], pc_config_t *c)
     c->sensor_timeout_ms = r32(b + 24);
     c->mag_delta_cut = r32(b + 28);
     memcpy(c->nonce, b + 32, PC_NONCE_LEN);
+    c->inputs = r32(b + 48);
+    memcpy(c->sensor_label, b + 52, PC_LABEL_LEN);
 }
 
 void pc_status_encode(const pc_status_t *s, uint8_t b[PC_STATUS_LEN])
@@ -95,6 +100,7 @@ void pc_status_encode(const pc_status_t *s, uint8_t b[PC_STATUS_LEN])
     for (int i = 0; i < PC_RECENT_BOOTS; i++) {
         w32(o + 16 + PC_CHAIN_LEN + 4 * i, s->recent_boots[i]);
     }
+    memcpy(o + 16 + PC_CHAIN_LEN + 4 * PC_RECENT_BOOTS, s->sensor_label, PC_LABEL_LEN);
 }
 
 void pc_telemetry_encode(const pc_telemetry_t *t, uint8_t b[PC_TELEMETRY_LEN])
@@ -172,6 +178,57 @@ size_t pc_msg_response(const uint8_t *sig, size_t sig_len, uint8_t out[2 + PC_RE
     return 2 + PC_RESPONSE_LEN;
 }
 
+size_t pc_msg_update_ack(uint8_t stage, uint8_t status, uint32_t offset, uint8_t out[2 + PC_UPDATE_ACK_LEN])
+{
+    out[0] = PC_MSG_UPDATE_ACK;
+    out[1] = PC_UPDATE_ACK_LEN;
+    out[2] = stage;
+    out[3] = status;
+    out[4] = 0;
+    out[5] = 0;
+    w32(out + 6, offset);
+    return 2 + PC_UPDATE_ACK_LEN;
+}
+
+size_t pc_msg_update_state(const pc_update_state_t *s, uint8_t out[2 + PC_UPDATE_STATE_LEN])
+{
+    uint8_t *b = out + 2;
+    memset(out, 0, 2 + PC_UPDATE_STATE_LEN);
+    out[0] = PC_MSG_UPDATE_STATE;
+    out[1] = PC_UPDATE_STATE_LEN;
+    w32(b, PC_UPDATE_PROTOCOL_VERSION);
+    memcpy(b + 4, s->version, 31); /* keep a terminating NUL */
+    memcpy(b + 36, s->project, 31);
+    w32(b + 68, s->app_secure_version);
+    w32(b + 72, s->efuse_secure_version);
+    w32(b + 76, s->bootloader_version);
+    b[80] = s->pending ? 1 : 0;
+    b[81] = s->self_check_ok ? 1 : 0;
+    b[82] = (uint8_t)s->flags;
+    b[83] = (uint8_t)(s->flags >> 8);
+    w32(b + 84, s->boot_count);
+    w32(b + 88, s->session_count);
+    w32(b + 92, s->tamper_count);
+    memcpy(b + 96, s->chain, 32);
+    return 2 + PC_UPDATE_STATE_LEN;
+}
+
+size_t pc_msg_log(const pc_log_t *l, uint8_t out[2 + PC_LOG_LEN])
+{
+    uint8_t *b = out + 2;
+    memset(out, 0, 2 + PC_LOG_LEN);
+    size_t n = l->len > PC_LOG_TEXT ? PC_LOG_TEXT : l->len;
+    out[0] = PC_MSG_LOG;
+    out[1] = PC_LOG_LEN;
+    w32(b, l->seq);
+    b[4] = (uint8_t)l->dropped;
+    b[5] = (uint8_t)(l->dropped >> 8);
+    b[6] = l->level;
+    b[7] = (uint8_t)n;
+    memcpy(b + 8, l->text, n);
+    return 2 + PC_LOG_LEN;
+}
+
 static size_t host_msg_len(uint8_t type)
 {
     switch (type) {
@@ -179,8 +236,67 @@ static size_t host_msg_len(uint8_t type)
         return PC_CONFIG_LEN;
     case PC_MSG_CHALLENGE:
         return PC_CHALLENGE_LEN;
+    case PC_MSG_UPDATE_BEGIN:
+    case PC_MSG_UPDATE_BEGIN_BOOTLOADER:
+        return PC_UPDATE_BEGIN_LEN;
+    case PC_MSG_UPDATE_DATA:
+        return PC_UPDATE_DATA_LEN;
+    case PC_MSG_UPDATE_END:
+        return PC_UPDATE_END_LEN;
+    case PC_MSG_UPDATE_QUERY:
+        return PC_UPDATE_QUERY_LEN;
+    case PC_MSG_UPDATE_CONFIRM:
+        return PC_UPDATE_CONFIRM_LEN;
     default:
         return 0;
+    }
+}
+
+static bool all_zero(const uint8_t *p, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        if (p[i] != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* One complete host message (type, len checked): decode it, strict about padding. */
+static pc_msg_rx_result_t decode_host(const uint8_t *m, pc_host_msg_t *out)
+{
+    const uint8_t *b = m + 2;
+    switch (m[0]) {
+    case PC_MSG_CONFIG:
+        pc_config_decode(b, &out->config);
+        return PC_MSG_RX_CONFIG;
+    case PC_MSG_CHALLENGE:
+        memcpy(out->challenge, b, PC_CHALLENGE_LEN);
+        return PC_MSG_RX_CHALLENGE;
+    case PC_MSG_UPDATE_BEGIN:
+    case PC_MSG_UPDATE_BEGIN_BOOTLOADER:
+        out->begin.size = r32(b);
+        out->begin.secure_version = r32(b + 4);
+        memcpy(out->begin.sha256, b + 8, 32);
+        return m[0] == PC_MSG_UPDATE_BEGIN ? PC_MSG_RX_UPDATE_BEGIN : PC_MSG_RX_UPDATE_BEGIN_BOOTLOADER;
+    case PC_MSG_UPDATE_DATA: {
+        uint16_t n = r16(b + 4);
+        if (n == 0 || n > PC_UPDATE_CHUNK || b[6] != 0 || b[7] != 0 || !all_zero(b + 8 + n, PC_UPDATE_CHUNK - n)) {
+            return PC_MSG_RX_ERROR;
+        }
+        out->data.offset = r32(b);
+        out->data.len = n;
+        memcpy(out->data.data, b + 8, n);
+        return PC_MSG_RX_UPDATE_DATA;
+    }
+    case PC_MSG_UPDATE_END:
+        return all_zero(b, PC_UPDATE_END_LEN) ? PC_MSG_RX_UPDATE_END : PC_MSG_RX_ERROR;
+    case PC_MSG_UPDATE_QUERY:
+        return all_zero(b, PC_UPDATE_QUERY_LEN) ? PC_MSG_RX_UPDATE_QUERY : PC_MSG_RX_ERROR;
+    case PC_MSG_UPDATE_CONFIRM:
+        return all_zero(b, PC_UPDATE_CONFIRM_LEN) ? PC_MSG_RX_UPDATE_CONFIRM : PC_MSG_RX_ERROR;
+    default:
+        return PC_MSG_RX_ERROR;
     }
 }
 
@@ -204,14 +320,7 @@ pc_msg_rx_result_t pc_msg_rx_push(pc_msg_rx_t *rx, const uint8_t *data, size_t l
             return PC_MSG_RX_ERROR;
         }
         if (rx->have == 2 + want) {
-            pc_msg_rx_result_t res;
-            if (rx->buf[0] == PC_MSG_CONFIG) {
-                pc_config_decode(rx->buf + 2, &out->config);
-                res = PC_MSG_RX_CONFIG;
-            } else {
-                memcpy(out->challenge, rx->buf + 2, PC_CHALLENGE_LEN);
-                res = PC_MSG_RX_CHALLENGE;
-            }
+            pc_msg_rx_result_t res = decode_host(rx->buf, out);
             rx->have = 0;
             *consumed = i;
             return res;

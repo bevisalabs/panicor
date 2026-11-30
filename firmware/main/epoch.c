@@ -6,9 +6,10 @@
 #include "esp_check.h"
 #include "esp_log.h"
 #include "keystore.h"
-#include "mbedtls/ecp.h"
+#include "mbedtls/asn1.h"
 #include "mbedtls/oid.h"
-#include "mbedtls/sha256.h"
+#include "mbedtls/platform_util.h"
+#include "pcrypto.h"
 #include "rng.h"
 #include "store.h"
 
@@ -24,7 +25,7 @@ esp_err_t epoch_identity(uint8_t id[32])
 {
     uint8_t pub[KS_PUBKEY_LEN];
     ESP_RETURN_ON_ERROR(ks_public_key(pub), TAG, "public key");
-    return mbedtls_sha256(pub, sizeof(pub), id, 0) == 0 ? ESP_OK : ESP_FAIL;
+    return pc_sha256(pub, sizeof(pub), id);
 }
 
 static void id16(const uint8_t id[32], char out[17])
@@ -34,31 +35,30 @@ static void id16(const uint8_t id[32], char out[17])
     }
 }
 
-/* The IK public key as a (public-only) pk context: the eFuse key cannot export it. */
+/* The IK public key as a public-only pk context (the eFuse key cannot export it itself). */
 static int ik_public(mbedtls_pk_context *pk)
 {
     uint8_t pub[KS_PUBKEY_LEN];
     if (ks_public_key(pub) != ESP_OK) {
         return -1;
     }
-    int r = mbedtls_pk_setup(pk, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY));
-    if (r != 0) {
-        return r;
-    }
-    mbedtls_ecp_keypair *kp = mbedtls_pk_ec(*pk);
-    r = mbedtls_ecp_group_load(&kp->MBEDTLS_PRIVATE(grp), MBEDTLS_ECP_DP_SECP256R1);
-    if (r != 0) {
-        return r;
-    }
-    return mbedtls_ecp_point_read_binary(&kp->MBEDTLS_PRIVATE(grp), &kp->MBEDTLS_PRIVATE(Q), pub, sizeof(pub));
+    psa_key_attributes_t a = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&a, PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1));
+    psa_set_key_bits(&a, 256);
+    psa_set_key_usage_flags(&a, PSA_KEY_USAGE_VERIFY_HASH | PSA_KEY_USAGE_EXPORT);
+    psa_set_key_algorithm(&a, PSA_ALG_ECDSA(PSA_ALG_SHA_256));
+    mbedtls_svc_key_id_t id = MBEDTLS_SVC_KEY_ID_INIT;
+    int r = psa_import_key(&a, pub, sizeof(pub), &id) == PSA_SUCCESS ? mbedtls_pk_copy_public_from_psa(id, pk) : -1;
+    psa_destroy_key(id);
+    psa_reset_key_attributes(&a);
+    return r;
 }
 
 static int random_serial(mbedtls_x509write_cert *crt)
 {
     uint8_t serial[16];
-    int r = rng_mbedtls(NULL, serial, sizeof(serial));
-    if (r != 0) {
-        return r;
+    if (rng_fill(serial, sizeof(serial)) != ESP_OK) {
+        return -1;
     }
     serial[0] = (serial[0] & 0x7f) | 0x01; /* positive, no leading zero */
     return mbedtls_x509write_crt_set_serial_raw(crt, serial, sizeof(serial));
@@ -85,28 +85,135 @@ static size_t name_constraints(const char *name, uint8_t *out, size_t cap)
     return total;
 }
 
-/* Write a certificate signed by IK; stores the DER into `blob`. */
+/* DER length octets for `n` (n < 64 KB). */
+static size_t der_len(uint8_t *p, size_t n)
+{
+    if (n < 0x80) {
+        p[0] = (uint8_t)n;
+        return 1;
+    }
+    if (n < 0x100) {
+        p[0] = 0x81;
+        p[1] = (uint8_t)n;
+        return 2;
+    }
+    p[0] = 0x82;
+    p[1] = (uint8_t)(n >> 8);
+    p[2] = (uint8_t)n;
+    return 3;
+}
+
+/* Write a certificate signed by IK; stores the DER into `blob`.
+ *
+ * mbedTLS writes the certificate with a throwaway issuer key; its TBSCertificate and
+ * signatureAlgorithm (ecdsa-with-SHA256, the same for every P-256 issuer) are kept, and
+ * the signature is replaced by IK's over SHA-256(TBSCertificate). The eFuse key on the H2 can
+ * be used through PSA only for signing (no public key export), which mbedTLS's pk layer
+ * needs for an issuer key. The result is checked against IK's public key before it is
+ * stored. */
 static esp_err_t issue(mbedtls_x509write_cert *crt, store_blob_t blob)
 {
-    mbedtls_pk_context ik;
-    mbedtls_pk_init(&ik);
-    static uint8_t buf[CERT_BUF];
+    static uint8_t buf[CERT_BUF], out[CERT_BUF];
+    mbedtls_pk_context tmp;
+    mbedtls_pk_init(&tmp);
+    psa_key_attributes_t a;
+    pc_p256_attributes(&a, false);
+    mbedtls_svc_key_id_t tmp_id = MBEDTLS_SVC_KEY_ID_INIT;
     esp_err_t err = ESP_FAIL;
-    if (ks_tls_key(&ik) != ESP_OK) {
+    if (psa_generate_key(&a, &tmp_id) != PSA_SUCCESS || mbedtls_pk_wrap_psa(&tmp, tmp_id) != 0) {
         goto out;
     }
-    mbedtls_x509write_crt_set_issuer_key(crt, &ik);
-    /* The signature uses the IK (eFuse: the ECDSA peripheral, via the wrapped mbedTLS
-     * signer; VERIFY on hardware, docs/hardware-tests.md 4.1). */
-    int n = mbedtls_x509write_crt_der(crt, buf, sizeof(buf), rng_mbedtls, NULL);
-    if (n <= 0 || n > STORE_CERT_MAX) {
+    mbedtls_x509write_crt_set_issuer_key(crt, &tmp);
+    int n = mbedtls_x509write_crt_der(crt, buf, sizeof(buf));
+    if (n <= 0) {
         ESP_LOGE(TAG, "writing the certificate failed: %d", n);
         goto out;
     }
-    err = store_set_blob(blob, buf + sizeof(buf) - n, (size_t)n);
+    /* Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm, signatureValue } */
+    unsigned char *p = buf + sizeof(buf) - n, *end = buf + sizeof(buf);
+    size_t len;
+    if (mbedtls_asn1_get_tag(&p, end, &len, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE) != 0) {
+        goto out;
+    }
+    const uint8_t *tbs = p;
+    if (mbedtls_asn1_get_tag(&p, end, &len, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE) != 0) {
+        goto out;
+    }
+    p += len;
+    size_t tbs_len = (size_t)(p - tbs);
+    const uint8_t *alg = p;
+    if (mbedtls_asn1_get_tag(&p, end, &len, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE) != 0) {
+        goto out;
+    }
+    p += len;
+    size_t alg_len = (size_t)(p - alg);
+
+    uint8_t hash[32], raw[PC_P256_SIG_LEN], der[PC_P256_DER_MAX], pub[KS_PUBKEY_LEN];
+    size_t der_n;
+    if (pc_sha256(tbs, tbs_len, hash) != ESP_OK || ks_sign_hash(hash, raw) != ESP_OK ||
+        (der_n = pc_p256_sig_to_der(raw, der, sizeof(der))) == 0 || ks_public_key(pub) != ESP_OK ||
+        pc_p256_verify(pub, hash, raw) != ESP_OK) {
+        ESP_LOGE(TAG, "signing the certificate with IK failed");
+        goto out;
+    }
+    /* signatureValue BIT STRING { 0 unused bits, ECDSA-Sig-Value } */
+    uint8_t bits[4 + PC_P256_DER_MAX];
+    size_t b = 0;
+    bits[b++] = MBEDTLS_ASN1_BIT_STRING;
+    b += der_len(bits + b, der_n + 1);
+    bits[b++] = 0;
+    memcpy(bits + b, der, der_n);
+    b += der_n;
+    size_t body = tbs_len + alg_len + b, total = 0;
+    out[total++] = MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE;
+    total += der_len(out + total, body);
+    if (total + body > STORE_CERT_MAX || total + body > sizeof(out)) {
+        ESP_LOGE(TAG, "certificate too large: %u", (unsigned)(total + body));
+        goto out;
+    }
+    memcpy(out + total, tbs, tbs_len);
+    memcpy(out + total + tbs_len, alg, alg_len);
+    memcpy(out + total + tbs_len + alg_len, bits, b);
+    err = store_set_blob(blob, out, total + body);
 out:
-    mbedtls_pk_free(&ik);
+    mbedtls_pk_free(&tmp);
+    psa_destroy_key(tmp_id);
+    psa_reset_key_attributes(&a);
     return err;
+}
+
+/* AKID of a certificate issued by IK: the SKID of the stored IK certificate, copied (it then
+ * matches however the IK certificate was issued: by the project CA or self-issued). 0: set,
+ * 1: the IK certificate has no SKID (nothing set), < 0: error. */
+static int set_akid_from_ik(mbedtls_x509write_cert *crt)
+{
+    static uint8_t der[STORE_CERT_MAX];
+    size_t len = 0;
+    if (store_get_blob(STORE_CERT, der, sizeof(der), &len) != ESP_OK) {
+        return -1;
+    }
+    mbedtls_x509_crt ik;
+    mbedtls_x509_crt_init(&ik);
+    int r = epoch_parse_cert(&ik, der, len);
+    if (r == 0) {
+        const mbedtls_x509_buf *id = &ik.subject_key_id;
+        if (id->len == 0 || id->len > 64) {
+            r = 1;
+        } else {
+            /* AuthorityKeyIdentifier ::= SEQUENCE { keyIdentifier [0] IMPLICIT OCTET STRING } */
+            uint8_t v[4 + 64];
+            v[0] = 0x30;
+            v[1] = (uint8_t)(id->len + 2);
+            v[2] = 0x80;
+            v[3] = (uint8_t)id->len;
+            memcpy(v + 4, id->p, id->len);
+            r = mbedtls_x509write_crt_set_extension(crt, MBEDTLS_OID_AUTHORITY_KEY_IDENTIFIER,
+                                                    MBEDTLS_OID_SIZE(MBEDTLS_OID_AUTHORITY_KEY_IDENTIFIER), 0, v,
+                                                    id->len + 4);
+        }
+    }
+    mbedtls_x509_crt_free(&ik);
+    return r;
 }
 
 static esp_err_t common(mbedtls_x509write_cert *crt, const char *subject, const char *issuer)
@@ -147,7 +254,9 @@ esp_err_t epoch_self_issue_identity(void)
         goto out;
     }
     mbedtls_x509write_crt_set_subject_key(&crt, &pub);
-    if (mbedtls_x509write_crt_set_basic_constraints(&crt, 1, 0) != 0 ||
+    /* A CA certificate: SKID (RFC 5280 4.2.1.2), the EK's AKID points to it. */
+    if (mbedtls_x509write_crt_set_subject_key_identifier(&crt) != 0 ||
+        mbedtls_x509write_crt_set_basic_constraints(&crt, 1, 0) != 0 ||
         mbedtls_x509write_crt_set_key_usage(&crt, MBEDTLS_X509_KU_KEY_CERT_SIGN | MBEDTLS_X509_KU_DIGITAL_SIGNATURE) != 0 ||
         mbedtls_x509write_crt_set_extension(&crt, MBEDTLS_OID_NAME_CONSTRAINTS,
                                             MBEDTLS_OID_SIZE(MBEDTLS_OID_NAME_CONSTRAINTS), 1, nc, nc_len) != 0) {
@@ -173,9 +282,11 @@ esp_err_t epoch_create(void)
     mbedtls_pk_init(&ek);
     static uint8_t key_der[160];
     esp_err_t err = ESP_FAIL;
+    psa_key_attributes_t a;
+    pc_p256_attributes(&a, true);
+    mbedtls_svc_key_id_t ek_id = MBEDTLS_SVC_KEY_ID_INIT;
 
-    if (mbedtls_pk_setup(&ek, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY)) != 0 ||
-        mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, mbedtls_pk_ec(ek), rng_mbedtls, NULL) != 0) {
+    if (psa_generate_key(&a, &ek_id) != PSA_SUCCESS || mbedtls_pk_wrap_psa(&ek, ek_id) != 0) {
         ESP_LOGE(TAG, "epoch key generation failed");
         goto out;
     }
@@ -183,6 +294,14 @@ esp_err_t epoch_create(void)
         goto out;
     }
     mbedtls_x509write_crt_set_subject_key(&crt, &ek);
+    int akid = set_akid_from_ik(&crt);
+    if (akid < 0 || mbedtls_x509write_crt_set_subject_key_identifier(&crt) != 0) {
+        ESP_LOGE(TAG, "key identifiers: %d", akid);
+        goto out;
+    }
+    if (akid == 1) {
+        ESP_LOGW(TAG, "identity certificate without SKID: EK certificate without AKID");
+    }
     mbedtls_asn1_sequence eku = {
         .buf = {.tag = MBEDTLS_ASN1_OID, .len = MBEDTLS_OID_SIZE(MBEDTLS_OID_SERVER_AUTH),
                 .p = (unsigned char *)MBEDTLS_OID_SERVER_AUTH},
@@ -215,6 +334,8 @@ out:
     mbedtls_platform_zeroize(key_der, sizeof(key_der));
     mbedtls_x509write_crt_free(&crt);
     mbedtls_pk_free(&ek);
+    psa_destroy_key(ek_id);
+    psa_reset_key_attributes(&a);
     return err;
 }
 
@@ -246,7 +367,7 @@ esp_err_t epoch_tls_identity(mbedtls_x509_crt *chain, mbedtls_pk_context *key)
     if (store_get_blob(STORE_EK_KEY, der, sizeof(der), &len) != ESP_OK) {
         return ESP_FAIL;
     }
-    int r = mbedtls_pk_parse_key(key, der, len, NULL, 0, rng_mbedtls, NULL);
+    int r = mbedtls_pk_parse_key(key, der, len, NULL, 0);
     mbedtls_platform_zeroize(der, sizeof(der));
     return r == 0 ? ESP_OK : ESP_FAIL;
 }

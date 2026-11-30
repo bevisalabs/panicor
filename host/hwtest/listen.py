@@ -68,6 +68,7 @@ def main():
             continue
         last = now
         log.write(f"{time.time():.6f} {line}\n")
+        log.flush()  # every line on disk at once: a Ctrl-C or a crash must not lose the run
         log.flush()
         if any(m in line for m in MARK_GO):
             go, down = now, None

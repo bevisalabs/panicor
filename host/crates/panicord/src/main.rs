@@ -94,7 +94,7 @@ fn main() -> ExitCode {
         cfg.dry_run = true;
     }
 
-    for f in checks::run(cfg.system.inhibit_suspend, cfg.system.watchdog.as_deref()) {
+    for f in checks::run(cfg.system.inhibit_suspend, cfg.system.watchdog.as_deref(), cfg.trigger.on_hotplug) {
         let line = format!("check {}: {}", f.what, f.detail);
         match f.level {
             Level::Ok => log::info(&line),
@@ -146,9 +146,11 @@ fn main() -> ExitCode {
         shutdown: Box::new(shutdown::systemd),
         events: None,
         telemetry_out: args.telemetry.then(|| Box::new(std::io::stdout()) as Box<dyn std::io::Write + Send>),
+        frames: None,
         queued: Box::new(panicord::ctl::systemd_queued),
         ctl_uid: 0,
         power_key: true,
+        arm_failure_triggers: true,
     };
     if cfg.dry_run {
         log::warn("DRY RUN: the trigger will only be logged (set dry_run = false to arm for real)");

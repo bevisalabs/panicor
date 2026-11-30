@@ -1,9 +1,11 @@
 //! panicorctl: coordinated reboot and power-off while panicord is armed (PLAN.md C20/C21).
 //!
 //!   panicorctl reboot | poweroff    announce to panicord (root only), then systemctl
-//!   panicorctl ctrl-alt-del         armed: coordinated power-off; otherwise reboot
+//!   panicorctl ctrl-alt-del         armed: trigger; otherwise reboot
 //!   panicorctl status [--json]      what this machine is configured for (read-only)
 //!   panicorctl control [--lines]    overview and adopting the configuration (root)
+//!   panicorctl tune [...]           live detection values, calibration, threshold proposal
+//!                                   (dry run; full screen on a TTY, else one line per second)
 //!   panicorctl shutdown-hook ACTION run by systemd-shutdown (/usr/lib/systemd/system-shutdown/)
 //!
 //! The shutdown hook runs on every systemd shutdown, after all services are stopped, all
@@ -32,6 +34,7 @@ const OTHER_HOOKS_MS: u64 = 1000;
 fn usage() -> ExitCode {
     eprintln!(
         "usage: panicorctl reboot | poweroff | status [--json] [--config PATH] | control [--lines] [--config PATH]\n       \
+         panicorctl tune [--config PATH] [--lines] [--seconds N] [--margin M] [--adopt] [--state-dir DIR]\n       \
          panicorctl ctrl-alt-del | shutdown-hook ACTION   (used by systemd)"
     );
     ExitCode::from(2)
@@ -49,10 +52,11 @@ fn main() -> ExitCode {
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["reboot"] => coordinated(ctl::Kind::Reboot),
         ["poweroff"] => coordinated(ctl::Kind::Poweroff),
-        ["ctrl-alt-del"] => {
-            let armed = ctl::request(Path::new(STATE_DIR), "status").as_deref() == Some("armed");
-            coordinated(if armed { ctl::Kind::Poweroff } else { ctl::Kind::Reboot })
-        }
+        // Armed: a trigger (C37), the reply comes once it ran. Otherwise a plain reboot.
+        ["ctrl-alt-del"] => match physical(ctl::Physical::CtrlAltDel) {
+            None | Some("disarmed") => coordinated(ctl::Kind::Reboot),
+            Some(_) => ExitCode::SUCCESS,
+        },
         ["status", rest @ ..] => {
             let env = panicord::control::facts::Env::system(config_arg(rest));
             let f = panicord::control::facts::gather(&env);
@@ -77,10 +81,79 @@ fn main() -> ExitCode {
                 }
             }
         }
+        ["tune", rest @ ..] => tune(rest),
         ["shutdown-hook", action] => shutdown_hook(action),
+        // systemd-sleep: "pre" before every suspend/hibernate (PLAN.md C36)
+        ["sleep-hook", "pre", ..] => sleep_hook(),
+        ["sleep-hook", ..] => ExitCode::SUCCESS,
         // systemd 262+ passes the action only in the environment
         ["shutdown-hook"] => shutdown_hook(&std::env::var("X_SYSTEMD_SHUTDOWN").unwrap_or_default()),
         _ => usage(),
+    }
+}
+
+fn arg<'a>(args: &[&'a str], name: &str) -> Option<&'a str> {
+    args.windows(2).find(|w| w[0] == name).map(|w| w[1])
+}
+
+/// Dry-run tuning (PLAN.md C27). Needs no root: the session cannot power off or wipe, it only
+/// needs to read the host key and the device record, and to write panicor.toml on --adopt.
+fn tune(args: &[&str]) -> ExitCode {
+    use panicord::control::tune;
+    let config = config_arg(args);
+    let num = |name: &str, default: f64| -> Result<f64, String> {
+        arg(args, name).map_or(Ok(default), |v| v.parse::<f64>().map_err(|_| format!("{name}: not a number: {v}")))
+    };
+    let (seconds, margin) = match (num("--seconds", 60.0), num("--margin", tune::DEFAULT_MARGIN)) {
+        (Ok(s), Ok(m)) if s >= 1.0 && m >= 1.0 => (s as u64, m),
+        (Err(e), _) | (_, Err(e)) => {
+            eprintln!("panicorctl tune: {e}");
+            return ExitCode::from(2);
+        }
+        _ => {
+            eprintln!("panicorctl tune: --seconds and --margin must be at least 1");
+            return ExitCode::from(2);
+        }
+    };
+    // the daemon's control socket where the configuration puts it (the port lock in open_tty
+    // stops a shared dongle anyway; this is the friendlier message)
+    let daemon_dir = panicord::config::Config::load(&config).map(|c| c.system.state_dir).unwrap_or_else(|_| STATE_DIR.into());
+    if ctl::request(&daemon_dir, "status").is_some() {
+        eprintln!("panicorctl tune: panicord is running and holds the dongle; stop it first (panicorctl control → Detection does that for you)");
+        return ExitCode::from(1);
+    }
+    let state_dir: std::path::PathBuf = match arg(args, "--state-dir") {
+        Some(d) => d.into(),
+        None if is_root() => panicord::control::steps::TUNE_STATE_DIR.into(),
+        None => match std::env::var_os("XDG_RUNTIME_DIR") {
+            Some(d) => std::path::PathBuf::from(d).join("panicor-tune"),
+            None => {
+                eprintln!("panicorctl tune: no XDG_RUNTIME_DIR: pass --state-dir DIR");
+                return ExitCode::from(2);
+            }
+        },
+    };
+    if let Err(e) = std::fs::create_dir_all(&state_dir)
+        .and_then(|()| std::fs::set_permissions(&state_dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)))
+    {
+        eprintln!("panicorctl tune: {}: {e}", state_dir.display());
+        return ExitCode::from(1);
+    }
+    let r = if panicord::control::term::is_tty() && !args.contains(&"--lines") {
+        tune::screen(&config, &state_dir, margin)
+    } else {
+        let rx = tune::input_lines(std::io::BufReader::new(std::io::stdin()));
+        tune::lines(&config, &state_dir, seconds, margin, args.contains(&"--adopt"), &rx, &mut std::io::stdout())
+    };
+    match r {
+        Ok(s) => {
+            println!("panicorctl tune: {s}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("panicorctl tune: {e}");
+            ExitCode::from(1)
+        }
     }
 }
 
@@ -182,11 +255,49 @@ fn hook_action(arg: &str) -> String {
         .unwrap_or_default()
 }
 
+/// A suspend is starting: while panicord is armed it triggers (the keys must not stay in RAM
+/// while the machine sleeps). Waits for the trigger, so the suspend does not go ahead first;
+/// for real the machine is off before the reply.
+fn sleep_hook() -> ExitCode {
+    physical(ctl::Physical::Suspend);
+    ExitCode::SUCCESS
+}
+
+/// Report a physical event to panicord and wait for the trigger it starts while armed. The
+/// reply: None (not running), "disarmed", "triggered", "still armed", or "" (panicord ended
+/// with the trigger before it answered: a dry run; for real the machine is off by then).
+fn physical(ev: ctl::Physical) -> Option<&'static str> {
+    let dir = panicord::config::Config::load(&config_arg(&[]))
+        .map(|c| c.system.state_dir)
+        .unwrap_or_else(|_| STATE_DIR.into());
+    let mut k = OpenOptions::new().write(true).open("/dev/kmsg").ok();
+    let r = ctl::request_within(&dir, ev.as_str(), ctl::PHYSICAL_WAIT + std::time::Duration::from_secs(2));
+    let r: Option<&'static str> = match r.as_deref() {
+        None => None,
+        Some("disarmed") => Some("disarmed"),
+        Some("") => Some("triggered (panicord ended)"),
+        Some("triggered") => Some("triggered"),
+        Some(_) => Some("still armed"),
+    };
+    if let Some(r) = r.filter(|r| *r != "disarmed") {
+        kmsg(&mut k, &format!("{} while armed: {r}", ev.what()));
+    }
+    r
+}
+
 fn shutdown_hook(action: &str) -> ExitCode {
     let found = hook_action(action);
     let action = found.as_str();
     let mut k = OpenOptions::new().write(true).open("/dev/kmsg").ok();
     kmsg(&mut k, &format!("{action}: final key wipe"));
+    // Every page of this program in RAM before the page cache goes and the root volume is
+    // suspended: a code page read back from the suspended root blocks for good (2026-11-30,
+    // test machine: twice hung between "page cache dropped" and "keys wiped"). panicord does
+    // the same for its trigger.
+    // SAFETY: plain syscall.
+    if unsafe { libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE) } != 0 {
+        kmsg(&mut k, &format!("mlockall: {} (the wipe may block)", std::io::Error::last_os_error()));
+    }
     // SAFETY: plain syscall; nothing should be dirty any more (filesystems are read-only).
     unsafe { libc::sync() };
     match std::fs::write("/proc/sys/vm/drop_caches", "3") {

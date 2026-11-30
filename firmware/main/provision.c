@@ -6,6 +6,7 @@
 #include "esp_log.h"
 #include "keystore.h"
 #include "mbedtls/x509_crt.h"
+#include "secinfo.h"
 #include "store.h"
 #include "version.h"
 
@@ -75,10 +76,15 @@ static uint8_t check_commit(void)
     } else if (epoch_self_issue_identity() != ESP_OK) {
         return PROV_INTERNAL;
     }
-    if (epoch_create() != ESP_OK) {
-        return PROV_INTERNAL;
+    if (epoch_create() == ESP_OK && store_set_committed() == ESP_OK) {
+        return PROV_OK;
     }
-    return store_set_committed() == ESP_OK ? PROV_OK : PROV_INTERNAL;
+    /* A self-issued certificate is stored without its CA: left behind, every retry would see
+     * "certificate without CA" (WRONG_STATE) and the device could never be committed again. */
+    if (!have_ca && store_erase_blob(STORE_CERT) != ESP_OK) {
+        ESP_LOGE(TAG, "COMMIT failed and its self-issued certificate could not be removed");
+    }
+    return PROV_INTERNAL;
 }
 
 static uint8_t dispatch(uint8_t cmd, const uint8_t *d, size_t n, uint8_t *out, size_t *out_len)
@@ -94,7 +100,8 @@ static uint8_t dispatch(uint8_t cmd, const uint8_t *d, size_t n, uint8_t *out, s
         out[3] = state();
         out[4] = ks_backend();
         ks_serial(out + 5);
-        *out_len = 5 + KS_SERIAL_LEN;
+        secinfo_report(out + 5 + KS_SERIAL_LEN);
+        *out_len = 5 + KS_SERIAL_LEN + SECINFO_REPORT_LEN;
         return PROV_OK;
     }
     if (store_committed()) {
@@ -111,11 +118,22 @@ static uint8_t dispatch(uint8_t cmd, const uint8_t *d, size_t n, uint8_t *out, s
         if (ks_backend() == KS_BACKEND_SOFTWARE && store_erase_blob(STORE_CERT) != ESP_OK) {
             return PROV_INTERNAL; /* a certificate for the old key must not survive */
         }
-        if (ks_generate(out) != ESP_OK) {
+        esp_err_t gen = ks_generate(out);
+        if (gen == ESP_ERR_NOT_FOUND && ks_has_key()) {
+            return PROV_PUBKEY_UNKNOWN;
+        }
+        if (gen != ESP_OK) {
             return PROV_INTERNAL;
         }
         *out_len = KS_PUBKEY_LEN;
         return PROV_OK;
+    case PROV_CMD_SET_PUBKEY: {
+        if (n != KS_PUBKEY_LEN || d[0] != 0x04) {
+            return PROV_BAD_REQUEST;
+        }
+        esp_err_t e = ks_adopt_public_key(d);
+        return e == ESP_OK ? PROV_OK : e == ESP_ERR_INVALID_ARG ? PROV_BAD_REQUEST : PROV_WRONG_STATE;
+    }
     case PROV_CMD_SET_CERT:
     case PROV_CMD_SET_CA:
         if (n == 0 || n > STORE_CERT_MAX) {

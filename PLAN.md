@@ -774,6 +774,709 @@ flowchart LR
       bound with a slow probe), VM (RAM dump after the trigger: clean marker gone).
       Done 2026-11-27: RAM dump after the production trigger with init_on_free=1: root key gone,
       file data already on disk 2000 -> 15-21 copies, data not yet written stays (~2000).
+- [x] C27a. **Triggering frame in the telemetry CSV** (requested 2026-11-28, found on the H2
+      devkit): the armed loop wrote a frame only after the state check, so the Motion /
+      SensorFault frame that fired was missing. Test `telemetry_csv_ends_with_the_triggering_frame`.
+- [x] C27. **Detection tuning in `panicorctl control`: live line per threshold, adopt
+      thresholds** (requested 2026-11-28 after the first devkit session). Goal: see the
+      detection values live next to their thresholds, and take over thresholds derived from
+      what was measured, without the CSV detour.
+  1. [x] New section "Detection" with a step "Tune thresholds" (root, TTY). It runs a dry-run
+         session in-process with the daemon's own arming code (`daemon::run`, dry run forced,
+         telemetry into the UI, never the power-off route). Needs exclusive access to the
+         dongle: if panicord runs, the step offers to stop it and starts it again afterwards.
+  2. [x] Live screen (layout C), one row per check (gyro, accel, tilt, orientation, magnetic):
+         current value, peak, % of threshold as a bar, threshold; below a braille chart of the
+         selected check over the last 20 s with the threshold line and phase marks; status line with state, frame rate, gaps,
+         time. A dry-run trigger is shown ("would trigger: gyro, accel") and the session
+         re-arms by itself (new baseline), so moving the machine to test does not end the screen.
+  3. [x] Calibration phases (keys): `r` rest, `d` allowed disturbance (door, typing, fan),
+         `t` must trigger (gentle lift, slow slide), marked on the chart. A dry-run trigger in
+         "allowed" counts as a false alarm, a must-trigger phase without a trigger as a gap.
+         Proposal per check: only rest -> rest peak x margin (3, `--margin`), at least a floor;
+         with allowed peaks -> allowed peak x 1.5; with must-trigger peaks too -> geometric mean
+         of both, overlap reported per check (the user decides). Short allowed spikes: hint to
+         raise `debounce_samples` instead.
+         Adopt: `a` shows old -> new per check, select, Enter writes through the existing
+         edit path (`Config::parse` validation, atomic write, comments kept); `+`/`-` change
+         the selected threshold by hand. Thresholds go to the device in CONFIG at session
+         start, so after a write the session re-arms with them at once; panicord (if it was
+         running) gets a restart offer.
+  4. [x] Without a TTY / `--lines`: `panicorctl tune [--seconds N] [--margin M]` prints one
+         line per second and the proposal at the end, `--adopt` writes it after yes/no.
+  5. [x] Tests: unit (proposal from a peak set, floors, rendering of a line into a buffer),
+         simulator (tune session against panicor-sim: re-arm after a Motion frame, adopt
+         writes the proposed values and the next session sends them in CONFIG); devkit by hand.
+         Done 2026-11-28: `control/tune.rs` (recorder, proposal, braille chart, driver),
+         section "Detection" in control, `panicorctl tune` (no root needed: dry run only, own
+         state directory /run/panicor-tune or $XDG_RUNTIME_DIR/panicor-tune). A dry-run trigger
+         now ends the session with a TLS close (the device stops at once, re-arming works).
+         Open: the full screen on the devkit by hand.
+- [x] C28. **Key identifiers in the certificate chain (RFC 5280)** (requested 2026-11-29 after
+      `openssl verify -x509_strict` rejected the devkit chain). Goal: every certificate a CA
+      issues carries an Authority Key Identifier equal to its issuer's Subject Key Identifier,
+      every CA certificate and the EK a Subject Key Identifier; the chain passes strict
+      RFC 5280 validators. No change to trust or pinning (webpki does not use them).
+  1. [x] panicor-pki: AKID on IK and CA-issued host certificates (`use_authority_key_identifier_extension`;
+         same key-id method as the CA's SKID); the simulator's software EK gets AKID + SKID too.
+  2. [x] Firmware `epoch.c`: EK gets SKID (from its key) and AKID = the SKID of the stored IK
+         certificate (copied, so it matches however the IK was issued; no AKID if the IK has none);
+         the self-issued IK (no project CA) gets a SKID.
+  3. [x] Tests: unit (AKID equals the issuer's SKID, DER scan), `openssl verify -x509_strict`
+         in the interop test against the firmware's linux build (skipped without openssl);
+         `docs/protocol.md` certificate profile.
+  4. [x] Devkit (the H2 with the burnt key): erase NVS, re-enrol without `--burn-ecdsa-key`
+         (existing eFuse key: also hardware tests 3.2 public-key recovery and 4.5 re-enrol),
+         dump the chain, `openssl verify -x509_strict`. Existing enrolments keep their chain
+         until their next COMMIT; both forms verify.
+         Done 2026-11-29 on the H2 devkit: same identity after the NVS erase (public key
+         recovered), enrol count 2, `openssl verify -x509_strict` OK, sessions arm. Found on
+         the way: `usb_link_send` could never send a full link frame (5 + 1024 bytes > the
+         1024-byte USB-Serial-JTAG ring, all-or-nothing writes): the larger certificate record
+         broke the TLS handshake on hardware; writes are now chunked (512 bytes).
+- [x] C29. **Signed firmware updates, anti-rollback, release script, then Secure Boot and
+      flash encryption on the H2 devkit in development mode** (requested 2026-11-29). Goal: a
+      dongle with Secure Boot v2 and flash encryption can still be updated, only with images
+      signed by the project key, never back to an older security version; the irreversible
+      steps run from a script that checks the eFuses before and after and asks per step. Test
+      it on the burnt H2 devkit in *development* mode (decided 2026-11-29); release mode later.
+      Breaks: the partition table (factory -> two OTA slots): devices need erase-flash and a
+      re-enrolment once (the eFuse key is reused); protocol version 5 -> 6.
+  1. [x] Partitions: `nvs` 0x6000, `nvs_keys` 0x1000 (encrypted), `otadata` 0x2000, `ota_0` and
+         `ota_1` 0x1C0000 each (the app is ~0.45 MB; 4 MB flash). No factory slot.
+  2. [x] Protocol v6 (`docs/protocol.md`, test vectors, C and Rust codecs, simulator): update
+         only inside an authenticated session (pinned host, TLS), instead of CONFIG:
+         UPDATE_BEGIN(size u32, sha256, secure_version u32) -> device: refused if armed,
+         tampered, image too large or secure_version below its own; UPDATE_DATA(offset, ≤ 960
+         bytes); UPDATE_END -> device: SHA-256 equal, `esp_ota_end` (with Secure Boot: the
+         image's signature is checked against the burnt digest, `SECURE_SIGNED_ON_UPDATE`),
+         set the boot slot, answer, reboot. Each step answered with UPDATE_ACK(status).
+  3. [x] Firmware: `update.c` behind an interface (`esp_ota_*` on the chip; a file-backed stub
+         in the linux interop build). New image boots in "pending verify"
+         (`BOOTLOADER_APP_ROLLBACK_ENABLE`): it marks itself valid after its self-check (keystore,
+         sensor, link up) and the first authenticated session, otherwise the bootloader returns
+         to the previous slot at the next reset.
+  4. [x] Anti-rollback (TODO-SEC 7): `BOOTLOADER_APP_ANTI_ROLLBACK`, `secure_version` in the
+         image (`BOOTLOADER_APP_SECURE_VERSION`, 16 eFuse bits on the H2 = 16 raises over the
+         device's life); the device refuses older images in UPDATE_BEGIN already, the
+         bootloader burns the new version when the image is marked valid (irreversible per raise).
+  5. [x] Host: `panicor-provision update --dir DIR --port TTY --image FILE [--record-dir]`
+         (panicord stopped): reads secure_version and size from the image header, shows old ->
+         new version, asks yes/no, runs the session, waits for the reboot, checks INFO and a
+         session with the new firmware, and accepts the update's boot in the device record
+         (an update is an announced power-up, no reconfirm needed).
+  6. [x] `firmware/tools/secure.sh` (bash, ESP-IDF tools only): `keygen` (RSA-3072 signing key
+         outside the repo, path from `firmware/secure.env`, gitignored, template
+         `secure.env.example`), `build dev|release`, `sign`, `flash-first` (initial flash of a
+         signed bootloader + app + partition table), `efuse-check` (read-only summary, compared
+         with what the step will burn; after espefuse the chip is reset into the app). Every
+         irreversible step lists the eFuses it burns and needs the typed word `burn`.
+  7. [x] Configurations: `sdkconfig.defaults.secure-dev` (Secure Boot v2 RSA-3072, flash
+         encryption development mode, NVS encryption, anti-rollback, ROM download mode kept for
+         signed/encrypted flashing, JTAG kept, tamper eFuse marker **off**) and the existing
+         release file updated for OTA + anti-rollback (tamper marker on there).
+  8. [x] Tests: unit (update state machine, image header parsing), simulator (update accepted,
+         wrong hash / too large / older version / while armed refused), interop (update over the
+         pty into the stub slot), host test of the record handling across the update boot.
+  9. [x] H2 devkit, in this order, each burn confirmed separately:
+         a. [x] erase-flash, OTA layout, re-enrol (no burn): OTA update with an unsigned dev image
+            (2026-11-29: 465 KB in 14 s, confirmed, record boot +1; an unconfirmed image was
+            rolled back at the next reset). Found and fixed: task watchdog during a steady
+            chunk stream (one tick per 4 KB), USB receive dropped bytes under backpressure;
+         b. [x] signing key, first boot of a `secure-dev` image — **burnt** 2026-11-29: Secure
+            Boot digest (KEY1), flash encryption key (KEY2), `SPI_BOOT_CRYPT_CNT` 1,
+            `DIS_DIRECT_BOOT` (docs/hardware-tests.md);
+         c. [x] signed update over the link works, an unsigned or foreign-key image is refused;
+         d. [x] secure_version 0 -> 1 — **burnt** 2026-11-29; a version-0 image is then refused
+            by the device (bootloader-side refusal not tested).
+         Results into `docs/hardware-tests.md` sections 3 and 5.
+- [ ] C30. **Release lockdown of the H2** (requested 2026-11-29). Goal: close the paths by which
+      someone with USB access and time alone with the dongle can run their own code with the
+      device key: their own Secure Boot digest in a free key block, code loaded into RAM over
+      ROM download mode, JTAG, manually encrypted flash writes, switching flash encryption off.
+      After it, firmware arrives only as a signed update over the session; the only thing that
+      remains is hardware attacks (fault injection), the job of the tamper mesh and eFuse marker.
+      Decided 2026-11-29: the current devkit (Secure Boot + flash encryption development) stays
+      in development mode; release is done on another, blank H2 devkit on its first boot (path
+      B). Moving a development board to release (path A, steps 4-5) only if needed later. The
+      release board must stay updatable forever: no aggressive revoke, a backup signing key
+      (question 1), secure-version raises only for security fixes (16 in total).
+      Facts from ESP-IDF 5.5.6 (read 2026-11-29):
+      - the bootloader burns the secure features (secure download mode, JTAG, aggressive revoke,
+        `DIS_DIRECT_BOOT`) only when it *enables* Secure Boot, so not again on board A;
+      - the app at start-up does **not** switch flash encryption from development to release: it
+        only logs "Device is not secure". `esp_flash_encryption_set_release_mode()` exists
+        (`CRYPT_CNT` -> 0b111, `DIS_DOWNLOAD_MANUAL_ENCRYPT`, `WR_DIS_CRYPT_CNT`, secure download
+        mode) but nothing calls it;
+      - the app at start-up revokes unused digest slots and write-protects the key purposes,
+        unless `SECURE_BOOT_ALLOW_UNUSED_DIGEST_SLOTS`; so a signed update with the release config
+        burns that on board A without a separate step. It has to be listed and confirmed like a
+        manual burn.
+  1. [x] Release configuration (2026-11-29): no aggressive revoke, `SECURE_DISABLE_ROM_DL_MODE`,
+         JTAG off (default), secure version 1, tamper eFuse marker on except on devkits
+         (`sdkconfig.defaults.devkit` now comes last: a loose GPIO13-14 wire would otherwise mark
+         a devkit for good). (superseded by C30b) `sdkconfig.defaults.release-stage` kept the download mode for the
+         first boot only, so its burns can be read back; the first `update release` burns
+         `DIS_DOWNLOAD_MODE` at app start-up. `secure.sh`: modes `release-stage`/`release`,
+         `PANICOR_ENV` (one settings file per board), `keygen backup`, bootloader signed with
+         both keys, flash-first refuses a one-key release bootloader unless
+         `PANICOR_NO_BACKUP_KEY=1`, `update release` asks before the download-mode burn. Both
+         release builds verified (config diff = download mode only, two bootloader signatures);
+         nothing flashed yet. `docs/hardening.md` "Release procedure for a blank board".
+  2. [x] Backup signing key support (question 1 still to decide): second RSA-3072 key, kept
+         offline; the bootloader carries its signature, so the first boot burns it as
+         `SECURE_BOOT_DIGEST1` before revoking the unused slot.
+  3. [x] Firmware: `secinfo_flags()` checked against the release eFuses (flags 2-4 really set after
+         the lockdown; JTAG flag = hard and soft disable). Host: `panicord` warns at every arm
+         when the release flags are missing (decided 2026-11-29: a warning, not a refusal).
+         Done 2026-11-30 (C33): the flags come from one portable function
+         (`panicor_core/src/pc_security.c`, host-tested) with the enrolment check's rules
+         (flash encryption: full write-protected counter + no manual encryption; JTAG: both
+         hard disables + soft disable); the Linux build uses it too. The host derives the same
+         flags from the INFO eFuse bits (`SecurityReport::derived_flags`) and refuses to enrol
+         on a release CA when the reported flags disagree (after enrolment the host sees only
+         the flags). Arming: release CA refuses, dev CA warns (`daemon.rs`). Hardware: all
+         release flags set on the locked devkit.
+  4. [ ] `secure.sh lockdown` for board A: read-only eFuse summary, the exact list of fields to
+         burn, typed `burn`, then in this order:
+         a. while manual encryption is still allowed: write the signed release bootloader
+            (`--encrypt`, it cannot be updated later) and a signed release app;
+         b. (step 2) backup digest into KEY3;
+         c. revoke the unused digest slot(s), write-protect the key purposes;
+         d. JTAG: `DIS_PAD_JTAG`, `DIS_USB_JTAG`, `SOFT_DIS_JTAG` (or the HMAC variant, question 3);
+         e. flash encryption release: `SPI_BOOT_CRYPT_CNT` 0b111, `DIS_DOWNLOAD_MANUAL_ENCRYPT`,
+            `WR_DIS_CRYPT_CNT`;
+         f. last: `ENABLE_SECURITY_DOWNLOAD` (question 4); after it espefuse may only partly work,
+            so the summary afterwards comes from the device's STATUS flags.
+  5. [ ] Board A, each burn confirmed separately: run step 4; then a signed update works, an
+         unsigned/foreign one is refused, the dry run arms, STATUS shows secure boot, flash
+         encryption (release), JTAG disabled, secure download; `esptool load_ram`, flash read and
+         a plaintext write are refused; JTAG does not connect (OpenOCD, needs the libusb udev
+         rule). Bootloader-side anti-rollback: an old signed image in the other slot is refused at
+         boot.
+  6. [ ] Board B: `secure.sh flash-first release` on a blank devkit, first boot burns everything
+         (signing-key digest, XTS key, release, secure download, JTAG, revocations) - one
+         confirmation for the whole list; then the tests of step 5 and enrolment with the
+         `panicor-hw` PKI.
+  7. [ ] CA split (decided 2026-11-29): a board that can be debugged must never be trusted by a
+         production host. The existing CA in `~/.local/share/panicor-hw` becomes the
+         **development CA** (this devkit stays enrolled there, no re-enrolment). Production CAs
+         are created per host and named after it: `panicor-provision init` takes `--ca-name`
+         (default: the hostname), CN `panicor CA <name>`, and writes the role (`dev` |
+         `release`) next to the CA.
+         [x] the name: `init --ca-name` (default hostname), `ca.name` next to the CA (absent:
+         "panicor CA", the CAs from before), asked in `panicorctl control` (Device -> Create the
+         host identity, default the hostname); tests: named CA enrols and arms, mutation-checked.
+         [ ] the role: enrolment into a `release` CA requires the release flags in
+         STATUS (secure boot, flash encryption release, JTAG disabled, download mode restricted);
+         a `dev` CA enrols anything and its host config says so (`panicord` warns at every arm).
+  8. [ ] Docs: `docs/hardening.md` (board states, order, what cannot be undone, recovery = signed
+         update only), `docs/hardware-tests.md`, HISTORY, TODO-SEC.
+      Open questions:
+      1. A backup signing-key digest in KEY3 (recommended), or only the one key and both unused
+         slots revoked?
+      2. Logs in release: moved to C31 (logs only to the host).
+      3. **Answered 2026-11-29: JTAG hard off on the release variant** (development boards keep it,
+         they are only trusted by the development CA). (Was: or soft-disabled with an HMAC key in KEY3/4
+         (`esp_hmac_jtag_enable`): our signed firmware can then open JTAG until the next reset when
+         given a token from the HMAC key. That is a debug door: whoever has the token gets the
+         device key's use.)
+      4. **Answered 2026-11-29: download mode off completely** (`DIS_DOWNLOAD_MODE`), after a
+         `release-stage` first boot that keeps it for checking (superseded by C30b: one first boot).
+
+- [ ] C30b. **Revised release flow (requested 2026-11-29, waits for confirmation)**: replaces the
+      two-step first boot of C30 and adds the device preparation to `panicorctl control`.
+      Stations: a *preparation host* (development machine or any host with `esptool`, no
+      ESP-IDF) flashes the project's signed release image set into a blank H2 and lets the first
+      boot burn everything; the *target host* (one dongle per host; development hosts may have
+      several) only runs `panicorctl control` and enrols over USB: GENKEY (device key burnt by
+      the firmware), certificate from the host's own CA, COMMIT. No ESP tools on target hosts.
+  1. [x] One first boot: flash `release` directly (bootloader + partition table + app); the
+         bootloader burns Secure Boot, digests, revocations, flash encryption release, JTAG off
+         and `DIS_DOWNLOAD_MODE` in that one boot. `release-stage` removed again (2026-11-29);
+         `secure.sh flash-first` is for development boards only, `secure.sh export release DIR`
+         writes the unsigned image set (`flash.txt`, `SHA256SUMS`).
+  2. [x] The read-back moves into the firmware: PROV `INFO` (protocol v7, with C31) reports a
+         security summary read with the eFuse API before enrolment: `SECURE_BOOT_EN`, digest
+         purposes and revocations, `SPI_BOOT_CRYPT_CNT`, `DIS_DOWNLOAD_MANUAL_ENCRYPT`, JTAG
+         bits, `DIS_DOWNLOAD_MODE`, read/write protection of the key blocks, RS error counts per
+         block, secure version, bootloader and app version. Nothing secret. Done: protocol v7,
+         `secinfo_report()` (32 bytes), `SecurityReport` with `release_gaps()`, `info` prints it.
+  3. [x] `panicorctl control`, section Device, new step "Prepare a fresh dongle" (only when
+         `esptool` is installed): finds a chip in ROM download mode, reads its eFuses read-only,
+         refuses anything not blank, shows the full burn list, typed `burn`, flashes the signed
+         image set, waits for the first boot, shows the INFO security summary; then the
+         existing steps "Create the host identity" (CA named after the host, role `release`)
+         and "Enrol". Done: `panicor-provision signing-key` (host key + backup, digests
+         recorded) and `prepare`; control steps "Create the firmware signing keys" and "Prepare
+         a fresh dongle" (blocked without esptool or keys).
+  4. [x] CA role: `ca.role` next to the CA, `release` by default, `dev` only with `init --role dev`
+         (this machine's existing CA gets `dev`). Enrolment into a `release` CA requires the
+         release state in INFO; `panicord` with a `release` CA refuses to arm and exits with an
+         error when STATUS lacks it (secure boot, flash encryption release, JTAG disabled,
+         download mode disabled, identity key in eFuse). A `dev` CA arms anything and warns.
+  5. [~] Tests: simulator (release device enrols/arms; development device refused by a release
+         CA and by panicord; dev CA warns), interop, then the release board (separate H2).
+         Done 2026-11-29: simulator (`a_release_ca_enrols_and_arms_only_locked_down_dongles`,
+         mutation-checked; `a_dev_ca_arms_a_development_board`), `prepare` with stand-in tools
+         and with the real espsecure (signing, two bootloader signatures), interop 43/43 (the C
+         security report decoded for a development and a release chip, release CA refuses a
+         development board). Open: the release board.
+  6. [x] **Updates always installable from firmware 1.0 on, whatever the protocol version**
+         (requirement 2026-11-29). Today the update runs inside a session of the current
+         protocol version, and the new image is confirmed by a normal session (CONFIG ->
+         STATUS): a host and a device of different versions can neither update nor confirm.
+         Change: a separate *update mode*, frozen at 1.0 and never changed afterwards:
+         - HELLO `mode 3` (update) with `version` = update protocol version 1, accepted by every
+           firmware >= 1.0 independent of the main protocol version (HELLO_ACK the same way);
+         - TLS 1.3 with the device's EK chain and the host certificate as today (the parts the
+           update needs are frozen too: cipher suite, chain checks);
+         - inside: `UPDATE_QUERY` -> `UPDATE_STATE` (app version string, secure version, update
+           pending, boot/session/tamper count, session chain, bootloader version), the existing
+           `UPDATE_BEGIN/DATA/END/ACK`, and `UPDATE_CONFIRM` (the host confirms a pending image
+           after checking the state; the device's own self-check must have passed);
+         - not counted as a session; the host checks boot +1, tamper and chain as now;
+         - bootloader updates (C30c) use the same mode.
+         The firmware version becomes 1.0.0 with this. Golden test vectors for update mode
+         that must never change (a test fails if they do), and an interop test where the update
+         path is driven with a different main protocol version on each side.
+         Done 2026-11-29: C core `pc_hello_check`, UPDATE_QUERY/CONFIRM/STATE, golden tests in C
+         and Rust; firmware `session_run_update`; host `connect_update`, update and confirm in
+         update mode (UPDATE_BEGIN no longer accepted in a session); simulator test with a
+         dongle of another main protocol version (normal session refused, update + confirm
+         work); interop 43/43; H2 devkit: updates installed and confirmed through the update
+         mode. The cross-version case runs in the simulator and the C unit test (the Linux
+         firmware build has one fixed main version). Found on the way: false USB disconnects
+         (HISTORY.md). The firmware version becomes 1.0.0 after C30c (bootloader update in
+         the same frozen mode).
+      **Answered 2026-11-29: a Secure Boot signing key per host** (1b), created by `control` next
+      to the CA, plus an offline backup key of that host; the bootloader carries both
+      signatures (DIGEST0 host, DIGEST1 backup, slot 2 revoked). The project ships images that
+      the host signs before flashing or updating. Consequence: a dongle is updatable by its own
+      host only; preparation and enrolment happen on (or with the key of) that host.
+      Open: bootloader update (C30c).
+- [x] C30c. **Bootloader update (decided 2026-11-29: yes, triggered from `panicorctl control`,
+      the risk of a power loss during the copy accepted).** Done 2026-11-29: UPDATE_BEGIN_BOOTLOADER
+      (0x17) in the frozen update mode; the device stages it in the passive app slot (only with a
+      confirmed app), `esp_ota_end` checks it as a bootloader incl. the Secure Boot signature,
+      version >= the running one, copy over offset 0 with read-back (a second attempt on a
+      mismatch); host: `update-bootloader` (signs with host + backup key, needs as many
+      signatures as trusted keys, never below the recorded version), record
+      `bootloader_version`, control step "Update the dongle's bootloader (risky)", `secure.sh
+      update-bootloader dev`. Tests: simulator (install, record, older refused by host and by
+      device, too few signatures, pending firmware), interop 46/46, golden vector, H2 devkit
+      (installed and booted; foreign-signed refused). Firmware version 1.0.0 from here on. The H2 has no recovery bootloader and
+      no bootloader anti-rollback in ROM (ESP-IDF 5.5.6 `soc_caps.h`; only ESP32-C5/P4): an
+      update writes a staging partition, checks the signature, then copies over offset 0 - a
+      power loss during that copy (about 0.5 s) bricks a release board for good. If wanted:
+      signed bootloader in the update session, the app refuses an older bootloader version
+      (`esp_bootloader_get_description`), the host reports the running bootloader version and
+      can require a minimum. `control` only signs and sends a bootloader whose version is not
+      below the one this host deployed to the dongle (recorded in the device record).
+- [ ] C30d. **More anti-rollback steps and less downgrade material (proposal, not decided).**
+  1. [-] ~~Own 256-step counter in KEY4, checked by our bootloader~~ - **not possible**
+         (checked 2026-11-29): on the H2 every block except BLOCK0 is Reed-Solomon coded and can
+         be written only once (`esp32h2/esp_efuse_utility.c`: "Bits are not empty. Write
+         operation is forbidden"). Bit-by-bit counters exist only in BLOCK0, which is where the
+         16-bit `SECURE_VERSION` is. With that, the custom bootloader loses its main gain:
+         **stay with the ESP-IDF bootloader** (updatable to newer ESP-IDF versions via C30c).
+         Raise `SECURE_VERSION` only for flaws a physical attacker could exploit with an older
+         image; everything else through the host-side minimum version (3).
+  2. [ ] After a confirmed update, erase the inactive OTA slot: no older signed image left on
+         the chip that a flash-level attacker could select. `otadata` is plaintext in
+         `partitions.csv` (check whether ESP-IDF allows it encrypted); with the slot erased a
+         switch only leads to "no valid image".
+  3. [ ] Host: minimum firmware and bootloader version per dongle in the device record;
+         `panicord` refuses to arm below it (policy only: the versions are self-reported).
+
+- [ ] C32. **Port to ESP-IDF 6.1.1** (requested 2026-11-29; before the ESP32-C5 move, TODO.md).
+      Goal: the firmware (chip and Linux build) on ESP-IDF v6.1.1 (latest, 2026-11-16), with
+      the devkit already in use updated over the frozen update mode, nothing in its NVS or
+      eFuses lost. v6.1.1 is installed next to 5.5.6 (`~/esp/esp-idf-v6.1.1`, targets h2, c5, c6);
+      5.5.6 stays until the port is verified.
+      Impact from the migration guides (6.0, 6.1; read 2026-11-29):
+      - **mbedTLS 4, PSA Crypto first**: legacy hash APIs gone (`mbedtls_sha256` -> PSA),
+        `psa_crypto_init()` before any crypto, X.509 write and SSL APIs take the PSA RNG (new
+        prototypes), `esp_ecdsa_set_pk_context()` and friends removed: the eFuse ECDSA key
+        becomes a PSA opaque key (`esp_ecdsa_opaque_key_t`, `psa_import_key`). Touches
+        keystore_ecdsa.c, epoch.c (EK issuance, SKID/AKID), session.c (TLS server, chain), challenge.c
+        (EK signatures), provision.c (certificate checks), update_ota.c (SHA-256).
+      - NVS: HMAC-based NVS encryption becomes the default with flash encryption on the H2;
+        keep `CONFIG_NVS_SEC_KEY_PROTECT_USING_FLASH_ENC=y` (the devkit's keys are in nvs_keys).
+      - Build: warnings are errors by default, orphan sections are link errors, GCC 15,
+        Picolibc instead of Newlib, `driver` no longer pulls esp_driver_* in, driver headers no
+        longer include FreeRTOS, FreeRTOS compatibility functions removed.
+      - Not in the guides, to check in the v6.1.1 source: whether a 6.1 app boots under the
+        devkit's 5.5.6 bootloader (Secure Boot v2 + flash encryption) - if not, the bootloader
+        update (C30c) comes first, signed with the project key; esptool v5 command names in
+        secure.sh/prepare; the Linux target.
+      **Rule (user, 2026-11-29): wherever ESP-IDF 6 has a built-in feature, use it; no
+      compatibility modes** (no legacy mbedTLS options, no Picolibc-Newlib compatibility, no
+      FreeRTOS compatibility functions, no sdkconfig.rename fallbacks).
+  1. [x] Inventory (2026-11-29): `set(COMPONENTS main)` in firmware/CMakeLists.txt (only what main
+         needs; ESP-IDF 6.1.1's unused esp-tls does not compile for the H2 with TLS 1.3, upstream
+         bug; 5.5.6 builds unchanged, app 516 -> 448 KB). Then only the crypto files fail:
+         `mbedtls/sha256.h` gone (challenge.c, epoch.c, session.c, update_ota.c),
+         `ecdsa/ecdsa_alt.h` gone (keystore_ecdsa.c). Everything else (USB link, NVS store,
+         sensor, tamper, provisioning framing, update mode) compiles as it is. Unknown symbol:
+         `MBEDTLS_POLY1305_C` (sdkconfig.defaults).
+         Per file: challenge.c (pk_sign with the EK, SHA-256), epoch.c (EK generation,
+         certificate issuance with x509write, SKID/AKID, IK certificate parsing), session.c (TLS
+         1.3 server, chain, SHA-256), keystore_ecdsa.c (eFuse key via esp_ecdsa_set_pk_context:
+         removed; public key recovery from two signatures with mbedtls_mpi/ecp point math),
+         keystore_sw.c (software key, pk parse/write), provision.c (certificate checks),
+         update_ota.c (SHA-256).
+         ESP-IDF 6.1.1 has the eFuse key as a PSA opaque key (`esp_ecdsa_opaque_key_t`
+         {curve, efuse_block}, lifetime `PSA_KEY_LIFETIME_ESP_ECDSA_VOLATILE`, `psa_sign_hash`),
+         and `psa_export_public_key` for it **only where the hardware can
+         (`SOC_ECDSA_SUPPORT_EXPORT_PUBKEY`: ESP32-C5 yes, ESP32-H2 no)**.
+      **Decided 2026-11-29: option B** for the H2's lost public key (the host hands it back, the
+      device checks it with a signature); marked TO BE REPLACED on the ESP32-C5
+      (`psa_export_public_key`, `SOC_ECDSA_SUPPORT_EXPORT_PUBKEY`). The ESP32-C6 does not help
+      here: it has no ECDSA peripheral.
+  2. [x] Bootloader/app compatibility across 5.5 -> 6.1, tried on the devkit (2026-11-30): the 6.1.1
+         bootloader boots the 5.5.6 app, and the 5.5.6 app installs the 6.1.1 app over the frozen
+         update mode, which the 6.1.1 bootloader boots; order bootloader first, then app. (image format, app
+         descriptor, MMU page size, Secure Boot verification).
+  3. [x] Port the crypto to PSA (2026-11-29): `pcrypto.c` (SHA-256, P-256 verify, raw->DER),
+         `rng_fill`; keystore_ecdsa.c: eFuse key as PSA opaque key (`esp_ecdsa_opaque_key_t`),
+         burn with psa_generate_key/export, self-test by a signature, option B
+         (`ks_adopt_public_key`, PROV SET_PUBKEY 0x07, status 6); keystore_sw.c / keystore_sim.c:
+         PSA keys from the stored scalar; epoch.c: EK by psa_generate_key, stored in the same
+         DER as before (the devkit keeps its epoch); certificates written by mbedTLS with a
+         throwaway issuer key, the TBS signed by IK through ks_sign_hash and reassembled (the H2's
+         opaque key cannot back mbedTLS's pk issuer: pk_wrap_psa exports the public key) and
+         verified before storing; challenge.c, session.c, update_ota.c: PSA hashing,
+         mbedtls_pk_sign / TLS without RNG callbacks. Config: `MBEDTLS_X509_CREATE_C` (off by
+         default in 6.1), POLY1305 option gone (CHACHAPOLY_C); Linux target: `idf.py --preview`,
+         `MBEDTLS_CUSTOM_MEM_ALLOC` (C library allocator). Host: record `ik_public`,
+         `enroll --ik-public`, the records' keys offered automatically. Tests on 6.1.1: chip
+         build clean (no warnings), C core 1658, host 149, interop 47/47 on the 6.1.1 Linux
+         firmware (incl. openssl -x509_strict on the new IK signatures, option B with refusal of
+         a foreign key).
+  3a. [ ] (was part of 3) The wire format and stored formats unchanged: proven by the golden
+         vectors and interop; on the devkit by the update without re-enrolment (step 5).: SHA-256, RNG, EK
+         issuance, TLS server, eFuse key as opaque key. The wire format stays byte-for-byte (the
+         golden vectors and interop prove it).
+  4. [x] The rest of the build errors; `secure.sh`, `prepare` for esptool v5 (2026-11-30):
+         hyphenated commands (`sign-data`, `verify-signature`, `write-flash`, `--after
+         hard-reset`, a repeated `--keyfile`); `secure.sh` loads ESP-IDF 6.1.1 also when another
+         ESP-IDF is loaded, builds into an empty directory (a CMake cache from 5.5.6 had built the
+         "6.1.1" bootloader and app with 5.5.6) and checks that both binaries carry the expected
+         ESP-IDF version. Bootloader version 2 = ESP-IDF 6.1.1.
+         Found: `esp_bootloader_get_description()` returns, in an app, the app's own compiled-in
+         copy, not the bootloader in flash; UPDATE_STATE, the INFO report and the device's "never
+         older" check now read the bootloader at offset 0 (`esp_ota_get_bootloader_description`).
+         New: `panicor-provision state` (read-only UPDATE_QUERY).
+  5. [x] Tests: C core, interop (Linux build on 6.1.1), then the devkit: app update over the update
+         mode from the 5.5.6 firmware (bootloader first if step 2 says so); dry run arms; the old
+         NVS (identity, epoch, chain) still accepted by the host without re-enrolment.
+         Done 2026-11-30: C core 1658, host 149, interop 47/47 on the 6.1.1 Linux firmware; devkit:
+         6.1.1 bootloader (version 2) and 6.1.1 app installed over the link, confirmed, the
+         existing enrolment (identity, epoch key in NVS, chain) accepted without re-enrolment,
+         self-check ok, dry run armed with epoch-key challenges answered and disarmed cleanly.
+      Decided 2026-11-30 (user: "update everything"): switched at once; the firmware no longer
+      builds with ESP-IDF 5.5.6 (PSA-only code).
+
+- [x] C30e. **Lock down the H2 devkit (variant A, key rotation)** (done 2026-11-30, all steps;
+      results in docs/hardware-tests.md) (requested 2026-11-30: do the
+      release experiment on this devkit and keep it as it is afterwards; new boards will be
+      ESP32-C5). Host for it: `~/.panicor` (CA named after this machine, role release, its own
+      signing key, backup key in `~/.panicor/backup/`). Each burn group is confirmed on its own.
+  1. [x] Read-only: eFuses, the IK public key from the certificate chain (option B after the
+         NVS erase), `~/.panicor` init + signing keys (no burn).
+  2. [x] **Burn group 1**: KEY3 = SECURE_BOOT_DIGEST1 (host key), KEY4 = SECURE_BOOT_DIGEST2
+         (backup key), via espefuse (download mode still open).
+  3. [x] Over the link: bootloader (version 2, the same 6.1.1 binary) signed with the dev, host and backup key; app signed
+         with the host key; both checked (signature blocks, reported version).
+  4. [x] **Burn group 2**: SECURE_BOOT_KEY_REVOKE0 (the development key is dead from then on).
+  5. [x] NVS erase (esptool, download mode): the device is unprovisioned, the IK stays in eFuse.
+  6. [x] **Burn group 3**: SPI_BOOT_CRYPT_CNT -> 0b111 and its write protection,
+         DIS_DOWNLOAD_MANUAL_ENCRYPT, DIS_PAD_JTAG, DIS_USB_JTAG, SOFT_DIS_JTAG; last
+         DIS_DOWNLOAD_MODE. Not DIS_USB_SERIAL_JTAG (the link).
+  7. [x] Release app (release config, devkit: no tamper marker) over the link; enrol with the
+         `~/.panicor` release CA (`--ik-public`); INFO security report "release state yes";
+         panicord with the release CA arms (dry run); a dev-key-signed image is refused.
+
+- [ ] C31. **Logs only to the host on release boards** (requested 2026-11-29, not started; waits
+      for confirmation). Today: ESP-IDF console on UART0 (devkit GPIO24 TX; on the PCB a pin of
+      the module), info level in development, warning in release; the ROM and the bootloader
+      also print on USB-Serial-JTAG before the firmware (the host skips it). Goal: development
+      boards log as today, level adjustable; release boards print nothing anywhere and hand
+      their log only to the authenticated host.
+  1. [ ] Release: `ESP_CONSOLE_NONE`, bootloader log none, panic silent (as now). ROM prints off:
+         `BOOT_ROM_LOG_ALWAYS_OFF` (burns `UART_PRINT_CONTROL`) and
+         `DIS_USB_SERIAL_JTAG_ROM_PRINT` - two more irreversible bits, listed in the first-boot
+         burn list.
+  2. [x] Firmware: `esp_log_set_vprintf` into a RAM ring buffer (also ESP-IDF's own messages),
+         level from Kconfig; nothing written to flash. Reset reason and the last panic reason
+         (RTC memory) kept for the next session.
+  3. [x] Protocol v8 (was planned as v7): device -> host `LOG` message inside the TLS session (after STATUS, then
+         when there is something new, rate-limited behind telemetry); the host writes it to its
+         journal with the device id. Development builds keep the console in addition.
+  4. [x] Tests: unit (ring buffer, truncation), simulator + interop (LOG reaches the journal,
+         never before the handshake), devkit: a release board prints nothing on UART/USB.
+      Done 2026-11-30: `hostlog.c` (ring of 32 lines, abnormal reset reason at boot), LOG 0x06
+      in sessions, one per telemetry frame; release: `ESP_CONSOLE_NONE`, warnings; panicord logs
+      them as "device: ..."; Session log sink (provisioning drops them). Tests: C core (vector),
+      simulator test, interop 49/49 (the Linux firmware's own lines in panicord's log). H2 (locked
+      down): v8 firmware installed from a v8 host over the frozen update mode while a normal
+      v7/v8 session was refused (first real cross-version update), the device's warnings arrive
+      in panicord's log, nothing on any console.
+      Step 1 still open: the ROM's boot messages (eFuses `UART_PRINT_CONTROL`,
+      `DIS_USB_SERIAL_JTAG_ROM_PRINT`) and the bootloader's log level (needs a bootloader
+      update) - irreversible, to be confirmed separately.
+      Open question kept: raising a release board's log level for one session (not done; the
+      build level is fixed).
+
+- [ ] C33. **Cleanup after a full review** (requested 2026-11-30: deadlocks/hangs in the
+  configuration paths, unclean code, whole firmware; H2 stays until further notice). Three
+  read-only reviews (firmware, panicord/control, link/proto/provision/sim); every finding is
+  checked against the code before it is fixed, with a test where the path can be simulated.
+  - Host, panicord/control:
+    - [x] D1. `Trigger::fire`: a second caller (main loop after the monitor fired) returned at
+      once; `run` could close the watchdog, clear the marker and exit before the power-off.
+      Now every caller waits; first reason stored before `fired`.
+    - [x] D2. `control --lines` without a tty: the tune step's line reader blocked on the
+      stdin lock the menu holds (same class as the tuning-screen hang).
+    - [x] D3. Tuning while panicord holds the dongle: stop the unit unless inactive/failed,
+      the configured `state_dir` in `panicorctl tune`.
+    - [x] D4. `panic = "abort"`: terminal and "start panicord again" not restored on a panic.
+    - [x] D5. WARNING `edit::write_atomic` as root: fixed temp name, follows symlinks, file
+      becomes root-owned.
+    - [x] D6. Facts gather runs children without timeout while the terminal is raw.
+    - [x] D7. Orderly stop: `session.close()` can block before the armed marker is cleared.
+      Done with L4: a tty write blocks at most 2 s, below the unit's TimeoutStopSec=5s.
+    - [x] D8. Dry-run/tuning sessions took a logind shutdown inhibitor.
+    - [x] D9. Log capture without a guard; smaller items (power key partial failure, Ctrl+C
+      in the proposal view, `--lines` on a tty, redraw without clear-to-end, typos).
+  - Link, protocol, provisioning, simulator:
+    - [x] L1. WARNING `Record::store`/`log` as root followed a planted `.rec.tmp`/`.log`
+      symlink and then chowned the target to the user (local privilege escalation). Now
+      exclusive create with O_NOFOLLOW, the owner set before writing, lstat for the owner.
+    - [x] L2. `Framed::hello` never ends while the device streams frames (deadline only
+      checked on a recv timeout).
+    - [x] L3. `Session::recv` swallows LOG without checking the deadline (a LOG flood hides a
+      TELEMETRY stall).
+    - [x] L4. Tty writes without a deadline.
+    - [x] L5. A late HELLO_ACK (second HELLO answered) fails the following TLS session.
+    - [x] L6. Simulator: TIOCNXCL never cleared while serving; exits on any link error.
+    - [x] L7. Enrolment: committed device without a record when the first session fails;
+      simulator sleep in production code.
+    - [x] L8. A lost UPDATE_CONFIRM ack makes the retry report "rolled back" for a confirmed
+      update. Accepted only after this host sent the confirmation (`confirm_sent`): otherwise
+      the same picture is a rollback to an image of the same version (interop found it).
+    - [x] L9. `send_update` does not refuse while an update is pending.
+    - [x] L10. Decoders accept non-zero padding (STATUS, TELEMETRY, RESPONSE); LOG accepted
+      in update mode.
+    - [x] L11. Overflow on device-supplied counters (debug builds), simulator image slice.
+    - [x] L12. `prepare`: children without timeout; signing key world-readable until chmod.
+    - [x] L13. `set_pubkey` candidates: an I/O error is "not adopted"; error matching by
+      strings.
+    - [x] L14. Dead code and leftovers (version 5 comments, ATECC backend name, test hooks,
+      duplicated update-session code, hand-parsed records, slot size twice).
+    - [x] L15. Lenient record parse (booleans, duplicate keys); no lock between writers.
+  - Firmware:
+    - [x] F1. Tamper latch (NVS, eFuse, logging, sensor lock) runs in the esp_timer task.
+    - [x] F2. A tamper event while the sensor is configured is lost.
+    - [x] F3. Sensor command timeout shorter than the worst-case START; late completion
+      answers the next command; `s_cfg` written without the lock; `standby()` under the lock.
+    - [x] F4. Self-issued identity: a failed COMMIT leaves the device stuck in WRONG_STATE.
+    - [x] F5. `CONFIG_MBEDTLS_THREADING_C` not pinned (signer and link task share PSA);
+      stale build directories from ESP-IDF 5.5.6.
+    - [x] F6. App update accepted while the running image is still pending verify; failed
+      rollback ignored. Host side done with L9 (no update over a pending one). Decided by the
+      user 2026-11-30: the firmware keeps accepting it (the pending image is simply replaced,
+      frozen update mode unchanged); the failed rollback is logged. **Open point:** the
+      correctness of an update has to be ensured another way (see "Open questions" below).
+    - [x] F7. `usb_link_reset`: `xStreamBufferReset` fails while the RX task is blocked.
+    - [x] F8. The boot self-check proves nothing (keystore, sensor).
+    - [x] F9. A failed boot counter increment goes unnoticed.
+    - [x] F10. UPDATE_* messages inside a session are dropped silently (comment says "ends").
+    - [x] F11. Dead code and stale comments (empty keystore component, ATECC backend id,
+      TinyUSB, NRST, unused parameters).
+    - [x] F12. `firmware/main/sensor.c` built for the host (`make -C
+      firmware/components/panicor_core/test`, `test_sensor`): FreeRTOS on pthreads and a
+      scripted fake bno08x driver (`test/sensor_host/`). Covers the boot stop, motion latch,
+      sensor reset / read error / stale reports, a failed configure, F3 (a late START
+      completion does not answer the next STOP) and F2 (tamper during configure latches at
+      start, later starts refused). Both fixes verified by reverting them (the test fails).
+  - [ ] C33 devkit: signed release update of the locked devkit to the C33 firmware
+    (`secure.sh build/sign/update release`), then the hardware checks (dry runs only).
+  - [x] Hardware tests of the C33 firmware on the locked devkit (docs/hardware-tests.md).
+  - [x] ESP-IDF 5.5.6 build folders removed; `run-interop.sh` defaults to `build-idf6`.
+  - [ ] Tamper test on the locked devkit: **not run** (2026-11-30). A mesh event stores
+    `tampered` in NVS for good; the device then refuses sessions and updates, and NVS can
+    only be erased with esptool, which the locked devkit no longer allows: the devkit would
+    be unusable. Waits for the user's decision (see the answer of 2026-11-30).
+  - Open questions (C33):
+    - Q1. Update correctness (F6 follow-up): how is a correct update ensured beyond signature,
+      secure version and the confirm-after-session rule? Candidates: the host refuses to
+      confirm unless a full armed dry-run session with telemetry passed; an image hash
+      reported in INFO and compared with the signed image; a staged update test in CI
+      (linux-device) before signing. Left open by the user (2026-11-30).
+    - Q2. Battery variant (docs/battery-variant.md): after the PCB redesign for the ESP32-C5
+      (user, 2026-11-30). Open point.
+    - Q3. Physical attacks (docs/physical-attacks.md): which countermeasures to implement.
+- [ ] C34. **Physical attack follow-ups** (requested 2026-11-30, answers to
+  docs/physical-attacks.md; numbers = rows there). Decisions of the user 2026-11-30 below.
+  - Goal: host-side plausibility checks on the telemetry, a failed arming that triggers (and
+    a "red mode" for the boot), suspend/DMA/hotplug checks visible in control, USB topology
+    and link timing pinned at enrolment with a picture in control, an optional switch loop
+    on one GPIO, a BNO085 fingerprint spike.
+  - Steps:
+    1. [x] Q13 failed arming: evidence failures trigger (TLS/identity, record checks, device
+       refusals, motion or a fault in the baseline, a link error after the TLS handshake);
+       "no dongle", no answer and configuration errors only refuse. Red mode
+       (`system.red_mode`, switchable in control): every failed arming of the service
+       triggers. Recovery hint: kernel parameter `systemd.mask=panicord.service`. Tuning and
+       dry runs never fire for real.
+    2. [x] #9 host-side check of the per-frame maxima against the host's thresholds
+       (sustained over several frames: a zeroed threshold on the dongle no longer hides
+       motion).
+    3. [x] #4 magnetometer plausibility (on): |B| within `detection.mag_min_ut..mag_max_ut`
+       (default 15..150 uT) at the end of the baseline and while armed.
+    4. [x] #11 frozen sensor: magnetometer or linear acceleration values unchanged for
+       `detection.frozen_ms` (0 = off until trained). Environment measurement in the tuning
+       (rest phase): longest unchanged runs and the |B| range of the real location, a
+       proposal with tolerance.
+    5. [x] #2 control: suspend state (setting, logind HandleLidSwitch /
+       LidSwitchIgnoreInhibited: a lid close ignores inhibitors by default), block it.
+    6. [x] #6 checks in --check and control: IOMMU / Thunderbolt DMA protection, Thunderbolt
+       security level, SysRq; optional hotplug trigger (`trigger.on_hotplug`: a new USB,
+       Thunderbolt or PCI device while armed).
+    7. [x] #8 USB topology (sysfs port path, hubs) and challenge round trip pinned in the
+       record at enrolment; compared at arming (`link.topology = off|warn|refuse`, default
+       warn); device clock against the host clock while armed (`link.max_lag_ms`); a picture
+       of the chain in control. #8/#12 hints in control (enrol in presence, directly in the
+       port).
+    8. [x] #3 BNO085 fingerprint spike: read FRS 0x4B4B (serial) and 0x74B4 (user record) on
+       the devkit (driver FRS read, logged once); if useful: write our own ID into the user
+       record at enrolment (a label, not a secret: anyone with SPI access can read/write it).
+    9. [x] #5 switch loop: NC switches in series from IO22 to GND, pull-up: high = open =
+       motion (reason bit 9 SWITCH), enabled by a CONFIG flag (protocol v9); PCB pads or
+       connector after the user's choice.
+  - Notes:
+    - #1 (power cut + cold boot): by design the motion detection is the guard; memory
+      encryption (SME/TME) is the recommended addition. Not caught: a desktop's plug or PSU
+      switch pulled without moving the chassis.
+    - #7 for the ESP32-C5: enable the glitch detector before the eFuse write protection;
+      list every write-protection group before burning.
+    - #10 automated test with a rotation plate (slow rotation, gyro auto-calibration).
+    - Tamper test on the locked devkit: later (user, 2026-11-30).
+  - Results 2026-11-30: devkit on 39d7b51 (protocol v9), docs/hardware-tests.md rows 9-12.
+    #3: the devkit's BNO085 has an empty serial record and an empty user record (no factory
+    ID). #8: interop "foreign host" / "twin host" now trigger (an authentication failure is
+    evidence).
+  - Follow-up 2026-11-30 (user: connector; no IO22 on the board; label at first enrolment):
+    10. [x] Switch loop on IO11 (MINI-1 pin 21, `CONFIG_PANICOR_SWITCH_GPIO`, devkit: none,
+        its IO11 is the BNO NRST wire); J2 JST SH 2-pin (SM02B-SRSS-TB) + R12 1 kOhm in
+        design.py, footprint from the KiCad library.
+    11. [ ] J2 placement, routing, fab.sh: the connector does not fit the 31.5 mm stick (plug
+        pads and holes at x > 73); needs a longer board, KiCad (not installed here) and the
+        Freerouting go-ahead. gen_pcb.py has a provisional position.
+    12. [x] Sensor label (protocol v10): CONFIG `sensor_label`, STATUS `sensor_label`; the
+        device writes it once into the BNO085's empty user record (FRS 0x74B4) and reports it
+        at every start; enrolment writes a random one, panicord pins one for older records,
+        reconfirm accepts a changed one; another value = refusal (evidence: triggers).
+  - Postponed by the user (2026-11-30): J2 placement/routing (step 11), the frozen-sensor
+    default (measure at the real location), the devkit switch-loop test (a free GPIO), the
+    tamper test.
+
+- [ ] C35. **Move panicor to a separate test machine for the real trigger** (requested
+  2026-11-30). The locked devkit can never be enrolled again (NVS erase needs esptool, its
+  download mode is off): it trusts only the `~/.panicor` host identity, so that identity and
+  the device record move with it, and from then on the test machine is the dongle's only host
+  (two hosts with their own records would refuse each other's sessions).
+  - Steps:
+    1. [x] `host/hwtest/make-kit.sh`: packages (.deb + Arch), the host identity without
+       `ca.key` and the Secure Boot keys, the device record, a panicor.toml for /etc/panicor
+       (dry run), the udev rule for this dongle's serial, the hwtest tools and the runbook, as
+       one tar (0600, it holds `host.key`); `--retire` parks the local record afterwards.
+    2. [x] `host/hwtest/install-kit.sh` for the test machine: package, files with root-only
+       modes, udev rule, `panicord --check`; `ROOT=` for a trial into a directory.
+    3. [x] `docs/test-machine.md`: prerequisites (LUKS test install, a second machine for
+       listen.py), transfer, dry run, tuning at the real place, `dry_run = false`, the test
+       list (hardware-tests 1.5, 1.7, C34 checks), recovery, firmware updates from there.
+    4. [x] Trial: kit built, installed into a directory with `ROOT=`, config valid.
+       (2026-11-30: 4.9 MB, both packages, modes root-only, a second install refuses to
+       overwrite, `panicord --check` accepts the config, the udev serial matches the dongle.)
+    5. [x] On the test machine: install, dry run, setup, real triggers (motion, pull, link
+       loss, kill -9, coordinated reboot), lid, power button, power cut after arming
+       (hardware-tests.md "Test machine"). The RAM check after a trigger needs a cold-boot rig
+       (VM measurements cover it). Finding: closing the lid triggers (lid magnets).
+    6. [x] Fixes from the tests: RestartSec=100ms with back-off (kill -9 left 5 s unprotected);
+       the tty close no longer hangs on a deaf dongle.
+    7. [x] **Deaf dongle after a warm host reboot**: cause found 2026-11-30 (hardware-tests.md
+       "Test machine" row 15): a brownout during the host's reboot, at the power-on reset
+       GPIO9 (BOOT strap) reads low, the ROM picks USB download mode, which the eFuse
+       disables, and restarts in a loop with the latched strap (only a power-on samples it
+       again). The earlier trials (USB block reset from the app, reverted) could not help.
+       Reproduced with the FTDI's GND connected (row 17): the laptop dips VBUS at every warm
+       reboot. A 10 kOhm GPIO9 pull-up on the devkit had no effect (row 18): the chip resets
+       during the dip at too low a voltage while EN stays high (the EN capacitor stays
+       charged). Fix (the usual one, Espressif's design guidelines recommend a reset IC for
+       dipping supplies): voltage supervisor U5 (APX803S-29, 2.93 V, open-drain, ~240 ms) on
+       EN in design.py, R1/C5 kept; R13 removed again. Schematic regenerated; layout, ERC/DRC
+       with KiCad and the devkit retrofit (a supervisor bodged onto 3V3/GND/EN) open.
+       Software fix (row 19): the brownout interrupt puts the chip into deep sleep instead of
+       restarting (PANICOR_BROWNOUT_SLEEP, detector at 2.94 V): 4/4 warm reboots passed, on
+       in release builds. Without the GPIO9 resistor: 3/3 (row 20); release image 639344a: pass
+       (row 22). Done in software. The supervisor U5 was taken out of the design again (user,
+       2026-11-30: no need for now); a candidate if deeper or longer dips show up.
+    8. [x] **Test machine reboot hung in the shutdown hook** (row 16, twice): it stopped between
+       "page cache dropped" and "keys wiped": the hook's own code pages, evicted by the cache
+       drop, were read back from the suspended root. Fixed: mlockall() first (HISTORY.md);
+       3 reboots without a hang on the test machine (row 21).
+  - Open: which distribution the test machine runs; SSH access for running the tests from
+    here (optional).
+
+- [x] C36. **Suspend and the power button while armed** (requested 2026-11-30 after the
+  test-machine lid and power-button tests). Goal: an armed machine never sleeps with the keys in
+  RAM, and holding the power button wipes the keys before the hardware cuts the power.
+  - Steps:
+    1. [x] `system.inhibit_suspend = true` by default.
+    2. [x] The package installs `LidSwitchIgnoreInhibited=no` (logind drop-in in
+       /usr/lib/systemd/logind.conf.d; it only acts while a block is held, i.e. while armed).
+    3. [x] A suspend that starts while armed despite the block (`systemctl suspend -i`)
+       triggers: a systemd-sleep hook (`panicorctl sleep-hook pre`) asks panicord over the
+       control socket (`suspend`) and waits; panicord fires (reason "suspend while armed").
+    4. [x] Power button: released within 1 s = coordinated power-off (as now); still held after
+       1 s = trigger (reason "power button held"), before the controller cuts the power (~4 s).
+    5. [x] Tests (press tracker, ctl suspend in the simulated-device tests), docs, runbook.
+    6. [x] On the test machine (hardware-tests.md rows 28-32): the ThinkPad's ACPI power
+       button reports press and release 15 us apart, so a hold is invisible to the OS; the
+       held-button trigger only helps on buttons with a real release. Decided by the user: the
+       power button stays a coordinated power-off; panicord stays armed through it (verified:
+       motion during a 90 s shutdown powered off at once). Residual: holding the button until
+       the controller's cut (~4 s) during a slow shutdown leaves the keys in RAM. Suspend
+       while armed: `systemctl suspend -i` is refused by systemd 262 (polkit); starting
+       systemd-suspend.service directly is caught by the sleep hook, the trigger runs 12 ms
+       before the suspend entry (rows 31-32).
+
+- [x] C37. **The power button always triggers while armed; the dongle's USB identity**
+  (requested 2026-11-30). The ThinkPad's ACPI button hides a hold (C36), so a long press could
+  cut the power during a coordinated shutdown with the keys in RAM. Decided by the user: every
+  press while armed triggers; the coordinated power-off is only `panicorctl poweroff/reboot`
+  (root, e.g. over an authenticated SSH session).
+  - Steps:
+    1. [x] powerkey: trigger on the press (value 1); the short/held tracker goes again.
+    2. [x] Docs (README, hardening.md, test-machine.md), tests.
+    3. [x] Evaluate: can the dongle present itself as "panicor" (VID 0x0906, PID 0x3010, user
+       2026-11-30) with its firmware version instead of Espressif's "USB JTAG/serial debug
+       unit"? Not on the ESP32-H2 or C5: the USB Serial/JTAG controller is fixed-function
+       hardware (ESP-IDF docs), descriptors in silicon, no USB OTG on either chip. Options: a
+       USB-UART bridge with programmable descriptors (e.g. CP2102N, FT230X) and the link over
+       UART; a chip with USB OTG and an ECDSA peripheral (ESP32-P4: too large); host side
+       only: udev properties (ID_VENDOR/ID_MODEL "panicor", the by-id name). Not pursued for now.
+    4. [x] Ctrl-Alt-Del while armed triggers too (user 2026-11-30: a keyboard is physical
+       access); `ctrl-alt-del.target` → `panicorctl ctrl-alt-del` → control socket
+       `ctrl-alt-del` (like the sleep hook's `suspend`), reason 23; not armed: reboot.
+    5. [x] On the test machine (hardware-tests.md rows 33-35): Ctrl-Alt-Del armed → trigger,
+       not armed → reboot; the power button triggers (row 36; a firm press moves the dongle
+       and the motion trigger fires first, rows 34).
+  - USB identity: none of the options for now (user 2026-11-30).
+
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
       (check-in within an interval while armed, warning, grace period, then coordinated
@@ -912,3 +1615,20 @@ Answered (2026-11-15):
 - Testing: simulator-based integration tests and host-run firmware unit tests as in steps
   25–27.
 - Host language: Rust confirmed.
+
+Answered (C27, 2026-11-28): graph layout C (rows + one large braille chart of the selected
+check, threshold line, phase marks); a calibration mode with phases rest / allowed / must
+trigger; proposal rules as in C27 step 3.
+
+Answered (C29, 2026-11-29): plan confirmed; the eFuse tamper marker is enabled later by a
+signed update; the host must never be powered off by tests (all runs dry, as the user).
+
+Open (C29, 2026-11-29):
+
+- Where the Secure Boot signing key lives on this machine for the devkit test (proposed:
+  `~/.local/share/panicor-hw/secure_boot_signing_key.pem`, outside the repo, 0600; you keep a
+  backup: losing it means no more updates for every dongle burnt with its digest).
+- When a new image counts as good (proposed: self-check at boot plus the first authenticated
+  session within 60 s of the update; otherwise the next reset rolls back).
+- Update while armed: never (proposed); the host disarms first, which leaves the machine
+  unprotected during the update (~30 s).

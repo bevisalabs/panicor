@@ -10,6 +10,7 @@
 /firmware/build-*/
 /firmware/components/panicor_core/test/build/
 /firmware/test/linux-device/build/
+/firmware/test/linux-device/build-*/
 /firmware/test/linux-device/sdkconfig
 /firmware/test/linux-device/sdkconfig.old
 /firmware/test/linux-device/dependencies.lock
@@ -50,3 +51,8 @@ __pycache__/
 # VM test credentials and state (host/vmtest/vm.env.example is the template)
 /host/vmtest/vm.env
 /host/dist
+
+# firmware/tools/secure.sh: private settings (template firmware/secure.env.example)
+/firmware/secure.env
+/firmware/secure.env.*
+!/firmware/secure.env.example

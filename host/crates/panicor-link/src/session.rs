@@ -12,19 +12,37 @@ use rustls::{ClientConfig, ClientConnection, Connection, ServerConfig, ServerCon
 use crate::framed::Framed;
 use crate::LinkError;
 
-#[derive(Debug)]
 pub struct Session<F> {
     conn: Connection,
     io: Framed<F>,
     plain: MessageDecoder,
+    /// Where the device's LOG lines go (PLAN.md C31); recv() never returns them.
+    log_sink: Option<Box<dyn FnMut(&panicor_proto::app::DeviceLog) + Send>>,
+    /// Host side of the update mode: no LOG there (protocol.md, "sessions only").
+    update_mode: bool,
+}
+
+impl<F> std::fmt::Debug for Session<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Session")
+    }
 }
 
 impl<F: Read + Write + AsRawFd> Session<F> {
     /// Host role: HELLO(session), then TLS client handshake, both until `deadline`.
-    pub fn connect(mut io: Framed<F>, cfg: Arc<ClientConfig>, deadline: Instant) -> Result<Self, LinkError> {
-        io.hello(Mode::Session, deadline)?;
+    pub fn connect(io: Framed<F>, cfg: Arc<ClientConfig>, deadline: Instant) -> Result<Self, LinkError> {
+        Self::connect_mode(io, Mode::Session, cfg, deadline)
+    }
+
+    /// Host role in the update mode (frozen since 1.0): same TLS, only update messages.
+    pub fn connect_update(io: Framed<F>, cfg: Arc<ClientConfig>, deadline: Instant) -> Result<Self, LinkError> {
+        Self::connect_mode(io, Mode::Update, cfg, deadline)
+    }
+
+    fn connect_mode(mut io: Framed<F>, mode: Mode, cfg: Arc<ClientConfig>, deadline: Instant) -> Result<Self, LinkError> {
+        io.hello(mode, deadline)?;
         let conn = ClientConnection::new(cfg, crate::tls::device_server_name())?;
-        let mut s = Self { conn: conn.into(), io, plain: MessageDecoder::new() };
+        let mut s = Self { conn: conn.into(), io, plain: MessageDecoder::new(), log_sink: None, update_mode: mode == Mode::Update };
         s.handshake(deadline)?;
         Ok(s)
     }
@@ -37,7 +55,7 @@ impl<F: Read + Write + AsRawFd> Session<F> {
             Ok(c) => c,
             Err(e) => return Err(Box::new((e.into(), io))),
         };
-        let mut s = Self { conn: conn.into(), io, plain: MessageDecoder::new() };
+        let mut s = Self { conn: conn.into(), io, plain: MessageDecoder::new(), log_sink: None, update_mode: false };
         match s.handshake(deadline) {
             Ok(()) => Ok(s),
             Err(e) => Err(Box::new((e, s.io))),
@@ -47,6 +65,12 @@ impl<F: Read + Write + AsRawFd> Session<F> {
     /// The peer's end-entity public key (host side: the device's epoch key).
     pub fn peer_point(&self) -> Option<[u8; 65]> {
         crate::ids::cert_point(self.conn.peer_certificates()?.first()?)
+    }
+
+    /// The certificate chain the peer presented (DER, end entity first), for inspection
+    /// tools; verification happened in the handshake.
+    pub fn peer_chain(&self) -> Vec<Vec<u8>> {
+        self.conn.peer_certificates().map(|c| c.iter().map(|d| d.as_ref().to_vec()).collect()).unwrap_or_default()
     }
 
     pub fn framed(&self) -> &Framed<F> {
@@ -109,11 +133,30 @@ impl<F: Read + Write + AsRawFd> Session<F> {
         self.flush_tls()
     }
 
-    /// Next application message, or `LinkError::Timeout` once `deadline` passes.
+    /// Send the device's LOG lines to `sink` (default: dropped).
+    pub fn set_log_sink(&mut self, sink: impl FnMut(&panicor_proto::app::DeviceLog) + Send + 'static) {
+        self.log_sink = Some(Box::new(sink));
+    }
+
+    /// Next application message, or `LinkError::Timeout` once `deadline` passes. LOG lines
+    /// are handed to the log sink, not returned.
     pub fn recv(&mut self, deadline: Instant) -> Result<Message, LinkError> {
         self.io.set_deadline(Some(deadline));
         loop {
             if let Some(m) = self.plain.next_message()? {
+                if let Message::Log(l) = &m {
+                    if self.update_mode {
+                        return Err(LinkError::Unexpected("LOG in the update mode"));
+                    }
+                    if let Some(sink) = self.log_sink.as_mut() {
+                        sink(l);
+                    }
+                    // a flood of LOG must not hide that nothing else arrives in time
+                    if Instant::now() >= deadline {
+                        return Err(LinkError::Timeout);
+                    }
+                    continue;
+                }
                 return Ok(m);
             }
             let mut buf = [0u8; 512];

@@ -1,6 +1,9 @@
-//! The power button while armed (PLAN.md C21): logind is told to leave it alone (inhibitor
-//! `handle-power-key`), panicord reads the "Power Button" input device itself and turns a
-//! press into a coordinated power-off.
+//! The power button while armed (PLAN.md C21, C37): logind is told to leave it alone
+//! (inhibitor `handle-power-key`), panicord reads the "Power Button" input device itself, and
+//! every press triggers. ACPI buttons (laptops) report press and release together, so a hold
+//! cannot be told from a tap, and a hold ends in the controller's power cut after ~4 s with
+//! the keys in RAM (measured on a ThinkPad, 2026-11-30). A coordinated power-off is
+//! `panicorctl poweroff` (root).
 
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -38,9 +41,11 @@ fn is_press(ev: &[u8; EVENT_LEN]) -> bool {
 /// Open the buttons now (arming) and call `on_press` for every press. Returns how many
 /// devices are watched.
 pub fn watch(on_press: impl Fn() + Send + Sync + Clone + 'static) -> io::Result<usize> {
+    // All devices open before the first watcher starts: a failure then leaves nothing running
+    // (the caller leaves the button to logind, and both would act on a press).
+    let files = find().iter().map(File::open).collect::<io::Result<Vec<_>>>()?;
     let mut n = 0;
-    for path in find() {
-        let mut f = File::open(&path)?;
+    for mut f in files {
         let cb = on_press.clone();
         thread::Builder::new().name("panicor-powerkey".into()).spawn(move || {
             let mut ev = [0u8; EVENT_LEN];
@@ -67,6 +72,9 @@ mod tests {
         ev[20..24].copy_from_slice(&1i32.to_ne_bytes());
         assert!(is_press(&ev));
         ev[20..24].copy_from_slice(&0i32.to_ne_bytes()); // release
+        assert!(!is_press(&ev));
+        ev[20..24].copy_from_slice(&1i32.to_ne_bytes());
+        ev[18..20].copy_from_slice(&30u16.to_ne_bytes()); // KEY_A
         assert!(!is_press(&ev));
     }
 }

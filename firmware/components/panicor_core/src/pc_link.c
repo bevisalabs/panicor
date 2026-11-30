@@ -89,3 +89,16 @@ size_t pc_link_encode(uint8_t kind, const uint8_t *payload, size_t len, uint8_t 
     }
     return PC_LINK_HEADER_LEN + len;
 }
+
+uint8_t pc_hello_check(uint8_t version, uint8_t mode, uint8_t *ack_version)
+{
+    if (mode == PC_MODE_UPDATE) {
+        *ack_version = PC_UPDATE_PROTOCOL_VERSION;
+        return version == PC_UPDATE_PROTOCOL_VERSION ? PC_ACK_OK : PC_ACK_UNSUPPORTED_VERSION;
+    }
+    *ack_version = PC_PROTOCOL_VERSION;
+    if (mode != PC_MODE_SESSION && mode != PC_MODE_PROVISION) {
+        return PC_ACK_UNSUPPORTED_MODE;
+    }
+    return version == PC_PROTOCOL_VERSION ? PC_ACK_OK : PC_ACK_UNSUPPORTED_VERSION;
+}

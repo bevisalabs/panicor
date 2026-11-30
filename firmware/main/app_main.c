@@ -1,10 +1,16 @@
 /* panicor firmware: link dispatcher (docs/protocol.md section 1).
  *
- * Tasks: TinyUSB (driver), link (this file + session.c + provision.c), sensor (sensor.c). */
+ * Tasks: usb_rx (usb_link.c, USB-Serial-JTAG into a stream buffer), link (this file +
+ * session.c + provision.c + update_ota.c), sensor (sensor.c, BNO08x over SPI), signer
+ * (challenge.c, epoch-key challenges), tamper (tamper.c, mesh check); the esp_timer task
+ * runs the update's rollback timer. */
 #include <string.h>
 
 #include "board.h"
 #include "esp_log.h"
+#include "esp_brownout.h"
+#include "esp_sleep.h"
+#include "hostlog.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -17,6 +23,7 @@
 #include "challenge.h"
 #include "session.h"
 #include "store.h"
+#include "update.h"
 #include "usb_link.h"
 
 static const char *TAG = "panicor";
@@ -29,9 +36,9 @@ static void led(bool on)
     gpio_set_level(BOARD_LED, on);
 }
 
-static esp_err_t send_ack(uint8_t mode, uint8_t status)
+static esp_err_t send_ack(uint8_t version, uint8_t mode, uint8_t status)
 {
-    const uint8_t ack[3] = {PC_PROTOCOL_VERSION, mode, status};
+    const uint8_t ack[3] = {version, mode, status};
     return usb_link_send(PC_KIND_HELLO_ACK, ack, sizeof(ack), pdMS_TO_TICKS(ACK_TIMEOUT_MS));
 }
 
@@ -69,18 +76,32 @@ static const pc_frame_t *dispatch(const pc_frame_t *hello)
     if (hello->len != 2) {
         return NULL;
     }
-    uint8_t version = hello->payload[0], mode = hello->payload[1];
-    if (version != PC_PROTOCOL_VERSION) {
-        send_ack(mode, PC_ACK_UNSUPPORTED_VERSION);
+    uint8_t version = hello->payload[0], mode = hello->payload[1], av;
+    uint8_t check = pc_hello_check(version, mode, &av);
+    if (check != PC_ACK_OK) {
+        send_ack(av, mode, check);
         return NULL;
     }
     switch (mode) {
-    case PC_MODE_SESSION:
+    case PC_MODE_UPDATE: {
         if (!store_committed()) {
-            send_ack(mode, PC_ACK_NOT_PROVISIONED);
+            send_ack(av, mode, PC_ACK_NOT_PROVISIONED);
             return NULL;
         }
-        if (send_ack(mode, PC_ACK_OK) != ESP_OK) {
+        if (send_ack(av, mode, PC_ACK_OK) != ESP_OK) {
+            return NULL;
+        }
+        led(true);
+        bool again = session_run_update();
+        led(false);
+        return again ? session_pending_hello() : NULL;
+    }
+    case PC_MODE_SESSION:
+        if (!store_committed()) {
+            send_ack(av, mode, PC_ACK_NOT_PROVISIONED);
+            return NULL;
+        }
+        if (send_ack(av, mode, PC_ACK_OK) != ESP_OK) {
             return NULL;
         }
         led(true);
@@ -89,15 +110,15 @@ static const pc_frame_t *dispatch(const pc_frame_t *hello)
         return again ? session_pending_hello() : NULL;
     case PC_MODE_PROVISION:
         if (store_committed()) {
-            send_ack(mode, PC_ACK_LOCKED);
+            send_ack(av, mode, PC_ACK_LOCKED);
             return NULL;
         }
-        if (send_ack(mode, PC_ACK_OK) != ESP_OK) {
+        if (send_ack(av, mode, PC_ACK_OK) != ESP_OK) {
             return NULL;
         }
         return provisioning();
     default:
-        send_ack(mode, PC_ACK_UNSUPPORTED_MODE);
+        send_ack(av, mode, PC_ACK_UNSUPPORTED_MODE);
         return NULL;
     }
 }
@@ -135,8 +156,27 @@ static void link_task(void *arg)
     }
 }
 
+#if CONFIG_PANICOR_BROWNOUT_SLEEP
+/* Brownout interrupt (IRAM, interrupt context): sleep through the dip instead of restarting,
+ * see PANICOR_BROWNOUT_SLEEP. esp_deep_sleep_start() does not return; the timer wake-up was
+ * set at boot. */
+static void IRAM_ATTR on_brownout(void)
+{
+    ESP_DRAM_LOGE(TAG, "brownout: deep sleep for %d ms", CONFIG_PANICOR_BROWNOUT_SLEEP_MS);
+    esp_deep_sleep_start();
+}
+#endif
+
 void app_main(void)
 {
+    hostlog_init(); /* first: every later log line also goes to the host (PLAN.md C31) */
+#if CONFIG_PANICOR_BROWNOUT_SLEEP
+    if (esp_reset_reason() == ESP_RST_DEEPSLEEP) {
+        ESP_LOGW(TAG, "woke from the brownout deep sleep");
+    }
+    esp_sleep_enable_timer_wakeup((uint64_t)CONFIG_PANICOR_BROWNOUT_SLEEP_MS * 1000u);
+    ESP_ERROR_CHECK(esp_brownout_register_callback(on_brownout));
+#endif
     ESP_LOGI(TAG, "starting");
     gpio_config_t io = {.pin_bit_mask = 1ULL << BOARD_LED, .mode = GPIO_MODE_OUTPUT};
     gpio_config(&io);
@@ -146,7 +186,20 @@ void app_main(void)
     ESP_ERROR_CHECK(store_init());
     if (store_committed()) {
         /* Power-ups since COMMIT: the host refuses a device that was powered elsewhere. */
-        ESP_LOGI(TAG, "boot %lu of this epoch", (unsigned long)store_counter_inc(STORE_CNT_BOOT));
+        /* Never inside the log macro: below the log level ESP_LOGI is compiled out, arguments
+         * included (release builds log warnings only), and the boot would not be counted. */
+        uint32_t boot = 0;
+        for (int i = 0; i < 3 && boot == 0; i++) {
+            boot = store_counter_inc(STORE_CNT_BOOT);
+        }
+        if (boot == 0) {
+            /* An uncounted power-up is what the host's boot check must never miss: no session
+             * without it. A device whose NVS takes no write could not count a session either;
+             * the reset reason reaches the host's log at the next boot. */
+            ESP_LOGE(TAG, "boot counter not stored: restarting");
+            esp_restart();
+        }
+        ESP_LOGI(TAG, "boot %lu of this epoch", (unsigned long)boot);
     }
     esp_err_t ks = ks_init();
     if (ks != ESP_OK) {
@@ -155,6 +208,17 @@ void app_main(void)
         ESP_LOGE(TAG, "keystore unavailable: %s", esp_err_to_name(ks));
     }
     ESP_ERROR_CHECK(sensor_init(session_notify_latch));
+    /* Put the sensor to sleep until a session: the first exchange with it. */
+    esp_err_t sens = sensor_stop();
+    if (sens != ESP_OK) {
+        ESP_LOGE(TAG, "sensor does not answer: %s", esp_err_to_name(sens));
+    }
+    /* A freshly updated image must prove itself (PLAN.md C29): a failed self-check rolls back.
+     * It checks what a session needs: the identity key (and, once committed, its public key)
+     * and an answering sensor. */
+    uint8_t pub[KS_PUBKEY_LEN];
+    bool key_ok = ks == ESP_OK && (!store_committed() || (ks_has_key() && ks_public_key(pub) == ESP_OK));
+    update_boot_check(key_ok && sens == ESP_OK);
     ESP_ERROR_CHECK(challenge_init());
     /* Before the link starts: a tampered device must never answer a session with OK. */
     tamper_init();

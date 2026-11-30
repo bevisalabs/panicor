@@ -35,6 +35,18 @@ impl TryFrom<u8> for Kind {
 pub enum Mode {
     Session = 1,
     Provision = 2,
+    /// Frozen since 1.0: only the update messages, version `UPDATE_PROTOCOL_VERSION`.
+    Update = 3,
+}
+
+impl Mode {
+    /// The HELLO version for this mode.
+    pub fn version(self) -> u8 {
+        match self {
+            Self::Update => crate::UPDATE_PROTOCOL_VERSION,
+            _ => crate::PROTOCOL_VERSION,
+        }
+    }
 }
 
 /// HELLO_ACK status codes.
@@ -77,7 +89,7 @@ pub fn encode(kind: Kind, payload: &[u8], out: &mut Vec<u8>) -> Result<(), Proto
 
 pub fn hello(mode: Mode) -> Vec<u8> {
     let mut out = Vec::with_capacity(HEADER_LEN + 2);
-    encode(Kind::Hello, &[crate::PROTOCOL_VERSION, mode as u8], &mut out).expect("small");
+    encode(Kind::Hello, &[mode.version(), mode as u8], &mut out).expect("small");
     out
 }
 

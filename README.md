@@ -97,6 +97,12 @@ records, never key files).
    panicord --config /etc/panicor/panicor.toml --check
    panicord --config /etc/panicor/panicor.toml --dry-run --telemetry
    ```
+   or tune interactively (live graph, calibration with rest / allowed disturbances / must
+   trigger, threshold proposals; dry run, stops a running panicord first):
+   ```
+   panicorctl control        # section Detection → Tune thresholds
+   panicorctl tune --config /etc/panicor/panicor.toml
+   ```
 5. Install the udev rule (the one `enroll` printed: the ESP32-H2 shares VID/PID `303a:1001`
    with every Espressif dev board, so the rule matches the device's serial number), use
    `device = "/dev/panicor"`, set `dry_run = false`, then `systemctl enable --now panicord`.
@@ -127,6 +133,9 @@ sudo panicorctl poweroff
 systemd stops every service in order (Docker and the like included), unmounts the filesystems,
 and the shutdown hook wipes the disk keys at the very end; panicord stays armed until it is
 stopped last, so moving the machine meanwhile still triggers. While armed, a plain
-`systemctl reboot` or the desktop's Restart is refused (logind inhibitor); the power button
-and Ctrl-Alt-Del run the coordinated power-off. A shutdown that bypasses all of that triggers
-(key wipe and immediate power-off). Details: [docs/hardening.md](docs/hardening.md).
+`systemctl reboot` or the desktop's Restart is refused (logind inhibitor); the coordinated
+power-off is `panicorctl poweroff` / `reboot` (root, e.g. over SSH). **The power button and
+Ctrl-Alt-Del trigger** (key wipe and power-off within milliseconds): both are physical access,
+and on laptops a tap and a hold of the power button look the same to the system, while a hold
+ends in the machine's own power cut after about 4 s with the keys in RAM. Suspend is blocked while armed
+(also the lid), and a suspend that starts anyway triggers. A shutdown that bypasses all of that triggers too. Details: [docs/hardening.md](docs/hardening.md).

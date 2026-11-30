@@ -2,6 +2,154 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2026-11-30 — the shutdown hook could hang inside the key wipe (C35)
+
+`panicorctl shutdown-hook`, the last step of every systemd reboot and power-off, dropped the
+page cache and then suspended the dm-crypt root to wipe its key, without locking its own memory.
+Dropping the cache also evicts the hook's own code pages; one of them read back from the
+suspended root blocks for good. On the test machine (2026-11-30) two of about ten reboots hung
+between "page cache dropped" and "keys wiped": the machine stayed powered, the root key
+possibly still in RAM, until someone pressed Ctrl-Alt-Del or systemd's reboot watchdog reset
+it (10 min). The hook now calls `mlockall(MCL_CURRENT | MCL_FUTURE)` first, as panicord does for
+its trigger.
+
+Found by the trigger tests on the test machine.
+
+## 2026-11-30 — root wrote configuration files through planted links (C33 D5)
+
+`control`'s `edit::write_atomic` (configuration and threshold changes, run as root) used the
+fixed temporary name `.<name>.panicor-tmp`, opened with create+truncate and without
+`O_EXCL`/`O_NOFOLLOW`, and never set an owner. For a `panicor.toml` in a user's directory
+(`~/.panicor`) anyone who could write there could plant a link at the temporary name and have
+root overwrite its target; every write also turned the file root-owned, and two writers
+(tuning and a configuration step) shared one temporary file. Now `control` and the device
+records use one function, `panicor_link::fsutil::write_atomic`: a temporary name unique to the
+process and call, exclusive create without following links, mode and owner of the replaced
+file set before writing, the temporary file removed on failure.
+
+Found by the C33 review of panicord/control.
+
+## 2026-11-30 — root followed planted symlinks in the record directory (C33 L1)
+
+`Record::store` opened the fixed name `<id>.rec.tmp` with create+truncate, without
+`O_NOFOLLOW`/`O_EXCL`, and then (since the same day) chowned it to the owner of the record.
+Root (`panicord`, `panicorctl control`) writes records into a directory that may belong to an
+ordinary user (`~/.panicor/records`). That user could plant `<id>.rec.tmp -> /etc/shadow`:
+root truncated the target, wrote the record into it and handed it to the user, a local
+privilege escalation. `Record::log` followed a planted `.log` link the same way (append).
+
+Now: a stale or planted temp entry is removed (a symlink as the link itself), the file is
+created exclusively with `O_NOFOLLOW`, its owner set before anything is written, the owner
+read with lstat; the log is opened with `O_NOFOLLOW` and keeps the directory's owner.
+
+Found by the C33 review of the link crate.
+
+## 2026-11-30 — a second trigger caller could end the process before the power-off (C33 D1)
+
+`Trigger::fire` returned at once for every caller after the first. When the monitor thread
+fired (link timeout, e.g. after a resume), the main loop's next `fire` returned, and `run`
+went on to close the hardware watchdog, clear the armed marker and exit with code 3 while the
+wipe/power-off threads were still in their steps: the machine could stay on with keys in
+RAM, nothing restarted the daemon. Now every caller waits until the power-off was issued
+(for real none returns); the first reason is stored before the fired flag.
+
+Found by the C33 review of panicord.
+
+## 2026-11-30 — Release builds did not count power-ups (boot counter inside a log macro)
+
+`app_main.c` incremented the boot counter as an argument of `ESP_LOGI`. Below the configured
+log level ESP-IDF compiles the macro out together with its arguments; release builds log
+warnings only, so a release dongle never counted a power-up. The host's detection of a
+power-up outside the host (boot count in STATUS and in the session chain) did not work on any
+release build. Development builds (info level) were not affected, which is why no test
+caught it. Found on the H2 devkit with the first release build that ran on hardware
+(C30e): after an update the device reported boot 0.
+
+Fix: the increment is a statement of its own. `firmware/tools/check-log-side-effects.sh`
+fails on calls with effects (store, keystore, eFuse, NVS, update, PSA, OTA) inside ESP_LOG
+arguments; it runs before every `secure.sh build` and at the start of interop.
+
+## 2026-11-30 — The device's "never an older bootloader" check compared the wrong version (C30c)
+
+`update_ota.c` took the running bootloader's version from `esp_bootloader_get_description()`.
+In an app that returns the app's own compiled-in copy (`CONFIG_BOOTLOADER_PROJECT_VER` of the
+app's build), not the bootloader at offset 0. So the device-side refusal of an older
+bootloader compared against a build setting, and UPDATE_STATE and the INFO report showed that
+setting instead of the real bootloader. The host-side check (version recorded per dongle) was
+unaffected. Found on the devkit after installing the ESP-IDF 6.1.1 bootloader: the 5.5.6 app
+still reported version 1.
+
+Fix: `update_bootloader_version()` reads the bootloader in flash
+(`esp_ota_get_bootloader_description(NULL, ...)`); used by the check, UPDATE_STATE and INFO.
+Verified on the devkit: version 2 reported after the 6.1.1 bootloader.
+
+## 2026-11-29 — A short USB "disconnect" ended sessions silently (could trigger a power-off while armed)
+
+ESP-IDF reports the USB-Serial-JTAG link as disconnected after 3 ms without a start-of-frame.
+`usb_link` ended the session at the first such report, without a TLS alert. On the H2 devkit
+this happened during flash writes: updates stalled at random points (3 of 9 attempts, the
+device kept running, no reboot); while armed the same would look like a link loss to the
+host, which powers the machine off. The earlier one-off findings "first update after refusals
+timed out" and "one sensor timeout after reconfirm" match it.
+
+Fix: a disconnect counts only after 200 ms without connection (`DISCONNECT_CONFIRM_MS`); a
+real unplug still ends the session, and the host detects link loss on its own as before. Also
+the driver's RX ring grew to 4096 bytes: ESP-IDF's RX interrupt drops a packet when the ring
+is full (it ignores the result of `xRingbufferSendFromISR`), so the ring must hold the whole
+update window. Verified on the devkit: 6 of 6 updates in a row (17-18 s each), before 3 of 9
+failed. A host-side link trace (`PANICOR_LINK_TRACE=1`) showed the device simply stopping
+(no partial frame, no alert), which led to the cause.
+
+## 2026-11-29 — Release CAs arm only locked-down dongles; hosts prepare their own dongles (PLAN C30b, protocol v7)
+
+Before, any enrolled dongle armed, whatever its security state: a development board (JTAG and
+ROM download mode open, so its device key can be used by code loaded over USB) was trusted as
+much as a locked-down one, and nothing on the host could tell them apart before enrolment.
+
+Now:
+- each CA has a role (`ca.role`): `init` creates `release` CAs, named after the host; `dev`
+  only explicitly (and CAs from before, without the file);
+- INFO carries a 32-byte security report read from the eFuses (protocol v7); a release CA
+  enrols only a dongle whose report shows the release state (`SecurityReport::release_gaps`);
+- `panicord` with a release CA refuses to arm, and exits, when STATUS lacks the release flags;
+- `panicor-provision signing-key` / `prepare` (and the matching `panicorctl control` steps)
+  give every host its own Secure Boot key plus an offline backup key and flash a blank H2 so
+  that its single first boot locks it down (download mode included); no ESP-IDF needed.
+
+The flags are reported by the dongle's firmware: the check stops mistakes (a development
+board on a production host), the lockdown itself stops attackers.
+
+## 2026-11-29 — A rolled-back firmware update was reported as confirmed (PLAN C29)
+
+`panicor-provision update` treated the first session after the reboot as the confirmation when
+the boot count had risen by exactly one. If the new image failed before counting its boot,
+the bootloader started the previous image, which counted it: boot +1 as expected, and the
+tool printed "confirmed" while the old firmware ran (a security fix silently not installed).
+
+Fix: STATUS flag 6 "updated image not yet confirmed" (`esp_ota` state `PENDING_VERIFY` of the
+running image, reported as before the session). `confirm_update` records the session either
+way but only reports the update confirmed when the flag is set; otherwise it fails with
+"rolled back". Covered by `rolled_back_update_is_not_confirmed` (simulator) and an interop
+scenario (firmware session code); confirmed path verified on the H2 devkit.
+
+Also: `secure.sh build` regenerates `sdkconfig` from the committed defaults on every build (an
+old `sdkconfig` had kept secure version 0 after the defaults were raised to 1).
+
+## 2026-11-29 — Signed firmware updates and anti-rollback; Secure Boot tested (PLAN C29, TODO-SEC 7)
+
+**Before:** a released dongle could never be updated (no update path), so a security fix
+meant a new dongle; Secure Boot would have accepted any older image signed with the project
+key (TODO-SEC 7). The Secure Boot / flash encryption procedure was documented but never run.
+
+**Now:** updates only inside an authenticated session with the pinned host
+(`panicor-provision update`, protocol v6); the device checks size, SHA-256, the image and, with
+Secure Boot, its signature against the burnt digest; images below the running or eFuse secure
+version are refused (`BOOTLOADER_APP_ANTI_ROLLBACK`). A new image is kept only after an
+accepted session within 60 s, otherwise rolled back. The host accepts exactly the update's
+power-up, nothing more. Verified on the H2 devkit in development mode: unsigned and
+foreign-key images refused, a signed one accepted, SECURE_VERSION 0 -> 1 burnt and a version-0
+image refused. Partition table: two OTA slots instead of the factory slot.
+
 ## 2026-11-27 — Coordinated reboot/power-off; every orderly shutdown ends with the key wipe (PLAN C20-C22)
 
 **Before:** a planned reboot while armed had to be preceded by `systemctl stop panicord`

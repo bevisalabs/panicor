@@ -1,4 +1,5 @@
-//! panicor wire protocol, version 5. See `docs/protocol.md`.
+//! panicor wire protocol (`PROTOCOL_VERSION`; the update mode: `UPDATE_PROTOCOL_VERSION`, frozen).
+//! See `docs/protocol.md`.
 //!
 //! Pure data handling without I/O, so it can be tested against the shared test vectors.
 
@@ -9,7 +10,11 @@ pub mod prov;
 use std::fmt;
 
 /// Protocol version carried in HELLO / HELLO_ACK.
-pub const PROTOCOL_VERSION: u8 = 5;
+pub const PROTOCOL_VERSION: u8 = 10;
+/// Update mode (docs/protocol.md "Update mode"): FROZEN since firmware 1.0. HELLO in mode
+/// `Update` carries this version whatever `PROTOCOL_VERSION` is, so any host can update any
+/// dongle from 1.0 on. Never change it, nor the update messages.
+pub const UPDATE_PROTOCOL_VERSION: u8 = 1;
 
 /// Errors while decoding or validating protocol data.
 #[derive(Debug, Clone, PartialEq, Eq)]

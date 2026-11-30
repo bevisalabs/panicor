@@ -52,6 +52,10 @@ pc_state_t pc_detect_sample(pc_detect_t *d, const pc_sample_t *s);
 /* Latch SENSOR_FAULT with the given PC_REASON_* bit. */
 void pc_detect_fault(pc_detect_t *d, uint16_t reason);
 
+/* Latch MOTION with the given PC_REASON_* bit from an input outside the sensor (the switch
+ * loop, C34); a latched SENSOR_FAULT stays. */
+void pc_detect_motion(pc_detect_t *d, uint16_t reason);
+
 /* Fill state, reasons and metrics of `t` (not seq/uptime) and reset the aggregates. */
 void pc_detect_snapshot(pc_detect_t *d, pc_telemetry_t *t);
 

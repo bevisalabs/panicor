@@ -7,8 +7,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "mbedtls/platform_util.h"
-#include "mbedtls/sha256.h"
-#include "rng.h"
+#include "psa/crypto.h"
 #include "usb_link.h"
 
 static const char *TAG = "challenge";
@@ -31,14 +30,16 @@ static struct {
 static int sign(mbedtls_pk_context *key, const uint8_t c[PC_CHALLENGE_LEN], uint8_t *sig, size_t *len)
 {
     uint8_t hash[32];
-    mbedtls_sha256_context h;
-    mbedtls_sha256_init(&h);
-    int r = mbedtls_sha256_starts(&h, 0);
-    r = r ? r : mbedtls_sha256_update(&h, (const uint8_t *)PC_CHALLENGE_DOMAIN, strlen(PC_CHALLENGE_DOMAIN));
-    r = r ? r : mbedtls_sha256_update(&h, c, PC_CHALLENGE_LEN);
-    r = r ? r : mbedtls_sha256_finish(&h, hash);
-    mbedtls_sha256_free(&h);
-    r = r ? r : mbedtls_pk_sign(key, MBEDTLS_MD_SHA256, hash, sizeof(hash), sig, PC_SIG_MAX, len, rng_mbedtls, NULL);
+    size_t hlen = 0;
+    psa_hash_operation_t h = PSA_HASH_OPERATION_INIT;
+    int r = psa_hash_setup(&h, PSA_ALG_SHA_256) == PSA_SUCCESS &&
+                    psa_hash_update(&h, (const uint8_t *)PC_CHALLENGE_DOMAIN, strlen(PC_CHALLENGE_DOMAIN)) == PSA_SUCCESS &&
+                    psa_hash_update(&h, c, PC_CHALLENGE_LEN) == PSA_SUCCESS &&
+                    psa_hash_finish(&h, hash, sizeof(hash), &hlen) == PSA_SUCCESS
+                ? 0
+                : -1;
+    psa_hash_abort(&h);
+    r = r ? r : mbedtls_pk_sign(key, MBEDTLS_MD_SHA256, hash, sizeof(hash), sig, PC_SIG_MAX, len);
     mbedtls_platform_zeroize(hash, sizeof(hash));
     return r;
 }

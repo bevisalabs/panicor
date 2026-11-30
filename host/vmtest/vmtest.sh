@@ -19,7 +19,7 @@
 #   9 --load: a file written right before the trigger survives in demo mode
 #   --coord (PLAN.md C20-C22): refused plain reboots, panicorctl reboot/poweroff with a
 #     workload service, motion during the shutdown, unannounced reboot, power button,
-#     Ctrl-Alt-Del, shutdown cap, the hook without panicord, removal/purge/reinstall
+#     Ctrl-Alt-Del (armed: trigger), shutdown cap, the hook without panicord, removal/purge/reinstall
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
@@ -29,14 +29,15 @@ real=${2:-}
 . "$here/vm.env"
 w="$VM_WORK/$name"
 vmctl="$here/vmctl.py"
-dev_elf="$root/firmware/test/linux-device/build/panicor-linux-device.elf"
+dev_build="${PANICOR_DEV_BUILD:-$root/firmware/test/linux-device/build-idf6}"
+dev_elf="$dev_build/panicor-linux-device.elf"
 pass=0
 fail=0
 ok() { echo "PASS: $1"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $1"; fail=$((fail + 1)); }
 step() { echo "== $*"; }
 
-[ -x "$dev_elf" ] || { echo "build firmware/test/linux-device first"; exit 2; }
+[ -x "$dev_elf" ] || { echo "build firmware/test/linux-device first (idf.py --preview -B build-idf6 build)"; exit 2; }
 pkgs=$(bash "$root/host/dist.sh")
 deb=$(echo "$pkgs" | grep '\.deb$'); apkg=$(echo "$pkgs" | grep '\.pkg\.tar\.zst$')
 [ -f "$deb" ] && [ -f "$apkg" ] || { echo "package build failed"; exit 2; }
@@ -54,7 +55,7 @@ export PANICOR_PTY_LINK="$w/dongle-tty" PANICOR_SIM_FLASH="$w/dongle-flash.bin" 
     PANICOR_SIM_STALL="$w/stall" PANICOR_SIM_TAMPER="$w/tamper"
 rm -f "$PANICOR_PTY_LINK" "$PANICOR_SIM_FLASH" "$PANICOR_SIM_EFUSE_KEY" "$PANICOR_SIM_MOTION" "$PANICOR_SIM_STALL" "$PANICOR_SIM_TAMPER"
 python3 -I "$root/firmware/test/linux-device/sim_flash.py" create "$PANICOR_SIM_FLASH" \
-    "$root/firmware/test/linux-device/build/partition_table/partition-table.bin"
+    "$dev_build/partition_table/partition-table.bin"
 "$dev_elf" >"$w/dongle.log" 2>&1 &
 dongle_pid=$!
 for _ in $(seq 100); do [ -e "$PANICOR_PTY_LINK" ] && break; sleep 0.05; done
@@ -166,7 +167,7 @@ if [ "$real" = --control ]; then
 fi
 
 step "enrol"
-if sud "panicor-provision init --dir /etc/panicor && panicor-provision enroll --dir /etc/panicor --port /dev/panicor --burn-ecdsa-key > /root/enroll.txt 2>&1; rc=\$?; tail -3 /root/enroll.txt; exit \$rc" 120; then
+if sud "panicor-provision init --dir /etc/panicor --role dev && panicor-provision enroll --dir /etc/panicor --port /dev/panicor --burn-ecdsa-key > /root/enroll.txt 2>&1; rc=\$?; tail -3 /root/enroll.txt; exit \$rc" 120; then
     ok "enroll over /dev/panicor"
 else
     bad "enroll"; sud "cat /root/enroll.txt" 30
@@ -274,21 +275,20 @@ if [ "$real" = --coord ]; then
     serial_since "$off" "unannounced\|stop signal during" >/dev/null && ok "serial: reason unannounced shutdown" || bad "serial: reason not seen"
     restart; armed_within 60 >/dev/null
 
-    step "C6 power button while armed"
+    step "C6/C37 power button while armed: trigger"
     off=$(mark)
     "$vmctl" "$name" qmp '{"execute":"system_powerdown"}' >/dev/null
     res=$(outcome_of 120)
-    [ "$res" = off ] && ok "power button: coordinated power-off" || bad "power button: $res"
-    serial_since "$off" "panicor: TRIGGER" >/dev/null && bad "power button: a trigger fired" || ok "power button: no trigger"
-    restart; sud "journalctl -b -1 -u panicord --no-pager | grep -q 'power button while armed'" 30 && ok "journal: power button handled by panicord" || bad "journal: power button not seen by panicord"
-    armed_within 60 >/dev/null
+    [ "$res" = off ] && ok "power button: powered off" || bad "power button: $res"
+    serial_since "$off" "panicor: TRIGGER" >/dev/null && ok "power button: trigger" || bad "power button: no trigger"
+    restart; armed_within 60 >/dev/null
 
-    step "C7 Ctrl-Alt-Del: armed -> power-off, not armed -> reboot"
+    step "C7/C37 Ctrl-Alt-Del: armed -> trigger, not armed -> reboot"
     off=$(mark)
     "$vmctl" "$name" key ctrl+alt+delete >/dev/null
     res=$(outcome_of 120)
-    [ "$res" = off ] && ok "Ctrl-Alt-Del while armed: coordinated power-off" || bad "Ctrl-Alt-Del armed: $res"
-    serial_since "$off" "panicor: TRIGGER" >/dev/null && bad "Ctrl-Alt-Del: a trigger fired" || ok "Ctrl-Alt-Del: no trigger"
+    [ "$res" = off ] && ok "Ctrl-Alt-Del while armed: powered off" || bad "Ctrl-Alt-Del armed: $res"
+    serial_since "$off" "panicor: TRIGGER" >/dev/null && ok "Ctrl-Alt-Del: trigger" || bad "Ctrl-Alt-Del: no trigger"
     restart
     sud "systemctl stop panicord" 60 >/dev/null
     off=$(mark)

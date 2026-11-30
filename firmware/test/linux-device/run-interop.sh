@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Interop test: firmware link/session/provisioning code (ESP-IDF linux target) against the
-# real host tools. Needs: host/target/release built (cargo build --release in host/) and
-# this project built (idf.py build here).
+# real host tools. Needs: host/target/release built (cargo build --release --examples in host/) and
+# this project built (idf.py --preview -B build-idf6 build here, ESP-IDF 6.1.1).
 #
 # Scenarios: blank INFO, enroll, locked re-provisioning, arm + motion trigger, arm + sensor
 # stall trigger, arm + SIGTERM disarm, foreign host identity, arm + device kill trigger,
@@ -13,11 +13,12 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../../.." && pwd)"
 bin="$root/host/target/release"
-dev_elf="$here/build/panicor-linux-device.elf"
-work="$here/build/interop"
+dev_elf="${PANICOR_DEVICE_ELF:-$here/build-idf6/panicor-linux-device.elf}"
+build=$(dirname "$dev_elf")
+work="$build/interop"
 
 [ -x "$bin/panicord" ] && [ -x "$bin/panicor-provision" ] || { echo "build host/ first"; exit 2; }
-[ -x "$dev_elf" ] || { echo "build $here first (idf.py build)"; exit 2; }
+[ -x "$dev_elf" ] || { echo "build $here first (idf.py --preview -B build-idf6 build)"; exit 2; }
 
 rm -rf "$work"
 mkdir -p "$work"
@@ -26,6 +27,8 @@ export PANICOR_SIM_MOTION="$work/motion"
 export PANICOR_SIM_STALL="$work/stall"
 export PANICOR_SIM_TAMPER="$work/tamper"
 export PANICOR_SIM_TAMPER_MARKER="$work/tamper-marker"
+export PANICOR_SIM_UPDATE_OUT="$work/fw-written.bin"
+export PANICOR_SIM_BOOTLOADER_OUT="$work/bootloader-out.bin"
 
 dev_pid=""
 start_device() {
@@ -103,6 +106,7 @@ wait_exit() { # $1 = pid, $2 = timeout s; sets rc to the exit code (or "timeout"
     wait "$1" || rc=$?
 }
 
+"$here/../../tools/check-log-side-effects.sh" >/dev/null && ok "no side effects inside log macros" || bad "side effect inside a log macro"
 start_device
 
 # 1. Blank device
@@ -110,8 +114,31 @@ start_device
 grep -q "state    Empty" "$work/info0.txt" && grep -q "backend  Software" "$work/info0.txt" \
     && ok "blank device reports Empty / Software" || { bad "blank info"; cat "$work/info0.txt"; }
 
+# 1b. Security report and CA role (PLAN.md C30b): the report as the firmware encodes it, a
+#     release CA refuses a development board, and enrols nothing before it is locked down.
+grep -q "release state   no" "$work/info0.txt" && grep -q "KEY0            USER" "$work/info0.txt" \
+    && ok "INFO security report decoded (development board)" || { bad "security report"; cat "$work/info0.txt"; }
+"$bin/panicor-provision" init --dir "$work/pki-rel" --ca-name interop >/dev/null
+grep -qx release "$work/pki-rel/ca.role" && grep -qx "panicor CA interop" "$work/pki-rel/ca.name" \
+    && ok "init: release CA by default, named" || bad "init role/name"
+if "$bin/panicor-provision" enroll --dir "$work/pki-rel" --record-dir "$work/rec-rel" --port "$PANICOR_PTY_LINK" >"$work/enroll-rel.txt" 2>&1; then
+    bad "release CA enrolled a development board"
+else
+    grep -q "release CA" "$work/enroll-rel.txt" && grep -q "ROM download mode disabled" "$work/enroll-rel.txt" \
+        && ok "release CA refuses a development board" || { bad "release CA refusal"; cat "$work/enroll-rel.txt"; }
+fi
+stop_device
+export PANICOR_SIM_RELEASE=1
+start_device
+unset PANICOR_SIM_RELEASE   # read at every call; the device process keeps its copy
+"$bin/panicor-provision" info --port "$PANICOR_PTY_LINK" >"$work/info-rel.txt" 2>&1 || true
+grep -q "release state   yes" "$work/info-rel.txt" && grep -q "KEY3            ECDSA_KEY, read-protected" "$work/info-rel.txt" \
+    && ok "INFO security report decoded (release state)" || { bad "release report"; cat "$work/info-rel.txt"; }
+stop_device
+start_device
+
 # 2. Enroll
-"$bin/panicor-provision" init --dir "$work/pki" >/dev/null
+"$bin/panicor-provision" init --dir "$work/pki" --role dev >/dev/null
 if "$bin/panicor-provision" enroll --dir "$work/pki" --record-dir "$work/records" --port "$PANICOR_PTY_LINK" >"$work/enroll.txt" 2>&1; then
     ok "enroll"
 else
@@ -131,11 +158,31 @@ fi
 
 write_config "$work/panicor.toml" "$work/pki"
 
+# 3b. The chain the firmware issued passes a strict RFC 5280 validator (key identifiers, C28)
+strict_chain() { # $1 = config, $2 = trust anchor ("ik" = the device's own IK), $3 = label
+    local d="$work/chain-$3"
+    if ! command -v openssl >/dev/null || [ ! -x "$bin/examples/dump_chain" ]; then
+        echo "SKIP: strict chain ($3): needs openssl and host/target/release/examples/dump_chain"; return
+    fi
+    "$bin/examples/dump_chain" "$1" "$d" >"$d.log" 2>&1 || { bad "chain dump ($3)"; cat "$d.log"; return; }
+    for i in 0 1; do openssl x509 -inform der -in "$d/chain-$i.der" -out "$d/chain-$i.pem"; done
+    local ca="$2"; [ "$ca" = ik ] && ca="$d/chain-1.pem"
+    if openssl verify -x509_strict -CAfile "$ca" -untrusted "$d/chain-1.pem" "$d/chain-0.pem" >"$d.verify" 2>&1; then
+        ok "openssl -x509_strict accepts the chain ($3)"
+    else
+        bad "strict chain ($3)"; cat "$d.verify"
+    fi
+}
+strict_chain "$work/panicor.toml" "$work/pki/ca.crt" "project CA"
+
 # 4. Arm, then motion -> trigger (exit 3)
 rm -f "$PANICOR_SIM_MOTION" "$PANICOR_SIM_STALL"
 if arm "$work/panicor.toml" "$work/d-motion.log"; then
     sleep 2.5
     if kill -0 "$daemon_pid" 2>/dev/null; then ok "armed and stable for 2.5 s (epoch key challenges answered)"; else bad "daemon died while armed"; tail -5 "$work/d-motion.log"; fi
+    # PLAN.md C31: the firmware's own log lines arrive over the session
+    grep -q "device: I (.*) session: session" "$work/d-motion.log" && ok "device log lines reach the host log (LOG, protocol v8)" \
+        || { bad "no device log lines in the host log"; grep -c "device:" "$work/d-motion.log"; }
     t0=$(date +%s%N)
     touch "$PANICOR_SIM_MOTION"
     wait_exit "$daemon_pid" 5
@@ -168,7 +215,7 @@ else
 fi
 
 # 7. A host identity from another CA is rejected by the device
-"$bin/panicor-provision" init --dir "$work/pki-other" >/dev/null
+"$bin/panicor-provision" init --dir "$work/pki-other" --role dev >/dev/null
 write_config "$work/other.toml" "$work/pki-other"
 # keep the real device fingerprint and CA so only the host certificate is foreign
 sed -i "s#^ca_cert = .*#ca_cert = \"$work/pki/ca.crt\"#" "$work/other.toml"
@@ -177,7 +224,9 @@ if arm "$work/other.toml" "$work/d-other.log"; then
     kill "$daemon_pid"
 else
     wait_exit "$daemon_pid" 10
-    [ "$rc" = 2 ] && grep -q "session failed" "$work/device.log" && ok "foreign host identity refused by the device" || { bad "foreign host (rc=$rc)"; tail -5 "$work/d-other.log"; }
+    # refused by the device; a failed authentication is evidence: the service triggers (C34, dry run: rc 3)
+    [ "$rc" = 3 ] && grep -q "session failed" "$work/device.log" && grep -q "arming failed: .*triggering" "$work/d-other.log" \
+        && ok "foreign host identity refused by the device, arming failure triggers" || { bad "foreign host (rc=$rc)"; tail -5 "$work/d-other.log"; }
 fi
 
 # 7b. Same CA, but not the pinned host certificate -> refused by the device's pin check
@@ -198,7 +247,7 @@ if arm "$work/twin.toml" "$work/d-twin.log"; then
 else
     wait_exit "$daemon_pid" 10
     after=$(grep -ac "session failed" "$work/device.log" || true)
-    [ "$rc" = 2 ] && [ "$after" -gt "$before" ] && ok "same-CA host certificate without pin refused by the device" \
+    [ "$rc" = 3 ] && [ "$after" -gt "$before" ] && ok "same-CA host certificate without pin refused by the device, arming failure triggers" \
         || { bad "twin host (rc=$rc)"; tail -5 "$work/d-twin.log"; }
 fi
 
@@ -241,6 +290,7 @@ else
 fi
 sed -n '/^# panicord configuration snippet/,/^# udev rule/p' "$work/enroll-n.txt" | sed '1d;$d' >"$work/snippet.toml"
 write_config "$work/no-ca.toml" "$work/pki-n"
+strict_chain "$work/no-ca.toml" ik "self-issued IK"
 if arm "$work/no-ca.toml" "$work/d-no-ca.log"; then
     kill -TERM "$daemon_pid"
     wait_exit "$daemon_pid" 5
@@ -266,7 +316,7 @@ stop_device
 #     flag across a restart, NVS erase + re-provisioning, admin re-enrolment, eFuse marker.
 export PANICOR_SIM_FLASH="$work/flash.bin" PANICOR_SIM_EFUSE_KEY="$work/efuse-key.bin"
 rm -f "$PANICOR_SIM_FLASH" "$PANICOR_SIM_EFUSE_KEY"
-python3 -I "$here/sim_flash.py" create "$PANICOR_SIM_FLASH" "$here/build/partition_table/partition-table.bin"
+python3 -I "$here/sim_flash.py" create "$PANICOR_SIM_FLASH" "$build/partition_table/partition-table.bin"
 restart_device() { stop_device; start_device; }
 enroll_p() { # $1 = log, $2.. = extra arguments
     local log=$1; shift
@@ -285,7 +335,7 @@ refused() { # $1 = log, $2 = expected text; returns 0 if arming failed with that
     grep -q "$2" "$1"
 }
 start_device
-"$bin/panicor-provision" init --dir "$work/pki-p" >/dev/null
+"$bin/panicor-provision" init --dir "$work/pki-p" --role dev >/dev/null
 enroll_p "$work/enroll-p0.txt" && bad "eFuse-like device enrolled without --burn-ecdsa-key" \
     || { grep -q "burn-ecdsa-key" "$work/enroll-p0.txt" && ok "eFuse-like key needs --burn-ecdsa-key"; }
 enroll_p "$work/enroll-p.txt" --burn-ecdsa-key && ok "enroll with --burn-ecdsa-key" || { bad "enroll (persistent)"; cat "$work/enroll-p.txt"; }
@@ -303,6 +353,97 @@ sleep 0.3
 "$bin/panicor-provision" reconfirm --dir "$work/pki-p" --record-dir "$work/records" --identity "$identity" \
     --port "$PANICOR_PTY_LINK" >"$work/reconfirm.txt" 2>&1 && ok "reconfirm" || { bad "reconfirm"; cat "$work/reconfirm.txt"; }
 arm_disarm "$work/d-p4.log" && ok "arms after reconfirm" || { bad "arm after reconfirm"; tail -3 "$work/d-p4.log"; }
+
+# 10a. The motion sensor's label (PLAN.md C34 #3): enrolment wrote it; a swapped sensor (an
+#      empty user record) is refused, and reconfirm accepts the new one.
+[ -s "$PANICOR_SIM_FLASH.sensor-label" ] && grep -q "^sensor_label = " "$work"/records/*.rec \
+    && ok "enrolment wrote and pinned the sensor label" || bad "sensor label at enrolment"
+mv "$PANICOR_SIM_FLASH.sensor-label" "$work/label.saved"
+restart_device
+refused "$work/d-label.log" "motion sensor was replaced" && ok "another sensor (empty label) refused" \
+    || { bad "sensor swap"; tail -3 "$work/d-label.log"; }
+mv "$work/label.saved" "$PANICOR_SIM_FLASH.sensor-label"
+arm_disarm "$work/d-label2.log" && ok "the original sensor arms again" || { bad "label restored"; tail -3 "$work/d-label2.log"; }
+
+# 10b. Firmware update (PLAN.md C29) through the firmware's own session code: the image goes
+#      over an authenticated session, the device "reboots" (the process exits), comes back as
+#      a pending image and is confirmed by the session that follows; the record accepts exactly
+#      that power-up. Then an older secure version is refused.
+python3 -I - "$work/fw-v1.bin" 1 <<'PY'
+import struct, sys
+path, secver = sys.argv[1], int(sys.argv[2])
+img = bytearray(20000)
+img[0] = 0xE9
+img[32:40] = struct.pack("<II", 0xABCD5432, secver)
+img[48:53] = b"9.9.9"
+img[80:87] = b"panicor"
+for i in range(112, len(img)):
+    img[i] = (i * 13) & 0xFF
+open(path, "wb").write(img)
+PY
+rm -f "$PANICOR_SIM_UPDATE_OUT"
+"$bin/panicor-provision" update --dir "$work/pki-p" --record-dir "$work/records" --identity "$identity" --port "$PANICOR_PTY_LINK" \
+    --image "$work/fw-v1.bin" --yes >"$work/update.txt" 2>&1 &
+upd_pid=$!
+wait_exit "$dev_pid" 20   # the device exits on its "reboot"
+dev_pid=""
+cmp -s "$work/fw-v1.bin" "$PANICOR_SIM_UPDATE_OUT" && ok "update: image written byte for byte" || bad "update: image differs"
+export PANICOR_SIM_PENDING=1 PANICOR_SIM_SECURE_VERSION=1 PANICOR_SIM_VERSION=9.9.9
+start_device
+unset PANICOR_SIM_PENDING   # read at start-up only
+wait_exit "$upd_pid" 40
+[ "$rc" = 0 ] && grep -q "confirmed by the device" "$work/update.txt" && grep -q "updated image confirmed" "$work/device.log" \
+    && ok "update: rebooted, confirmed, record accepts its boot" || { bad "update (rc=$rc)"; cat "$work/update.txt"; tail -5 "$work/device.log"; }
+arm_disarm "$work/d-upd.log" && ok "arms after the update" || { bad "arm after update"; tail -3 "$work/d-upd.log"; }
+python3 -I - "$work/fw-v0.bin" 0 <<'PY'
+import struct, sys
+img = bytearray(4000); img[0] = 0xE9
+img[32:40] = struct.pack("<II", 0xABCD5432, int(sys.argv[2])); img[80:87] = b"panicor"
+open(sys.argv[1], "wb").write(img)
+PY
+"$bin/panicor-provision" update --dir "$work/pki-p" --record-dir "$work/records" --identity "$identity" --port "$PANICOR_PTY_LINK" \
+    --image "$work/fw-v0.bin" --yes >"$work/update0.txt" 2>&1 && bad "older secure version accepted" \
+    || { grep -q "older security version" "$work/update0.txt" && ok "update: older secure version refused" \
+         || { bad "rollback refusal"; cat "$work/update0.txt"; }; }
+# An update that rolls back before its confirming session: the previous image answers with boot
+# +1 as expected, but without the "update pending" flag; the host must not report it confirmed.
+"$bin/panicor-provision" update --dir "$work/pki-p" --record-dir "$work/records" --identity "$identity" --port "$PANICOR_PTY_LINK" \
+    --image "$work/fw-v1.bin" --yes >"$work/update-rb.txt" 2>&1 &
+upd_pid=$!
+wait_exit "$dev_pid" 20
+dev_pid=""
+start_device   # no PANICOR_SIM_PENDING: the previous image is running
+wait_exit "$upd_pid" 40
+[ "$rc" != 0 ] && grep -q "rolled back" "$work/update-rb.txt" && ! grep -q "confirmed by the device" "$work/update-rb.txt" \
+    && ok "update: a rolled-back update is not reported as confirmed" || { bad "rolled-back update (rc=$rc)"; cat "$work/update-rb.txt"; }
+# 10c. Bootloader update (PLAN.md C30c) through the firmware's update mode: written, the
+#      device "reboots" and reports the new version, the record keeps it; an older one refused.
+python3 -I - "$work/bl-v2.bin" 2 "$work/bl-v1.bin" 1 <<'PY'
+import struct, sys
+for path, ver in ((sys.argv[1], int(sys.argv[2])), (sys.argv[3], int(sys.argv[4]))):
+    img = bytearray(8192)
+    img[0] = 0xE9
+    img[32] = 0x50
+    img[36:40] = struct.pack("<I", ver)
+    img[4096:4098] = b"\xe7\x02"                # one Secure Boot v2 signature block
+    open(path, "wb").write(img)
+PY
+"$bin/panicor-provision" update-bootloader --dir "$work/pki-p" --record-dir "$work/records" --identity "$identity" \
+    --port "$PANICOR_PTY_LINK" --image "$work/bl-v2.bin" --signed --yes >"$work/bl.txt" 2>&1 &
+bl_pid=$!
+wait_exit "$dev_pid" 20
+dev_pid=""
+cmp -s "$work/bl-v2.bin" "$PANICOR_SIM_BOOTLOADER_OUT" && ok "bootloader: written byte for byte" || bad "bootloader image differs"
+export PANICOR_SIM_BOOTLOADER_VERSION=2
+start_device
+wait_exit "$bl_pid" 40
+[ "$rc" = 0 ] && grep -q "bootloader 2 running" "$work/bl.txt" && grep -q "^bootloader_version = 2" "$work/records/"*.rec \
+    && ok "bootloader: installed, reported, recorded" || { bad "bootloader update (rc=$rc)"; cat "$work/bl.txt"; }
+"$bin/panicor-provision" update-bootloader --dir "$work/pki-p" --record-dir "$work/records" --identity "$identity" \
+    --port "$PANICOR_PTY_LINK" --image "$work/bl-v1.bin" --signed --yes >"$work/bl1.txt" 2>&1 \
+    && bad "older bootloader accepted" \
+    || { grep -q "older than the 2" "$work/bl1.txt" && ok "bootloader: older version refused" || { bad "older bootloader refusal"; cat "$work/bl1.txt"; }; }
+unset PANICOR_SIM_SECURE_VERSION
 if arm "$work/p.toml" "$work/d-p5.log"; then
     touch "$PANICOR_SIM_TAMPER"
     wait_exit "$daemon_pid" 5
@@ -316,8 +457,15 @@ fi
 stop_device
 python3 -I "$here/sim_flash.py" erase-nvs "$PANICOR_SIM_FLASH"
 start_device
+# PLAN.md C32 option B (ESP32-H2): the erased device lost the public key of its eFuse key. A host
+# without a record of it is refused, unless it is handed the key (from the IK certificate).
 "$bin/panicor-provision" enroll --dir "$work/pki-p" --record-dir "$work/rec-other" --port "$PANICOR_PTY_LINK" \
-    >"$work/enroll-other.txt" 2>&1 || { bad "re-provisioning by someone else"; cat "$work/enroll-other.txt"; }
+    >"$work/enroll-other0.txt" 2>&1 && bad "unknown public key accepted" \
+    || { grep -q "public key was lost" "$work/enroll-other0.txt" && ok "erased H2-like device: public key needed" \
+         || { bad "public key refusal"; cat "$work/enroll-other0.txt"; }; }
+ik_pub=$(grep -l "^identity = $identity" "$work/records/"*.rec | head -1 | xargs sed -n 's/^ik_public = //p')
+"$bin/panicor-provision" enroll --dir "$work/pki-p" --record-dir "$work/rec-other" --port "$PANICOR_PTY_LINK" \
+    --ik-public "$ik_pub" >"$work/enroll-other.txt" 2>&1 || { bad "re-provisioning by someone else"; cat "$work/enroll-other.txt"; }
 refused "$work/d-p7.log" "reset since enrolment" && ok "erased and re-provisioned device refused (new epoch)" \
     || { bad "reset not detected"; tail -3 "$work/d-p7.log"; }
 # The admin erases and re-enrols it.
@@ -347,7 +495,7 @@ unset PANICOR_SIM_FLASH PANICOR_SIM_EFUSE_KEY
 #    so the next arm is refused. Last, because it disables the device for good.
 #    The emulated flash is fresh after a restart, so the device is enrolled again first.
 start_device
-"$bin/panicor-provision" init --dir "$work/pki-t" >/dev/null
+"$bin/panicor-provision" init --dir "$work/pki-t" --role dev >/dev/null
 "$bin/panicor-provision" enroll --dir "$work/pki-t" --record-dir "$work/records" --port "$PANICOR_PTY_LINK" >"$work/enroll-t.txt" 2>&1 \
     || { bad "enroll (tamper)"; cat "$work/enroll-t.txt"; }
 sed -n '/^# panicord configuration snippet/,/^# udev rule/p' "$work/enroll-t.txt" | sed '1d;$d' >"$work/snippet.toml"

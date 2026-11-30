@@ -10,6 +10,7 @@
 #include "pc_detect.h"
 #include "pc_link.h"
 #include "pc_mesh.h"
+#include "pc_security.h"
 
 #ifndef VECTORS_PATH
 #error "VECTORS_PATH must point to docs/test-vectors/vectors.txt"
@@ -150,16 +151,20 @@ static pc_config_t vector_config(void)
         .baseline_samples = 50,
         .sensor_timeout_ms = 200,
         .mag_delta_cut = 1000,
+        .inputs = PC_INPUT_SWITCH,
     };
     for (int i = 0; i < PC_NONCE_LEN; i++) {
         c.nonce[i] = (uint8_t)(0xA0 + i);
+    }
+    for (int i = 0; i < PC_LABEL_LEN; i++) {
+        c.sensor_label[i] = (uint8_t)(0xC0 + i);
     }
     return c;
 }
 
 static void test_messages(void)
 {
-    uint8_t v[160], enc[160];
+    uint8_t v[256], enc[256];
 
     /* CONFIG: decode through the strict stream decoder, in two chunks. */
     int n = load_vector("msg_config", v, sizeof(v));
@@ -215,8 +220,12 @@ static void test_messages(void)
         s.chain_before[i] = (uint8_t)(0x40 + i);
     }
     memcpy(s.recent_boots, recent, sizeof(recent));
+    for (int i = 0; i < PC_LABEL_LEN; i++) {
+        s.sensor_label[i] = (uint8_t)(0xD0 + i);
+    }
     CHECK(pc_msg_status(&s, enc) == (size_t)n && memcmp(enc, v, (size_t)n) == 0);
     n = load_vector("msg_status_tampered", v, sizeof(v));
+    memset(s.sensor_label, 0, sizeof(s.sensor_label));
     memset(s.chain_before, 0, sizeof(s.chain_before));
     memset(s.recent_boots, 0, sizeof(s.recent_boots));
     s.result = PC_STATUS_TAMPERED;
@@ -251,6 +260,153 @@ static void test_messages(void)
     }
 }
 
+/* Update mode (C30b.6): FROZEN since firmware 1.0. The fixed hex below is the contract every
+ * firmware keeps; vectors.txt must still produce it, and the encoders must match it. */
+static int hex_decode(const char *h, uint8_t *out, size_t cap)
+{
+    size_t n = strlen(h) / 2;
+    if (n > cap) {
+        return -1;
+    }
+    for (size_t i = 0; i < n; i++) {
+        unsigned v;
+        if (sscanf(h + 2 * i, "%2x", &v) != 1) {
+            return -1;
+        }
+        out[i] = (uint8_t)v;
+    }
+    return (int)n;
+}
+
+static void test_update_mode_frozen(void)
+{
+    static const struct {
+        const char *name, *hex;
+    } golden[] = {
+        {"link_hello_update", "504b0102000103"},
+        {"link_hello_ack_update", "504b020300010300"},
+        {"msg_update_query", "150400000000"},
+        {"msg_update_confirm", "160400000000"},
+        {"msg_update_ack_confirm", "04080400000000000000"},
+        {"msg_update_state", "058001000000312e302e3000000000000000000000000000000000000000000000000000000070616e69636f720000000000000000000000000000000000000000000000000002000000010000000100000001013e00080000002b00000000000000606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f"},
+        {"msg_update_begin", "12280000070001000000a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf"},
+        {"msg_update_data", "13f8d002000025000000303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f50515253540000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"},
+        {"msg_update_end", "140400000000"},
+        {"msg_update_ack", "040802000000f5020000"},
+        {"msg_update_begin_bootloader", "172800b0000002000000a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf"},
+    };
+    uint8_t g[300], v[300];
+    for (size_t i = 0; i < sizeof(golden) / sizeof(golden[0]); i++) {
+        int n = hex_decode(golden[i].hex, g, sizeof(g));
+        int m = load_vector(golden[i].name, v, sizeof(v));
+        CHECK(n > 0 && n == m && memcmp(g, v, (size_t)n) == 0);
+    }
+
+    /* HELLO: update mode is version 1 whatever the main protocol version */
+    uint8_t av = 0;
+    CHECK(pc_hello_check(1, PC_MODE_UPDATE, &av) == PC_ACK_OK && av == 1);
+    CHECK(pc_hello_check(2, PC_MODE_UPDATE, &av) == PC_ACK_UNSUPPORTED_VERSION && av == 1);
+    CHECK(pc_hello_check(PC_PROTOCOL_VERSION, PC_MODE_UPDATE, &av) == (PC_PROTOCOL_VERSION == 1 ? PC_ACK_OK : PC_ACK_UNSUPPORTED_VERSION));
+    CHECK(pc_hello_check(PC_PROTOCOL_VERSION, PC_MODE_SESSION, &av) == PC_ACK_OK && av == PC_PROTOCOL_VERSION);
+    CHECK(pc_hello_check(PC_PROTOCOL_VERSION - 1, PC_MODE_SESSION, &av) == PC_ACK_UNSUPPORTED_VERSION);
+    CHECK(pc_hello_check(PC_PROTOCOL_VERSION, 9, &av) == PC_ACK_UNSUPPORTED_MODE);
+    CHECK(PC_UPDATE_PROTOCOL_VERSION == 1 && PC_MODE_UPDATE == 3);
+
+    /* QUERY / CONFIRM: strict */
+    pc_msg_rx_t rx;
+    pc_host_msg_t hm;
+    size_t used;
+    int n = load_vector("msg_update_query", v, sizeof(v));
+    pc_msg_rx_init(&rx);
+    CHECK(pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_UPDATE_QUERY);
+    v[5] = 1;
+    pc_msg_rx_init(&rx);
+    CHECK(pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_ERROR);
+    n = load_vector("msg_update_confirm", v, sizeof(v));
+    pc_msg_rx_init(&rx);
+    CHECK(pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_UPDATE_CONFIRM);
+    n = load_vector("msg_update_begin_bootloader", v, sizeof(v));
+    pc_msg_rx_init(&rx);
+    CHECK(pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_UPDATE_BEGIN_BOOTLOADER);
+    CHECK(hm.begin.size == 45056 && hm.begin.secure_version == 2 && hm.begin.sha256[0] == 0xA0);
+
+    /* STATE and the confirm ACK, byte for byte */
+    pc_update_state_t st = {.app_secure_version = 2, .efuse_secure_version = 1, .bootloader_version = 1,
+                            .pending = 1, .self_check_ok = 1, .flags = 0x003E,
+                            .boot_count = 8, .session_count = 43, .tamper_count = 0};
+    strcpy(st.version, "1.0.0");
+    strcpy(st.project, "panicor");
+    for (int i = 0; i < 32; i++) {
+        st.chain[i] = (uint8_t)(0x60 + i);
+    }
+    uint8_t out[2 + PC_UPDATE_STATE_LEN];
+    n = load_vector("msg_update_state", v, sizeof(v));
+    CHECK(pc_msg_update_state(&st, out) == (size_t)n && memcmp(out, v, (size_t)n) == 0);
+    uint8_t ack[2 + PC_UPDATE_ACK_LEN];
+    n = load_vector("msg_update_ack_confirm", v, sizeof(v));
+    CHECK(pc_msg_update_ack(PC_UPDATE_STAGE_CONFIRM, PC_UPDATE_OK, 0, ack) == (size_t)n && memcmp(ack, v, (size_t)n) == 0);
+}
+
+static void test_log_message(void)
+{
+    uint8_t v[2 + PC_LOG_LEN + 8], out[2 + PC_LOG_LEN];
+    int n = load_vector("msg_log", v, sizeof(v));
+    const char *text = "W (1234) session: session failed: -0x7280";
+    pc_log_t l = {.seq = 17, .dropped = 2, .level = 'W', .len = (uint8_t)strlen(text)};
+    memcpy(l.text, text, l.len);
+    CHECK(n == 2 + PC_LOG_LEN && pc_msg_log(&l, out) == (size_t)n && memcmp(out, v, (size_t)n) == 0);
+    l.len = 200; /* clipped to PC_LOG_TEXT */
+    pc_msg_log(&l, out);
+    CHECK(out[2 + 7] == PC_LOG_TEXT);
+}
+
+static void test_update_messages(void)
+{
+    uint8_t v[2 + PC_UPDATE_DATA_LEN + 8], enc[16];
+    pc_msg_rx_t rx;
+    pc_host_msg_t hm;
+    size_t used;
+
+    int n = load_vector("msg_update_begin", v, sizeof(v));
+    CHECK(n == 2 + PC_UPDATE_BEGIN_LEN);
+    pc_msg_rx_init(&rx);
+    CHECK(pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_UPDATE_BEGIN && used == (size_t)n);
+    CHECK(hm.begin.size == 458752 && hm.begin.secure_version == 1 && hm.begin.sha256[0] == 0xA0 && hm.begin.sha256[31] == 0xBF);
+
+    n = load_vector("msg_update_data", v, sizeof(v));
+    CHECK(n == 2 + PC_UPDATE_DATA_LEN);
+    pc_msg_rx_init(&rx);
+    /* in three pieces */
+    CHECK(pc_msg_rx_push(&rx, v, 1, &used, &hm) == PC_MSG_RX_MORE);
+    CHECK(pc_msg_rx_push(&rx, v + 1, 100, &used, &hm) == PC_MSG_RX_MORE);
+    CHECK(pc_msg_rx_push(&rx, v + 101, (size_t)n - 101, &used, &hm) == PC_MSG_RX_UPDATE_DATA);
+    CHECK(hm.data.offset == 720 && hm.data.len == 37 && hm.data.data[0] == 0x30 && hm.data.data[36] == 0x30 + 36);
+    /* strict: non-zero padding, zero length, oversize length */
+    v[n - 1] = 1;
+    pc_msg_rx_init(&rx);
+    CHECK(pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_ERROR);
+    v[n - 1] = 0;
+    v[6] = 0;
+    pc_msg_rx_init(&rx);
+    CHECK(pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_ERROR);
+    v[6] = 241;
+    pc_msg_rx_init(&rx);
+    CHECK(pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_ERROR);
+
+    n = load_vector("msg_update_end", v, sizeof(v));
+    pc_msg_rx_init(&rx);
+    CHECK(pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_UPDATE_END);
+    v[2] = 1;
+    pc_msg_rx_init(&rx);
+    CHECK(pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_ERROR);
+
+    n = load_vector("msg_update_ack", v, sizeof(v));
+    CHECK(pc_msg_update_ack(PC_UPDATE_STAGE_DATA, PC_UPDATE_OK, 757, enc) == (size_t)n && memcmp(enc, v, (size_t)n) == 0);
+    n = load_vector("msg_update_ack_refused", v, sizeof(v));
+    CHECK(pc_msg_update_ack(PC_UPDATE_STAGE_BEGIN, PC_UPDATE_OLDER_VERSION, 0, enc) == (size_t)n &&
+          memcmp(enc, v, (size_t)n) == 0);
+}
+
 static void test_config_validation(void)
 {
     pc_config_t base = vector_config();
@@ -270,6 +426,9 @@ static void test_config_validation(void)
         CHECK(pc_config_valid(&c));                                                                \
     } while (0)
 
+    BAD(inputs, 2u);
+    BAD(inputs, 0x80000000u);
+    GOOD(inputs, 0u);
     BAD(frame_rate_hz, 0);
     BAD(frame_rate_hz, 201);
     GOOD(frame_rate_hz, 1);
@@ -705,11 +864,89 @@ static void test_mesh(void)
     CHECK(!mesh_run(LINE_GLITCH_ONCE, 0x0f0f0f0fu, 0xf0f0f0f0u, 0, 35, NULL));
 }
 
+/* The locked-down ESP32-H2 devkit (docs/hardware-tests.md, C30e): every release flag. */
+static pc_efuse_view_t locked_view(void)
+{
+    pc_efuse_view_t e = {
+        .secure_boot_en = true,
+        .crypt_cnt_set = 3,
+        .crypt_cnt_width = 3,
+        .wr_dis_crypt_cnt = true,
+        .dis_download_manual_encrypt = true,
+        .dis_pad_jtag = true,
+        .dis_usb_jtag = true,
+        .soft_dis_jtag_set = 3,
+        .dis_download_mode = true,
+        .efuse_identity = true,
+    };
+    return e;
+}
+
+static void test_security_flags(void)
+{
+    const uint16_t release = PC_STATE_FLAG_SECURE_BOOT | PC_STATE_FLAG_FLASH_ENCRYPTION | PC_STATE_FLAG_JTAG_DISABLED |
+                             PC_STATE_FLAG_SECURE_DOWNLOAD | PC_STATE_FLAG_EFUSE_IDENTITY;
+    pc_efuse_view_t e = locked_view();
+    CHECK(pc_security_flags(&e) == release);
+    e.tamper_marker = true;
+    CHECK(pc_security_flags(&e) == (release | PC_STATE_FLAG_TAMPER_MARKER));
+
+    pc_efuse_view_t blank = {.crypt_cnt_width = 3};
+    CHECK(pc_security_flags(&blank) == 0);
+
+    /* flash encryption: development (odd count), counter not write-protected, ROM encryption
+     * open, or an odd write-protected counter (ESP-IDF calls that release) are not release */
+    e = locked_view();
+    e.crypt_cnt_set = 1;
+    CHECK(!(pc_security_flags(&e) & PC_STATE_FLAG_FLASH_ENCRYPTION));
+    e = locked_view();
+    e.wr_dis_crypt_cnt = false;
+    CHECK(!(pc_security_flags(&e) & PC_STATE_FLAG_FLASH_ENCRYPTION));
+    e = locked_view();
+    e.dis_download_manual_encrypt = false;
+    CHECK(!(pc_security_flags(&e) & PC_STATE_FLAG_FLASH_ENCRYPTION));
+    e = locked_view();
+    e.crypt_cnt_width = 0;
+    e.crypt_cnt_set = 0;
+    CHECK(!(pc_security_flags(&e) & PC_STATE_FLAG_FLASH_ENCRYPTION));
+
+    /* JTAG: both hard disables and an odd soft-disable count */
+    e = locked_view();
+    e.dis_usb_jtag = false;
+    CHECK(!(pc_security_flags(&e) & PC_STATE_FLAG_JTAG_DISABLED));
+    e = locked_view();
+    e.dis_pad_jtag = false;
+    CHECK(!(pc_security_flags(&e) & PC_STATE_FLAG_JTAG_DISABLED));
+    e = locked_view();
+    e.soft_dis_jtag_set = 2; /* even: re-enabled */
+    CHECK(!(pc_security_flags(&e) & PC_STATE_FLAG_JTAG_DISABLED));
+    e.soft_dis_jtag_set = 1;
+    CHECK(pc_security_flags(&e) & PC_STATE_FLAG_JTAG_DISABLED);
+
+    /* download mode: disabled or secure download */
+    e = locked_view();
+    e.dis_download_mode = false;
+    CHECK(!(pc_security_flags(&e) & PC_STATE_FLAG_SECURE_DOWNLOAD));
+    e.enable_security_download = true;
+    CHECK(pc_security_flags(&e) & PC_STATE_FLAG_SECURE_DOWNLOAD);
+
+    /* each flag only from its own eFuses */
+    e = locked_view();
+    e.secure_boot_en = false;
+    CHECK(pc_security_flags(&e) == (release & ~PC_STATE_FLAG_SECURE_BOOT));
+    e = locked_view();
+    e.efuse_identity = false;
+    CHECK(pc_security_flags(&e) == (release & ~PC_STATE_FLAG_EFUSE_IDENTITY));
+}
+
 int main(void)
 {
     test_link_vectors();
     test_link_resync();
     test_messages();
+    test_update_messages();
+    test_log_message();
+    test_update_mode_frozen();
     test_config_validation();
     test_detect_quiet_and_debounce();
     test_detect_accel();
@@ -722,6 +959,7 @@ int main(void)
     test_detect_nan();
     test_sh2();
     test_mesh();
+    test_security_flags();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

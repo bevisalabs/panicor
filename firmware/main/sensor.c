@@ -19,6 +19,8 @@ static const char *TAG = "sensor";
 #define READ_SLICE_MS 5
 #define CMD_START 1
 #define CMD_STOP 2
+/* An open switch loop counts after this long (contact bounce, EMI on a long wire). */
+#define SWITCH_DEBOUNCE_US 20000
 
 static bno08x_t *s_bno;
 static TaskHandle_t s_task;
@@ -26,14 +28,23 @@ static SemaphoreHandle_t s_lock;    /* protects everything below */
 static SemaphoreHandle_t s_done;    /* sensor task -> caller: command finished */
 static void (*s_on_latch)(void);
 
-static volatile int s_cmd;
+/* Commands to the sensor task. Each carries a sequence number: a command that timed out
+ * for its caller can still finish late, and that completion must not answer the next one. */
+static atomic_int s_cmd;
+static uint32_t s_cmd_seq;     /* the latest command posted */
+static uint32_t s_done_seq;    /* the latest command finished, with s_cmd_result */
 static esp_err_t s_cmd_result;
-static pc_config_t s_cfg;
+static pc_config_t s_cfg_next; /* START's configuration, copied under s_lock */
+static pc_config_t s_cfg;      /* the running configuration (stale check, snapshot) */
 static bool s_running;
 static pc_detect_t s_det;
 static sh2_values_t s_vals;
 static int64_t s_last_sample_us;
 static atomic_bool s_tampered;
+#ifdef BOARD_HAS_SWITCH
+static int64_t s_switch_open_since; /* sensor task only; 0 = closed */
+#endif
+static uint8_t s_label[PC_LABEL_LEN]; /* the sensor's user record at the last start (C34 #3) */
 
 /* Called with s_lock held. Returns true if the state just latched. */
 static bool latch_check(pc_state_t before)
@@ -59,6 +70,51 @@ static void fault(uint16_t reason)
     }
 }
 
+void sensor_label(uint8_t out[PC_LABEL_LEN])
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    memcpy(out, s_label, PC_LABEL_LEN);
+    xSemaphoreGive(s_lock);
+}
+
+bool sensor_has_switch(void)
+{
+#ifdef BOARD_HAS_SWITCH
+    return true;
+#else
+    return false;
+#endif
+}
+
+/* The switch loop (C34 #5), from the sensor task: s_running and s_cfg are written only by this
+ * task, so they are read here without the lock. */
+static void check_switch(void)
+{
+#ifdef BOARD_HAS_SWITCH
+    if (!s_running || !(s_cfg.inputs & PC_INPUT_SWITCH) || gpio_get_level(BOARD_SWITCH) == 0) {
+        s_switch_open_since = 0;
+        return;
+    }
+    int64_t now = esp_timer_get_time();
+    if (s_switch_open_since == 0) {
+        s_switch_open_since = now;
+        return;
+    }
+    if (now - s_switch_open_since < SWITCH_DEBOUNCE_US) {
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    pc_state_t before = s_det.state;
+    pc_detect_motion(&s_det, PC_REASON_SWITCH);
+    bool notify = latch_check(before);
+    xSemaphoreGive(s_lock);
+    if (notify) {
+        ESP_LOGW(TAG, "switch loop open");
+        s_on_latch();
+    }
+#endif
+}
+
 static void on_report(void *ctx, uint8_t id, const sh2_values_t *v)
 {
     bool *latched = ctx;
@@ -78,12 +134,64 @@ static void on_report(void *ctx, uint8_t id, const sh2_values_t *v)
     *latched |= latch_check(before);
 }
 
+/* The sensor's user record as read at the last start (PLAN.md C34 #3): a random label the
+ * enrolling host wrote once. Another BNO085, or an emulator that did not copy it, reports a
+ * different one. Not a secret: anyone on the SPI bus can read and write the record. */
+static bool all_zero(const uint8_t *b, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        if (b[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Read the label into s_label (all zero: empty, shorter or not readable). */
+static void read_label(void)
+{
+    uint32_t w[PC_LABEL_LEN / 4] = {0};
+    size_t n = 0;
+    esp_err_t err = bno08x_frs_read(s_bno, SH2_FRS_USER_RECORD, w, PC_LABEL_LEN / 4, &n);
+    memset(s_label, 0, sizeof(s_label));
+    if (err != ESP_OK || n < PC_LABEL_LEN / 4) {
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "sensor label: %s", esp_err_to_name(err));
+        }
+        return;
+    }
+    for (int i = 0; i < PC_LABEL_LEN; i++) {
+        s_label[i] = (uint8_t)(w[i / 4] >> (8 * (i % 4)));
+    }
+}
+
+/* Write `label` into the empty user record; it counts after the next reset. */
+static esp_err_t write_label(const uint8_t label[PC_LABEL_LEN])
+{
+    uint32_t w[PC_LABEL_LEN / 4] = {0};
+    for (int i = 0; i < PC_LABEL_LEN; i++) {
+        w[i / 4] |= (uint32_t)label[i] << (8 * (i % 4));
+    }
+    return bno08x_frs_write(s_bno, SH2_FRS_USER_RECORD, w, PC_LABEL_LEN / 4);
+}
+
 static esp_err_t configure(const pc_config_t *cfg)
 {
     bno08x_product_id_t id;
     ESP_RETURN_ON_ERROR(bno08x_reset(s_bno, &id), TAG, "reset");
     ESP_LOGI(TAG, "BNO08x sw %u.%u.%u part %lu build %lu, reset cause %u", id.sw_major, id.sw_minor,
              id.sw_patch, (unsigned long)id.sw_part, (unsigned long)id.sw_build, id.reset_cause);
+    read_label();
+    if (!all_zero(cfg->sensor_label, PC_LABEL_LEN) && all_zero(s_label, PC_LABEL_LEN)) {
+        /* Write-once: only into an empty record, then a reset so the sensor uses it. */
+        esp_err_t err = write_label(cfg->sensor_label);
+        if (err == ESP_OK) {
+            ESP_RETURN_ON_ERROR(bno08x_reset(s_bno, &id), TAG, "reset after the label");
+            read_label();
+        }
+        ESP_LOGW(TAG, "sensor label written: %s (FRS status %d)", err == ESP_OK ? "ok" : esp_err_to_name(err),
+                 bno08x_frs_status(s_bno));
+    }
     uint32_t us = 1000000u / cfg->sensor_rate_hz;
     uint32_t mag_us = cfg->sensor_rate_hz > MAG_MAX_HZ ? 1000000u / MAG_MAX_HZ : us;
     /* The gyro report is the sample clock, so enable it last: all other values are present
@@ -98,43 +206,60 @@ static esp_err_t configure(const pc_config_t *cfg)
     return ESP_OK;
 }
 
-static void standby(void)
+static esp_err_t standby(void)
 {
     esp_err_t err = bno08x_standby(s_bno);
     if (err != ESP_OK) {
-        /* Harmless: the next run resets the sensor anyway. */
+        /* For a session harmless (the next run resets the sensor anyway); at boot it is the
+         * sign that the sensor does not answer. */
         ESP_LOGW(TAG, "standby: %s", esp_err_to_name(err));
     }
+    return err;
 }
 
 static void handle_command(void)
 {
-    int cmd = s_cmd;
-    s_cmd = 0;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    int cmd = atomic_exchange(&s_cmd, 0);
+    uint32_t seq = s_cmd_seq;
+    pc_config_t cfg = s_cfg_next;
+    s_running = false;
+    xSemaphoreGive(s_lock);
+
+    esp_err_t err = ESP_OK;
+    bool latched = false;
     if (cmd == CMD_START) {
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        s_running = false;
-        xSemaphoreGive(s_lock);
-        esp_err_t err = configure(&s_cfg);
-        xSemaphoreTake(s_lock, portMAX_DELAY);
+        /* Configured without the lock: it takes seconds, and fault() (tamper) needs the lock. */
+        err = configure(&cfg);
         if (err == ESP_OK) {
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            s_cfg = cfg;
             memset(&s_vals, 0, sizeof(s_vals));
             pc_detect_init(&s_det, &s_cfg);
             s_last_sample_us = esp_timer_get_time();
             s_running = true;
-        } else {
-            standby();
+            /* A tamper event during configure() found the sensor not running and could not
+             * latch: apply it now, before the first sample counts. */
+            if (atomic_load(&s_tampered)) {
+                pc_detect_fault(&s_det, PC_REASON_TAMPER);
+                latched = true;
+            }
+            xSemaphoreGive(s_lock);
         }
-        xSemaphoreGive(s_lock);
-        s_cmd_result = err;
-    } else if (cmd == CMD_STOP) {
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        s_running = false;
-        xSemaphoreGive(s_lock);
-        standby();
-        s_cmd_result = ESP_OK;
     }
+    if (cmd == CMD_STOP) {
+        err = standby();
+    } else if (err != ESP_OK) {
+        standby();
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_done_seq = seq;
+    s_cmd_result = err;
+    xSemaphoreGive(s_lock);
     xSemaphoreGive(s_done);
+    if (latched) {
+        s_on_latch();
+    }
 }
 
 static void sensor_task(void *arg)
@@ -142,7 +267,7 @@ static void sensor_task(void *arg)
     (void)arg;
     static uint8_t cargo[SHTP_MAX_CARGO];
     for (;;) {
-        if (s_cmd) {
+        if (atomic_load(&s_cmd)) {
             handle_command();
             continue;
         }
@@ -154,7 +279,7 @@ static void sensor_task(void *arg)
         size_t len;
         /* Short slices keep commands responsive; the timeout itself is the stale check below. */
         esp_err_t err = bno08x_read(s_bno, pdMS_TO_TICKS(READ_SLICE_MS), &hdr, cargo, sizeof(cargo), &len);
-        if (s_cmd) {
+        if (atomic_load(&s_cmd)) {
             continue;
         }
         if (err == ESP_ERR_TIMEOUT) {
@@ -183,6 +308,7 @@ static void sensor_task(void *arg)
         if (stale) {
             fault(PC_REASON_SENSOR_TIMEOUT); /* reports arrive, but no gyro samples */
         }
+        check_switch();
     }
 }
 
@@ -205,23 +331,56 @@ esp_err_t sensor_init(void (*on_latch)(void))
         .clock_hz = BOARD_BNO_SPI_HZ,
     };
     ESP_RETURN_ON_ERROR(bno08x_create(&pins, &s_bno), TAG, "bno08x");
+#ifdef BOARD_HAS_SWITCH
+    const gpio_config_t sw = {
+        .pin_bit_mask = 1ULL << BOARD_SWITCH,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    ESP_RETURN_ON_ERROR(gpio_config(&sw), TAG, "switch input");
+#endif
     BaseType_t ok = xTaskCreate(sensor_task, "sensor", 4096, NULL, 6, &s_task);
     ESP_RETURN_ON_FALSE(ok == pdPASS, ESP_ERR_NO_MEM, TAG, "task");
-    /* Without NRST the sensor runs from power-up on: put it to sleep until a session. */
-    sensor_stop();
+    /* Without NRST the sensor runs from power-up on: the caller puts it to sleep
+     * (sensor_stop) until a session. */
     return ESP_OK;
 }
 
-static esp_err_t command(int cmd)
+/* Worst case of START: draining the old reports (64 x 20 ms), the reset command (0.2 s), the
+ * reset itself (1.5 s + 0.3 s), the product ID (0.6 s), the label read (0.5 s) and six Set
+ * Feature writes (0.2 s each): about 5.6 s; once in the dongle's life the label write (1 s)
+ * and a second reset with read (3 s) on top. The host test (test_sensor.c) shortens it. */
+#ifndef COMMAND_TIMEOUT_MS
+#define COMMAND_TIMEOUT_MS 10000
+#endif
+
+static esp_err_t command(int cmd, const pc_config_t *cfg)
 {
-    xSemaphoreTake(s_done, 0);
-    s_cmd = cmd;
-    xTaskNotifyGive(s_task);
-    /* Reset (<= 1.5 s), product ID (<= 0.5 s) and five Set Feature writes. */
-    if (xSemaphoreTake(s_done, pdMS_TO_TICKS(3000)) != pdTRUE) {
-        return ESP_ERR_TIMEOUT;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    uint32_t seq = ++s_cmd_seq;
+    if (cfg) {
+        s_cfg_next = *cfg;
     }
-    return s_cmd_result;
+    atomic_store(&s_cmd, cmd);
+    xSemaphoreGive(s_lock);
+    xTaskNotifyGive(s_task);
+    TickType_t end = xTaskGetTickCount() + pdMS_TO_TICKS(COMMAND_TIMEOUT_MS);
+    for (;;) {
+        TickType_t now = xTaskGetTickCount();
+        if ((int32_t)(end - now) <= 0 || xSemaphoreTake(s_done, end - now) != pdTRUE) {
+            return ESP_ERR_TIMEOUT;
+        }
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        bool mine = s_done_seq == seq;
+        esp_err_t r = s_cmd_result;
+        xSemaphoreGive(s_lock);
+        if (mine) {
+            return r;
+        }
+        /* a late completion of an earlier command: keep waiting for this one */
+    }
 }
 
 esp_err_t sensor_start(const pc_config_t *cfg)
@@ -229,13 +388,12 @@ esp_err_t sensor_start(const pc_config_t *cfg)
     if (atomic_load(&s_tampered)) {
         return ESP_ERR_INVALID_STATE;
     }
-    s_cfg = *cfg;
-    return command(CMD_START);
+    return command(CMD_START, cfg);
 }
 
-void sensor_stop(void)
+esp_err_t sensor_stop(void)
 {
-    command(CMD_STOP);
+    return command(CMD_STOP, NULL);
 }
 
 void sensor_tamper(void)

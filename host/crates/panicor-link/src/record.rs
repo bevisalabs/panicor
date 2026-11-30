@@ -11,9 +11,8 @@
 //! - a power-up elsewhere: the boot count may rise by at most 1 from one session to the next,
 //!   checked along the chain, so also across sessions whose record write was lost.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
@@ -43,6 +42,17 @@ pub struct Record {
     pub chain: [u8; 32],
     /// Nonces of sessions started since then, oldest first (written before each HELLO).
     pub pending: Vec<[u8; 16]>,
+    /// The bootloader version this host installed last (0: none); never installs an older one.
+    pub bootloader_version: u32,
+    /// The IK public key (65 bytes), so this host can hand it back to an ESP32-H2 whose NVS was
+    /// erased (PLAN.md C32 option B). None in records from before.
+    pub ik_public: Option<Vec<u8>>,
+    /// The dongle's USB path at enrolment (`usbpath::UsbPath::pinned`, PLAN.md C34 #8), and
+    /// the epoch key challenge round trip then, ms. None: pinned at the next arming.
+    pub usb_path: Option<String>,
+    pub rtt_ms: Option<u32>,
+    /// The random label written into the motion sensor's user record (PLAN.md C34 #3).
+    pub sensor_label: Option<[u8; 16]>,
 }
 
 /// Why a reported device state is not accepted.
@@ -103,6 +113,58 @@ pub fn new_nonce() -> [u8; 16] {
     n
 }
 
+/// A random label for the sensor's user record (PLAN.md C34 #3), never all zero.
+pub fn new_label() -> [u8; 16] {
+    loop {
+        let l = new_nonce();
+        if l != [0; 16] {
+            return l;
+        }
+    }
+}
+
+/// The sensor label the device reported against the pinned one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelCheck {
+    /// As pinned.
+    Match,
+    /// Nothing pinned; the sensor took the requested label: pin it.
+    PinNew([u8; 16]),
+    /// Nothing pinned; the sensor already carried a label (written before): pin that one.
+    AdoptExisting([u8; 16]),
+    /// Nothing pinned and the sensor reports none (the write failed): try again next time.
+    NotWritten,
+    /// Another label, or none, than pinned: the sensor was replaced or reprogrammed.
+    Mismatch { pinned: [u8; 16], reported: [u8; 16] },
+}
+
+pub fn check_label(pinned: Option<[u8; 16]>, requested: [u8; 16], reported: [u8; 16]) -> LabelCheck {
+    match pinned {
+        Some(p) if p == reported => LabelCheck::Match,
+        Some(p) => LabelCheck::Mismatch { pinned: p, reported },
+        None if reported == [0; 16] => LabelCheck::NotWritten,
+        None if reported == requested => LabelCheck::PinNew(reported),
+        None => LabelCheck::AdoptExisting(reported),
+    }
+}
+
+impl std::fmt::Display for LabelCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Match => f.write_str("sensor label as pinned"),
+            Self::PinNew(l) => write!(f, "sensor label {}... written and pinned", panicor_proto::to_hex(&l[..4])),
+            Self::AdoptExisting(l) => write!(f, "the sensor already carried label {}: pinned", panicor_proto::to_hex(l)),
+            Self::NotWritten => f.write_str("the sensor label could not be written (empty user record): pinned next time"),
+            Self::Mismatch { pinned, reported } => write!(
+                f,
+                "sensor label {} instead of the pinned {}: the motion sensor was replaced or reprogrammed",
+                if *reported == [0; 16] { "none".to_string() } else { panicor_proto::to_hex(reported) },
+                panicor_proto::to_hex(pinned)
+            ),
+        }
+    }
+}
+
 fn hex16(s: &str) -> Option<[u8; 16]> {
     panicor_proto::parse_hex(s)?.try_into().ok()
 }
@@ -120,6 +182,11 @@ impl Record {
             enrol_count,
             chain: [0; 32],
             pending: vec![],
+            bootloader_version: 0,
+            ik_public: None,
+            usb_path: None,
+            rtt_ms: None,
+            sensor_label: None,
         }
     }
 
@@ -142,12 +209,29 @@ impl Record {
         Ok(r)
     }
 
+    /// Every record in `dir` (`*.rec`), each parsed or with its error.
+    pub fn load_all(dir: &Path) -> Result<Vec<Result<Self, String>>, String> {
+        let rd = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let mut out = vec![];
+        for e in rd {
+            let p = e.map_err(|e| e.to_string())?.path();
+            if p.extension().is_some_and(|x| x == "rec") {
+                out.push(fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| Self::parse(&t)).map_err(|e| format!("{}: {e}", p.display())));
+            }
+        }
+        Ok(out)
+    }
+
     fn parse(text: &str) -> Result<Self, String> {
         let mut r = Self::new([0; 32], [0; 32], 0, false);
         let mut seen = 0u8;
+        let mut keys = std::collections::HashSet::new();
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
             let (k, v) = line.split_once('=').ok_or("expected key = value")?;
             let (k, v) = (k.trim(), v.trim());
+            if !keys.insert(k) {
+                return Err(format!("{k}: given twice"));
+            }
             let num = || v.parse::<u32>().map_err(|_| format!("{k}: not a number"));
             let hex = || crate::parse_fingerprint(v).ok_or(format!("{k}: expected 64 hex digits"));
             match k {
@@ -157,7 +241,29 @@ impl Record {
                 "session_count" => r.session_count = num()?,
                 "tamper_count" => r.tamper_count = num()?,
                 "enrol_count" => r.enrol_count = num()?,
-                "tamper_marker_accepted" => r.tamper_marker_accepted = v == "true",
+                "bootloader_version" => r.bootloader_version = num()?,
+                "ik_public" => {
+                    let b = panicor_proto::parse_hex(v).ok_or("ik_public: bad hex")?;
+                    if b.len() != 65 || b[0] != 0x04 {
+                        return Err("ik_public: expected a 65-byte uncompressed point".into());
+                    }
+                    r.ik_public = Some(b);
+                }
+                "usb_path" => {
+                    if v.is_empty() || v.len() > 512 || !v.chars().all(|c| c.is_ascii_graphic()) {
+                        return Err("usb_path: printable ASCII without spaces".into());
+                    }
+                    r.usb_path = Some(v.to_string());
+                }
+                "rtt_ms" => r.rtt_ms = Some(num()?),
+                "sensor_label" => r.sensor_label = Some(hex16(v).ok_or("sensor_label: expected 32 hex digits")?),
+                "tamper_marker_accepted" => {
+                    r.tamper_marker_accepted = match v {
+                        "true" => true,
+                        "false" => false,
+                        _ => return Err("tamper_marker_accepted: true or false".into()),
+                    }
+                }
                 "chain" => r.chain = hex()?,
                 "pending" => {
                     r.pending = v
@@ -190,7 +296,7 @@ impl Record {
         format!(
             "# panicor device record: written by panicor-provision and panicord, do not edit\n\
              identity = {}\nepoch = {}\nboot_count = {}\nsession_count = {}\ntamper_count = {}\n\
-             tamper_marker_accepted = {}\nenrol_count = {}\nchain = {}\npending = {}\n",
+             tamper_marker_accepted = {}\nenrol_count = {}\nchain = {}\npending = {}\nbootloader_version = {}\n{}{}{}{}",
             panicor_proto::to_hex(&self.identity),
             panicor_proto::to_hex(&self.epoch),
             self.boot_count,
@@ -200,6 +306,11 @@ impl Record {
             self.enrol_count,
             panicor_proto::to_hex(&self.chain),
             pending.join(","),
+            self.bootloader_version,
+            self.ik_public.as_ref().map(|k| format!("ik_public = {}\n", panicor_proto::to_hex(k))).unwrap_or_default(),
+            self.usb_path.as_ref().map(|p| format!("usb_path = {p}\n")).unwrap_or_default(),
+            self.rtt_ms.map(|r| format!("rtt_ms = {r}\n")).unwrap_or_default(),
+            self.sensor_label.map(|l| format!("sensor_label = {}\n", panicor_proto::to_hex(&l))).unwrap_or_default(),
         )
     }
 
@@ -209,17 +320,7 @@ impl Record {
         let _one_at_a_time = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let path = Self::path(dir, &self.identity);
-        let tmp = path.with_extension("rec.tmp");
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)
-            .map_err(|e| format!("{}: {e}", tmp.display()))?;
-        f.write_all(self.text().as_bytes()).and_then(|_| f.sync_all()).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
-        File::open(dir).and_then(|d| d.sync_all()).map_err(|e| format!("{}: {e}", dir.display()))
+        crate::fsutil::write_atomic(&path, self.text().as_bytes(), 0o600).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     /// `store` with a time limit: Ok(true) when durable in time, Ok(false) when the write is
@@ -246,7 +347,7 @@ impl Record {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        if let Ok(mut f) = OpenOptions::new().append(true).create(true).mode(0o600).open(Self::log_path(dir, &self.identity)) {
+        if let Ok(mut f) = crate::fsutil::open_append(&Self::log_path(dir, &self.identity), 0o600) {
             let _ = writeln!(f, "{secs} enrol={} epoch={} {event}", self.enrol_count, short_id(&self.epoch));
             let _ = f.sync_all();
         }
@@ -296,7 +397,7 @@ impl Record {
             let mut path_ok = true;
             for (j, &i) in subset.iter().enumerate() {
                 let b = boots[j];
-                if b < prev || b > prev + 1 {
+                if b < prev || b > prev.saturating_add(1) {
                     path_ok = false;
                 }
                 chain = chain_step(&chain, &own[i], b);
@@ -306,7 +407,7 @@ impl Record {
                 continue;
             }
             // the device's own history matches: now the boot steps decide
-            if !path_ok || s.boot_count > prev + 1 {
+            if !path_ok || s.boot_count > prev.saturating_add(1) {
                 boot_jump = Some(Refusal::BootJump { last: prev, now: s.boot_count });
                 continue;
             }
@@ -339,7 +440,43 @@ fn subsequences(n: usize, k: usize) -> Vec<Vec<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// C33 L15: a record is read strictly, a hand-edited or damaged one is refused.
+    #[test]
+    fn records_are_parsed_strictly() {
+        let good = Record::new([1; 32], [2; 32], 0, false).text();
+        assert!(Record::parse(&good).is_ok());
+        let twice = format!("{good}boot_count = 9\n");
+        assert!(Record::parse(&twice).unwrap_err().contains("twice"));
+        let yes = good.replace("tamper_marker_accepted = false", "tamper_marker_accepted = yes");
+        assert_ne!(yes, good, "the record writes the flag");
+        assert!(Record::parse(&yes).is_err());
+    }
+
+    #[test]
+    fn the_usb_path_and_round_trip_survive_a_write() {
+        let mut r = Record::new([1; 32], [2; 32], 1, false);
+        r.usb_path = Some("0000:00:14.0/usb1[1d6b:0002]/1-6[303a:1001]".into());
+        r.rtt_ms = Some(23);
+        r.sensor_label = Some([0x5A; 16]);
+        let back = Record::parse(&r.text()).unwrap();
+        assert_eq!((back.usb_path, back.rtt_ms, back.sensor_label), (r.usb_path.clone(), Some(23), Some([0x5A; 16])));
+        let spaced = r.text().replace("1-6[303a:1001]", "1-6 [303a:1001]");
+        assert!(Record::parse(&spaced).is_err());
+    }
     use panicor_proto::app::Config;
+
+    #[test]
+    fn sensor_label_outcomes() {
+        let (a, b, z) = ([1; 16], [2; 16], [0; 16]);
+        assert_eq!(check_label(Some(a), z, a), LabelCheck::Match);
+        assert_eq!(check_label(Some(a), z, b), LabelCheck::Mismatch { pinned: a, reported: b });
+        assert_eq!(check_label(Some(a), z, z), LabelCheck::Mismatch { pinned: a, reported: z }, "a fresh sensor");
+        assert_eq!(check_label(None, a, a), LabelCheck::PinNew(a));
+        assert_eq!(check_label(None, a, b), LabelCheck::AdoptExisting(b));
+        assert_eq!(check_label(None, a, z), LabelCheck::NotWritten);
+        assert_ne!(new_label(), [0; 16]);
+    }
 
     /// A device as the firmware behaves: counts at CONFIG, chain, recent boots.
     struct Dev {
@@ -368,6 +505,7 @@ mod tests {
                 state: DeviceCounters { boot_count: self.boot, session_count: self.session, ..Default::default() },
                 chain_before: before,
                 recent_boots: recent,
+                sensor_label: [0; 16],
             }
         }
     }
@@ -470,3 +608,4 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 }
+

@@ -1,0 +1,4 @@
+# Development builds with the brownout deep sleep of the release builds (PLAN.md C35):
+# PANICOR_EXTRA_DEFAULTS=sdkconfig.defaults.brownout
+CONFIG_PANICOR_BROWNOUT_SLEEP=y
+CONFIG_ESP_BROWNOUT_DET_LVL_SEL_7=y

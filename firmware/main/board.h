@@ -60,5 +60,15 @@
 #define BOARD_HAS_MESH          1
 #define BOARD_MESH_OUT          GPIO_NUM_13   /* MINI-1 pin 12 */
 #define BOARD_MESH_IN           GPIO_NUM_14   /* MINI-1 pin 13 */
+/* Switch loop (PLAN.md C34 #5): normally-closed switches in series to GND, internal pull-up;
+ * high = a switch open or the wire cut. PCB: IO11 (MINI-1 pin 21) -> R12 -> J2; devkits pick
+ * their own GPIO (CONFIG_PANICOR_SWITCH_GPIO). */
+#if defined(CONFIG_PANICOR_SWITCH_GPIO) && CONFIG_PANICOR_SWITCH_GPIO >= 0
+#if defined(CONFIG_PANICOR_DEVKIT_BNO_RST_GPIO) && CONFIG_PANICOR_DEVKIT_BNO_RST_GPIO == CONFIG_PANICOR_SWITCH_GPIO
+#error "CONFIG_PANICOR_SWITCH_GPIO is the BNO085 NRST GPIO"
+#endif
+#define BOARD_HAS_SWITCH        1
+#define BOARD_SWITCH            ((gpio_num_t)CONFIG_PANICOR_SWITCH_GPIO)
+#endif
 
 #endif

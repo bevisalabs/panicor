@@ -18,10 +18,18 @@ fn tmp(name: &str) -> PathBuf {
     d
 }
 
-fn open(path: &Path) -> Result<Framed<std::fs::File>, String> {
-    // The simulator clears the pty's exclusive flag within 50 ms of a client leaving.
-    std::thread::sleep(Duration::from_millis(150));
-    Ok(Framed::new(panicor_link::serial::open_tty(path).map_err(|e| e.to_string())?))
+fn open(path: &Path) -> Result<Framed<panicor_link::serial::Tty>, String> {
+    // The simulator clears the pty's exclusive flag when it notices the client has left (its
+    // own slave fd keeps the tty alive): a quick reopen can still find it set. Busy only.
+    let end = std::time::Instant::now() + Duration::from_secs(12);
+    loop {
+        std::thread::sleep(Duration::from_millis(150));
+        match panicor_link::serial::open_tty(path) {
+            Ok(f) => return Ok(Framed::new(f)),
+            Err(e) if e.raw_os_error() == Some(libc::EBUSY) && std::time::Instant::now() < end => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
 }
 
 fn enroll(dir: &Path, rec: &Path, sim: &SimHandle, opts: &EnrollOptions) -> Result<Enrolled, String> {
@@ -45,9 +53,11 @@ fn arm(dir: &Path, rec: &Path, e: &Enrolled, sim: &SimHandle) -> Result<(), Stri
         shutdown: Box::new(|| Ok(false)),
         events: Some(etx),
         telemetry_out: None,
+        frames: None,
         queued: Box::new(|| None),
         ctl_uid: 0,
         power_key: false,
+        arm_failure_triggers: false,
     };
     let h = std::thread::spawn(move || daemon::run(&cfg, deps));
     loop {
@@ -65,12 +75,18 @@ fn arm(dir: &Path, rec: &Path, e: &Enrolled, sim: &SimHandle) -> Result<(), Stri
     }
 }
 
-fn enroll_then_arm(name: &str, with_ca: bool) {
+fn enroll_then_arm(name: &str, with_ca: bool, ca_name: &str) {
     let dir = tmp(name);
     let rec = dir.join("records");
-    panicor_provision::init(&dir, "test", with_ca).unwrap();
-    assert!(panicor_provision::init(&dir, "test", with_ca).is_err(), "init must not overwrite");
+    panicor_provision::init(&dir, "test", with_ca, ca_name, panicor_link::role::CaRole::Dev).unwrap();
+    assert!(panicor_provision::init(&dir, "test", with_ca, ca_name, panicor_link::role::CaRole::Dev).is_err(), "init must not overwrite");
     assert_eq!(dir.join("ca.key").exists(), with_ca);
+    if with_ca {
+        let cn = panicor_provision::ca_name(&dir).unwrap();
+        assert_eq!(cn, panicor_pki::ca_cn(ca_name));
+        let pem = std::fs::read_to_string(dir.join("ca.crt")).unwrap();
+        assert!(!pem.is_empty() && dir.join("ca.name").exists());
+    }
 
     let sim = panicor_sim::spawn(Store::default(), Quirks::default()).unwrap();
     let e = enroll(&dir, &rec, &sim, &EnrollOptions::default()).unwrap();
@@ -95,19 +111,25 @@ fn enroll_then_arm(name: &str, with_ca: bool) {
 
 #[test]
 fn enroll_then_arm_with_project_ca() {
-    enroll_then_arm("enroll", true);
+    enroll_then_arm("enroll", true, "");
+}
+
+#[test]
+fn enroll_then_arm_with_a_ca_named_after_the_host() {
+    // the issuer name of every certificate must be the named CA's subject, or the chain breaks
+    enroll_then_arm("enroll-named", true, "testhost");
 }
 
 #[test]
 fn enroll_then_arm_without_project_ca() {
-    enroll_then_arm("enroll-no-ca", false);
+    enroll_then_arm("enroll-no-ca", false, "");
 }
 
 #[test]
 fn reset_needs_re_enrolment() {
     let dir = tmp("enroll-reset");
     let rec = dir.join("records");
-    panicor_provision::init(&dir, "test", true).unwrap();
+    panicor_provision::init(&dir, "test", true, "", panicor_link::role::CaRole::Dev).unwrap();
     let opts = EnrollOptions { burn_confirmed: true, ..Default::default() };
     // eFuse backend: the identity key survives the NVS erase.
     let sim = panicor_sim::spawn(Store::blank_efuse(), Quirks::default()).unwrap();
@@ -117,7 +139,15 @@ fn reset_needs_re_enrolment() {
     // certificate and their own record): the device makes a new epoch key.
     sim.store.lock().unwrap().erase_nvs();
     let other_rec = dir.join("someone-else");
-    enroll(&dir, &other_rec, &sim, &opts).unwrap();
+    // ESP32-H2 semantics (PLAN.md C32 option B): the erased dongle lost the public key of its
+    // eFuse key; a host without a record of it cannot enrol it, unless it is handed the key
+    // (public: the IK certificate carries it).
+    let err = enroll(&dir, &other_rec, &sim, &opts).unwrap_err();
+    assert!(err.contains("public key was lost") && err.contains("--ik-public"), "{err}");
+    let wrong = EnrollOptions { ik_public: Some(panicor_pki::generate_software_key().unwrap().public_raw), ..opts.clone() };
+    assert!(enroll(&dir, &other_rec, &sim, &wrong).is_err(), "a foreign public key is refused");
+    let ik = first.record.ik_public.clone().expect("the record keeps the IK public key");
+    enroll(&dir, &other_rec, &sim, &EnrollOptions { ik_public: Some(ik), ..opts.clone() }).unwrap();
     let err = arm(&dir, &rec, &first, &sim).unwrap_err();
     assert!(err.contains("reset since enrolment"), "{err}");
 
@@ -135,7 +165,7 @@ fn reset_needs_re_enrolment() {
 fn reconfirm_accepts_a_checked_boot_jump() {
     let dir = tmp("enroll-reconfirm");
     let rec = dir.join("records");
-    panicor_provision::init(&dir, "test", false).unwrap();
+    panicor_provision::init(&dir, "test", false, "", panicor_link::role::CaRole::Dev).unwrap();
     let sim = panicor_sim::spawn(Store::default(), Quirks::default()).unwrap();
     let e = enroll(&dir, &rec, &sim, &EnrollOptions::default()).unwrap();
 
@@ -158,7 +188,7 @@ fn reconfirm_accepts_a_checked_boot_jump() {
 fn tamper_marker_needs_acceptance() {
     let dir = tmp("enroll-marker");
     let rec = dir.join("records");
-    panicor_provision::init(&dir, "test", true).unwrap();
+    panicor_provision::init(&dir, "test", true, "", panicor_link::role::CaRole::Dev).unwrap();
     let store = Store { tamper_marker: true, ..Store::default() };
     let sim = panicor_sim::spawn(store, Quirks::default()).unwrap();
     let err = enroll(&dir, &rec, &sim, &EnrollOptions::default()).unwrap_err();
@@ -175,7 +205,7 @@ fn tamper_marker_needs_acceptance() {
 fn efuse_device_needs_burn_confirmation() {
     let dir = tmp("enroll-efuse");
     let rec = dir.join("records");
-    panicor_provision::init(&dir, "test", true).unwrap();
+    panicor_provision::init(&dir, "test", true, "", panicor_link::role::CaRole::Dev).unwrap();
     let sim = panicor_sim::spawn(Store::blank_efuse(), Quirks::default()).unwrap();
 
     // Host side refuses before anything is written to the device.
@@ -198,4 +228,68 @@ fn efuse_device_needs_burn_confirmation() {
     let s = sim.store.lock().unwrap();
     assert!(s.committed);
     assert_eq!(s.ik.as_ref().unwrap().public_raw, first);
+}
+
+/// PLAN.md C30b: a release CA enrols and arms only locked-down dongles; a dev CA anything.
+#[test]
+fn a_release_ca_enrols_and_arms_only_locked_down_dongles() {
+    use panicor_link::role::CaRole;
+    let dir = tmp("enroll-release-ca");
+    let rec = dir.join("records");
+    panicor_provision::init(&dir, "test", true, "fortress", CaRole::Release).unwrap();
+    assert_eq!(panicor_link::role::read(&dir), Ok(CaRole::Release));
+    let opts = EnrollOptions { burn_confirmed: true, ..Default::default() };
+
+    // a development board (no Secure Boot, JTAG and download mode open) is refused
+    let dev = panicor_sim::spawn(Store::blank_efuse(), Quirks::default()).unwrap();
+    let err = enroll(&dir, &rec, &dev, &opts).unwrap_err();
+    assert!(err.contains("release CA") && err.contains("ROM download mode disabled") && err.contains("Secure Boot"), "{err}");
+    assert!(!dev.store.lock().unwrap().committed, "nothing provisioned");
+    drop(dev);
+
+    // a locked-down one is enrolled and armed
+    let sim = panicor_sim::spawn(Store { release: true, ..Store::blank_efuse() }, Quirks::default()).unwrap();
+    let e = enroll(&dir, &rec, &sim, &opts).unwrap();
+    arm(&dir, &rec, &e, &sim).expect("release dongle arms with a release CA");
+
+    // the same dongle reporting a development state later: panicord refuses to arm
+    sim.store.lock().unwrap().release = false;
+    let err = arm(&dir, &rec, &e, &sim).unwrap_err();
+    assert!(err.contains("not in the release state") && err.contains("secure-boot"), "{err}");
+}
+
+#[test]
+fn a_dev_ca_arms_a_development_board() {
+    use panicor_link::role::CaRole;
+    let dir = tmp("enroll-dev-ca");
+    let rec = dir.join("records");
+    panicor_provision::init(&dir, "test", true, "lab", CaRole::Dev).unwrap();
+    let sim = panicor_sim::spawn(Store::blank_efuse(), Quirks::default()).unwrap();
+    let e = enroll(&dir, &rec, &sim, &EnrollOptions { burn_confirmed: true, ..Default::default() }).unwrap();
+    arm(&dir, &rec, &e, &sim).expect("dev CA arms a development board (with a warning)");
+}
+
+/// C33 L7: the first session after COMMIT fails (port busy, unplugged): the dongle is
+/// committed but has no record. The next `enroll` finishes the enrolment from the marker
+/// written before COMMIT, instead of needing an erase.
+#[test]
+fn an_interrupted_enrolment_is_finished_by_the_next_one() {
+    let dir = tmp("enroll-interrupted");
+    let rec = dir.join("records");
+    panicor_provision::init(&dir, "test", true, "", panicor_link::role::CaRole::Dev).unwrap();
+    let sim = panicor_sim::spawn(Store::default(), Quirks::default()).unwrap();
+    let mut calls = 0;
+    // the provisioning connection works, every first-session attempt fails
+    let flaky = || {
+        calls += 1;
+        if calls == 1 { open(&sim.path) } else { Err("port went away".to_string()) }
+    };
+    let err = panicor_provision::enroll(&dir, &rec, flaky, &EnrollOptions::default()).unwrap_err();
+    assert!(err.contains("enroll` again"), "{err}");
+    assert!(panicor_provision::single_identity(&rec).is_err(), "no record yet");
+    let e = enroll(&dir, &rec, &sim, &EnrollOptions::default()).unwrap();
+    assert_eq!(panicor_provision::single_identity(&rec).unwrap(), e.record.identity);
+    assert!(!std::fs::read_dir(&rec).unwrap().flatten().any(|f| f.path().extension().is_some_and(|x| x == "enrolling")), "marker removed");
+    // and it is a working enrolment: a normal session explains everything
+    panicor_provision::reconfirm(&dir, &rec, &e.record.identity, open(&sim.path).unwrap(), false).unwrap();
 }

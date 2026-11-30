@@ -68,6 +68,8 @@ pub struct Facts {
     pub estimate: Option<Estimate>,
     pub sysrq: Option<u32>,
     pub boot: super::edit::Boot,
+    /// The dongle's USB chain and link timing as a picture (PLAN.md C34 #8).
+    pub link_picture: Vec<String>,
 }
 
 pub struct Env {
@@ -89,14 +91,54 @@ impl Env {
         fs::read_to_string(self.path(p)).ok()
     }
 
-    fn cmd(&self, args: &[&str]) -> Option<String> {
+    pub fn cmd(&self, args: &[&str]) -> Option<String> {
         if !self.live {
             return None;
         }
-        let out = Command::new(args[0]).args(&args[1..]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        run_bounded(args, CMD_LIMIT)
     }
 }
+
+/// A probe that hangs (D-Bus, a big journal, a stuck block device) must not freeze `control`:
+/// its screen is in raw mode, Ctrl+C is only a key there.
+const CMD_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// stdout of `args`, None when it cannot run or takes longer than `limit` (then killed).
+fn run_bounded(args: &[&str], limit: std::time::Duration) -> Option<String> {
+    use std::io::Read;
+    let mut child = Command::new(args[0]).args(&args[1..]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    // read meanwhile: a full pipe would stop the child before it can exit
+    let reader = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = stdout.read_to_end(&mut v);
+        v
+    });
+    let end = std::time::Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let out = reader.join().ok()?;
+    Some(String::from_utf8_lossy(&out).trim().to_string())
+}
+
+#[cfg(test)]
+#[test]
+fn a_hanging_probe_is_killed_at_its_limit() {
+    let t = std::time::Instant::now();
+    assert_eq!(run_bounded(&["sleep", "30"], std::time::Duration::from_millis(200)), None);
+    assert!(t.elapsed() < std::time::Duration::from_secs(2));
+    assert_eq!(run_bounded(&["echo", "hi"], CMD_LIMIT).as_deref(), Some("hi"));
+}
+
 
 fn item(key: &str, label: &str, level: Level, value: impl Into<String>, detail: impl Into<String>) -> Item {
     Item { key: key.into(), label: label.into(), level, value: value.into(), detail: detail.into() }
@@ -206,20 +248,37 @@ pub fn gather(env: &Env) -> Facts {
         }
         None => dev.push(item("enrolment", "Enrolment", Level::Info, "unknown", "needs a valid panicor.toml")),
     }
-    let pki = env.path("/etc/panicor");
-    dev.push(if pki.join("host.key").exists() {
-        item("pki", "Host identity", Level::Ok, "/etc/panicor/host.crt", "host key present")
+    // The host identity panicord actually uses: the paths in panicor.toml ([pki]), /etc/panicor
+    // only without a configuration (2026-11-30: status reported "missing" for --config files
+    // elsewhere).
+    let (host_cert, host_key, ca_key) = match &config {
+        Some(c) => (
+            c.pki.host_cert.clone(),
+            c.pki.host_key.clone(),
+            c.pki.ca_cert.as_ref().and_then(|p| p.parent()).map(|d| d.join("ca.key")),
+        ),
+        None => ("/etc/panicor/host.crt".into(), "/etc/panicor/host.key".into(), Some("/etc/panicor/ca.key".into())),
+    };
+    let under_root = |p: &std::path::Path| env.path(&p.to_string_lossy());
+    dev.push(if under_root(&host_cert).exists() && under_root(&host_key).exists() {
+        item("pki", "Host identity", Level::Ok, host_cert.display().to_string(), "host certificate and key present")
+    } else if !root_user && host_key.starts_with("/etc") {
+        item("pki", "Host identity", Level::Info, host_cert.display().to_string(), "not readable as an ordinary user: run as root to check")
     } else {
-        item("pki", "Host identity", Level::Bad, "missing", "panicor-provision init creates it")
+        item("pki", "Host identity", Level::Bad, "missing", format!("{} / {}: panicor-provision init creates them", host_cert.display(), host_key.display()))
     });
-    if pki.join("ca.key").exists() {
-        dev.push(item("ca_key", "CA key", Level::Warn, "/etc/panicor/ca.key", "the root of trust is on this machine: keep it offline once the dongles are enrolled"));
+    if let Some(k) = ca_key.filter(|k| under_root(k).exists()) {
+        dev.push(item("ca_key", "CA key", Level::Warn, k.display().to_string(), "the root of trust is on this machine: keep it offline once the dongles are enrolled"));
     }
     dev.push(if env.path("/etc/udev/rules.d/99-panicor.rules").exists() {
         item("udev", "udev rule", Level::Ok, "/etc/udev/rules.d/99-panicor.rules", "the dongle appears as /dev/panicor")
     } else {
         item("udev", "udev rule", Level::Warn, "missing", "the rule printed by enroll gives the dongle /dev/panicor")
     });
+    let link_picture = match &config {
+        Some(c) => link_items(env, c, armed.as_deref() == Some("armed"), &mut dev),
+        None => vec![],
+    };
     sections.push(Section { name: "Device", items: dev });
 
     // --- configuration ---
@@ -334,8 +393,9 @@ pub fn gather(env: &Env) -> Facts {
     // --- hardening ---
     let mut hd = vec![];
     if env.live {
-        let (inhibit, wd) = config.as_ref().map(|c| (c.system.inhibit_suspend, c.system.watchdog.clone())).unwrap_or((false, None));
-        for f in checks::run(inhibit, wd.as_deref()) {
+        let (inhibit, wd, hotplug) =
+            config.as_ref().map(|c| (c.system.inhibit_suspend, c.system.watchdog.clone(), c.trigger.on_hotplug)).unwrap_or((false, None, false));
+        for f in checks::run(inhibit, wd.as_deref(), hotplug) {
             // the power-off routes need root: as a user they always "fail"
             let level = if f.level == checks::Level::Ok {
                 Level::Ok
@@ -368,7 +428,69 @@ pub fn gather(env: &Env) -> Facts {
     }
     sections.push(Section { name: "Service", items: sv });
 
-    Facts { header: h, sections, config, config_text, estimate: est, sysrq, boot }
+    Facts { header: h, sections, config, config_text, estimate: est, sysrq, boot, link_picture }
+}
+
+/// The `key=value` pairs of the control socket's `link` reply.
+fn link_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    line.split_whitespace().find_map(|kv| kv.strip_prefix(key).and_then(|r| r.strip_prefix('=')))
+}
+
+/// USB path against the pinned one, link timing while armed; returns the picture.
+fn link_items(env: &Env, c: &Config, armed: bool, dev: &mut Vec<Item>) -> Vec<String> {
+    let record = c.device_identity().ok().and_then(|id| panicor_link::record::Record::load(&env.path(&c.system.record_dir.display().to_string()), &id).ok());
+    let pinned = record.as_ref().and_then(|r| r.usb_path.clone());
+    let now = if env.live { panicor_link::usbpath::UsbPath::of_tty(&c.device).ok() } else { None };
+    let mut pic = vec![];
+    match (&now, &pinned) {
+        (Some(p), Some(pin)) => {
+            let v = p.compare(pin);
+            let level = match v {
+                panicor_link::usbpath::Verdict::Same => Level::Ok,
+                panicor_link::usbpath::Verdict::MoreHops(_) => Level::Bad,
+                _ => Level::Warn,
+            };
+            dev.push(item("usb_path", "USB path", level, format!("{} hub(s)", p.hubs()), v.to_string()));
+        }
+        (Some(p), None) => dev.push(item("usb_path", "USB path", Level::Warn, format!("{} hub(s)", p.hubs()), "not pinned yet: enrolment, reconfirm or the next arming pins it")),
+        (None, Some(_)) => dev.push(item("usb_path", "USB path", Level::Info, "pinned", "the dongle is not plugged in (or not a USB tty)")),
+        (None, None) => {}
+    }
+    if let Some(p) = &now {
+        pic.extend(p.diagram());
+    }
+    if let Some(pin) = &pinned {
+        pic.push(format!("pinned: {pin}"));
+    }
+    let live = if armed && env.live { crate::ctl::request(&c.system.state_dir, "link") } else { None };
+    let rtt_pin = record.as_ref().and_then(|r| r.rtt_ms);
+    match live.as_deref() {
+        Some(l) => {
+            let g = |k| link_value(l, k).unwrap_or("-").to_string();
+            let lag: i64 = g("lag").parse().unwrap_or(0);
+            let lag_max: i64 = g("lag_max").parse().unwrap_or(0);
+            let rtt_max: u32 = g("rtt_max").parse().unwrap_or(0);
+            let slow = rtt_pin.is_some_and(|p| rtt_max > p * 2 + 20);
+            dev.push(item(
+                "link_timing",
+                "Link timing",
+                if slow || lag_max * 2 > i64::from(c.link.max_lag_ms.max(1)) { Level::Warn } else { Level::Ok },
+                format!("round trip {} ms (pinned {})", g("rtt_last"), rtt_pin.map(|r| r.to_string()).unwrap_or("-".into())),
+                format!("challenge round trip min {} / max {} ms; telemetry lag now {lag} ms, at most {lag_max} ms (limit {} ms)", g("rtt_min"), g("rtt_max"), c.link.max_lag_ms),
+            ));
+            pic.push(String::new());
+            pic.push(format!("round trip  {} ms  (min {}, max {}, pinned {})", g("rtt_last"), g("rtt_min"), g("rtt_max"), rtt_pin.map(|r| r.to_string()).unwrap_or("-".into())));
+            let scale = c.link.max_lag_ms.max(1) as f64;
+            pic.push(format!("lag {:>5} ms {}", lag, super::tune::bar(lag.max(0) as f64 / scale * 100.0, 30)));
+            pic.push(format!("max {:>5} ms {}  limit {} ms", lag_max, super::tune::bar(lag_max.max(0) as f64 / scale * 100.0, 30), c.link.max_lag_ms));
+        }
+        None => {
+            if let Some(r) = rtt_pin {
+                dev.push(item("link_timing", "Link timing", Level::Info, format!("round trip pinned {r} ms"), "live values while panicord is armed"));
+            }
+        }
+    }
+    pic
 }
 
 /// LUKS volumes that open through the TPM without a PIN: a thief just boots the machine, the
@@ -462,6 +584,29 @@ pub fn json(f: &Facts) -> String {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    /// The host identity is looked up where panicor.toml says, not in /etc/panicor (the
+    /// "Host identity missing" of 2026-11-30 with `--config ~/.panicor/panicor.toml`).
+    #[test]
+    fn host_identity_follows_the_configuration() {
+        let (root, env) = fake("pki-paths");
+        let host = |f: &Facts| f.sections.iter().flat_map(|s| &s.items).find(|i| i.key == "pki").cloned().unwrap();
+        assert_eq!(host(&gather(&env)).level, Level::Bad, "nothing there yet");
+        // the identity in another directory, named in the configuration
+        fs::create_dir_all(root.join("home/u/.panicor")).unwrap();
+        for f in ["host.crt", "host.key", "ca.key"] {
+            fs::write(root.join("home/u/.panicor").join(f), "x").unwrap();
+        }
+        let cfg = fs::read_to_string(&env.config).unwrap().replace("/etc/panicor/", "/home/u/.panicor/");
+        fs::write(&env.config, cfg).unwrap();
+        let f = gather(&env);
+        let h = host(&f);
+        assert_eq!(h.level, Level::Ok, "{h:?}");
+        assert_eq!(h.value, "/home/u/.panicor/host.crt");
+        let ca = f.sections.iter().flat_map(|s| &s.items).find(|i| i.key == "ca_key").expect("CA key next to ca_cert");
+        assert_eq!(ca.value, "/home/u/.panicor/ca.key");
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     /// A fake system tree with a config and a record.
     pub fn fake(name: &str) -> (PathBuf, Env) {

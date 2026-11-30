@@ -5,6 +5,7 @@
  * 2 rad/s. PANICOR_SIM_STALL - while it exists, no samples are produced (sensor timeout).
  * Tamper: see tamper_sim.c. */
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -87,11 +88,57 @@ esp_err_t sensor_init(void (*on_latch)(void))
     return ESP_OK;
 }
 
+/* The simulated BNO085's user record (C34 #3): it lives in the sensor, not in the ESP32's
+ * flash, so it is kept in its own file next to PANICOR_SIM_FLASH (lost without one). */
+static uint8_t s_label[PC_LABEL_LEN];
+
+static void label_path(char *out, size_t cap)
+{
+    const char *f = getenv("PANICOR_SIM_FLASH");
+    snprintf(out, cap, "%s.sensor-label", f ? f : "");
+}
+
+static void label_load(void)
+{
+    char p[512];
+    label_path(p, sizeof(p));
+    FILE *f = getenv("PANICOR_SIM_FLASH") ? fopen(p, "rb") : NULL;
+    if (f) {
+        if (fread(s_label, 1, sizeof(s_label), f) != sizeof(s_label)) {
+            memset(s_label, 0, sizeof(s_label));
+        }
+        fclose(f);
+    }
+}
+
+static void label_write_once(const uint8_t want[PC_LABEL_LEN])
+{
+    static const uint8_t zero[PC_LABEL_LEN];
+    if (!memcmp(want, zero, sizeof(zero)) || memcmp(s_label, zero, sizeof(zero))) {
+        return;
+    }
+    memcpy(s_label, want, sizeof(s_label));
+    char p[512];
+    label_path(p, sizeof(p));
+    FILE *f = getenv("PANICOR_SIM_FLASH") ? fopen(p, "wb") : NULL;
+    if (f) {
+        fwrite(s_label, 1, sizeof(s_label), f);
+        fclose(f);
+    }
+}
+
+void sensor_label(uint8_t out[PC_LABEL_LEN])
+{
+    memcpy(out, s_label, PC_LABEL_LEN);
+}
+
 esp_err_t sensor_start(const pc_config_t *cfg)
 {
     if (atomic_load(&s_tampered)) {
         return ESP_ERR_INVALID_STATE;
     }
+    label_load();
+    label_write_once(cfg->sensor_label);
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_cfg = *cfg;
     pc_detect_init(&s_det, cfg);
@@ -101,9 +148,10 @@ esp_err_t sensor_start(const pc_config_t *cfg)
     return ESP_OK;
 }
 
-void sensor_stop(void)
+esp_err_t sensor_stop(void)
 {
     atomic_store(&s_running, false);
+    return ESP_OK;
 }
 
 void sensor_tamper(void)
@@ -130,4 +178,10 @@ void sensor_snapshot(pc_telemetry_t *t)
     }
     pc_detect_snapshot(&s_det, t);
     xSemaphoreGive(s_lock);
+}
+
+/* No switch loop on the simulated board: CONFIG with PC_INPUT_SWITCH is refused. */
+bool sensor_has_switch(void)
+{
+    return false;
 }

@@ -273,11 +273,13 @@ version = "0.1.0"
 name = "panicor-provision"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "panicor-link",
  "panicor-pki",
  "panicor-proto",
  "panicor-sim",
  "panicord",
+ "ring",
  "rustls-pki-types",
 ]
 

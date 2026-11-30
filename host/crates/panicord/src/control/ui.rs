@@ -7,6 +7,7 @@ use std::io::{self, BufRead, Write};
 use super::facts::{self, Env, Facts, Level};
 use super::steps::{self, Io, State, Step, SECTIONS};
 use super::term::{self, fit, wrap, Key, Keys, Raw};
+use super::tune::ChanInput;
 
 struct Ui {
     facts: Facts,
@@ -305,7 +306,7 @@ fn run_step(ui: &mut Ui, env: &Env, i: usize) -> String {
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let mut out = io::stdout();
-    let r = steps::run(&s, env, &ui.facts, &mut Io { input: &mut input, out: &mut out });
+    let r = steps::run(&s, env, &ui.facts, &mut Io { input: &mut input, out: &mut out, lines: None });
     let line = match &r {
         Ok(m) if m.is_empty() => format!("{}: done", s.title),
         Ok(m) => format!("{}: {m}", s.title),
@@ -323,7 +324,9 @@ fn full_screen(env: &Env) -> io::Result<()> {
         let run = loop {
             let (w, h) = term::size().unwrap_or((80, 24));
             let frame = ui.render(w, h);
-            print!("\x1b[H{}", frame.join("\r\n"));
+            // each line cleared to its end, the rest of the screen below: a shorter frame leaves
+            // nothing of the previous one
+            print!("\x1b[H{}\x1b[J", frame.iter().map(|l| format!("{l}\x1b[K")).collect::<Vec<_>>().join("\r\n"));
             io::stdout().flush()?;
             match keys.read() {
                 Key::None => continue,
@@ -354,7 +357,7 @@ fn full_screen(env: &Env) -> io::Result<()> {
 }
 
 /// Numbered menus on stdin/stdout (`--lines`, small or dumb terminals, scripted tests).
-pub fn lines(env: &Env, input: &mut dyn BufRead, out: &mut dyn Write) -> io::Result<()> {
+pub fn lines(env: &Env, input: &mut ChanInput, out: &mut dyn Write) -> io::Result<()> {
     loop {
         let f = facts::gather(env);
         let st = steps::build(&f, env);
@@ -395,7 +398,8 @@ pub fn lines(env: &Env, input: &mut dyn BufRead, out: &mut dyn Write) -> io::Res
             continue;
         };
         writeln!(out, "== {} ==", st[i].title)?;
-        let r = steps::run(&st[i], env, &f, &mut Io { input, out });
+        let rx = input.receiver();
+        let r = steps::run(&st[i], env, &f, &mut Io { input, out, lines: Some(rx) });
         match r {
             Ok(m) => writeln!(out, "{}: {}", st[i].title, if m.is_empty() { "done" } else { &m })?,
             Err(e) => writeln!(out, "{}: FAILED: {e}", st[i].title)?,
@@ -403,13 +407,25 @@ pub fn lines(env: &Env, input: &mut dyn BufRead, out: &mut dyn Write) -> io::Res
     }
 }
 
+/// The line menus on this process's stdin: one reader thread for the whole session.
+fn lines_on_stdin(env: &Env) -> io::Result<()> {
+    let rx = super::tune::input_lines(io::BufReader::new(io::stdin()));
+    lines(env, &mut ChanInput::new(&rx), &mut io::stdout())
+}
+
 /// `panicorctl control [--lines]`.
 pub fn control(env: &Env, line_mode: bool) -> io::Result<()> {
+    term::on_panic(|| {
+        term::restore();
+        if steps::PANICORD_STOPPED_FOR_TUNING.load(std::sync::atomic::Ordering::SeqCst) {
+            let ok = std::process::Command::new("systemctl").args(["start", "panicord"]).status().is_ok_and(|s| s.success());
+            eprintln!("\npanicorctl control failed while tuning; panicord {}", if ok { "started again" } else { "could NOT be started again: the machine is NOT protected" });
+        }
+    });
     let dumb = std::env::var("TERM").map(|t| t == "dumb").unwrap_or(true);
     let small = term::size().is_none_or(|(w, h)| w < 40 || h < 12);
     if line_mode {
-        let stdin = io::stdin();
-        return lines(env, &mut stdin.lock(), &mut io::stdout());
+        return lines_on_stdin(env);
     }
     if !term::is_tty() {
         let f = facts::gather(env);
@@ -421,8 +437,7 @@ pub fn control(env: &Env, line_mode: bool) -> io::Result<()> {
         return Ok(());
     }
     if dumb || small {
-        let stdin = io::stdin();
-        return lines(env, &mut stdin.lock(), &mut io::stdout());
+        return lines_on_stdin(env);
     }
     full_screen(env)
 }
@@ -445,7 +460,7 @@ mod tests {
         let f = ui.render(120, 40).join("\n");
         assert!(f.contains("Overview") && f.contains("Hardening") && f.contains("»"), "{f}");
         // into Hardening, then the steps
-        for _ in 0..5 {
+        for _ in 0..6 {
             ui.key(Key::Down).unwrap();
         }
         assert_eq!(SECTIONS[ui.sec], "Hardening");
@@ -463,15 +478,72 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    /// Every step of every section can be selected and drawn (2026-11-30: control hung when
+    /// moving from gyro to accel in the Detection section).
+    #[test]
+    fn every_step_of_every_section_renders() {
+        let (root, env) = fake("ui-all");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let env2 = Env { root: env.root.clone(), config: env.config.clone(), live: env.live };
+        std::thread::spawn(move || {
+            let mut ui = Ui::new(&env2);
+            ui.color = false;
+            for sec in 0..SECTIONS.len() {
+                while ui.sec > 0 {
+                    ui.key(Key::Left).unwrap();
+                    ui.key(Key::Up).unwrap();
+                }
+                for _ in 0..sec {
+                    ui.key(Key::Down).unwrap();
+                }
+                ui.key(Key::Right).unwrap();
+                for n in 0..40 {
+                    let _ = ui.render(120, 40);
+                    tx.send(format!("{} step {n}", SECTIONS[sec])).unwrap();
+                    ui.key(Key::Down).unwrap();
+                }
+                ui.key(Key::Left).unwrap();
+            }
+            tx.send("done".into()).unwrap();
+        });
+        let mut last = String::new();
+        loop {
+            match rx.recv_timeout(std::time::Duration::from_secs(10)) {
+                Ok(m) if m == "done" => break,
+                Ok(m) => last = m,
+                Err(_) => panic!("control hangs after: {last}"),
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn line_menus_run_a_step_by_key() {
         let (root, env) = fake("lines");
-        let mut input: &[u8] = b"set:trigger.retry_ms\n900\ny\nq\n";
+        let rx = super::super::tune::input_lines(io::Cursor::new(b"set:trigger.retry_ms\n900\ny\nq\n".to_vec()));
         let mut out = Vec::new();
-        lines(&env, &mut input, &mut out).unwrap();
+        lines(&env, &mut ChanInput::new(&rx), &mut out).unwrap();
         let o = String::from_utf8(out).unwrap();
         assert!(o.contains("Recommended:") && o.contains("+ retry_ms = 900"), "{o}");
         assert!(fs::read_to_string(&env.config).unwrap().contains("retry_ms = 900"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// `control --lines` without a terminal: the tuning step reads its commands from the
+    /// menu's own input (it used to start a second stdin reader that waited for the menu's
+    /// lock: `q` was never seen, the step ran its 60 s and then waited 600 s at the prompt).
+    #[test]
+    fn line_menus_hand_their_input_to_the_tuning_step() {
+        let (root, env) = fake("lines-tune");
+        let rx = super::super::tune::input_lines(io::Cursor::new(b"tune\nq\nn\nq\n".to_vec()));
+        let (tx, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let r = lines(&env, &mut ChanInput::new(&rx), &mut out);
+            let _ = tx.send((r.is_ok(), String::from_utf8(out).unwrap()));
+        });
+        let (ok, o) = done.recv_timeout(std::time::Duration::from_secs(30)).expect("the tuning step did not see its input");
+        assert!(ok && o.contains("dry-run tuning"), "{o}");
         fs::remove_dir_all(&root).unwrap();
     }
 

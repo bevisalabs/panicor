@@ -117,26 +117,179 @@ intact after the next boot.
 
 | # | Test | Pass criterion | Result |
 |---|---|---|---|
-| 1 | `enroll --burn-ecdsa-key` (PLAN C0b) | key burnt into KEY0..KEY4 (not KEY5), read-protected, purpose ECDSA_KEY; public key in NVS | |
-| 2 | Public-key recovery from two signatures (erase NVS, reboot) | recovered key equals the enrolled one | |
-| 3 | TLS 1.3 server signature with the eFuse key | handshakes succeed | |
+| 1 | `enroll --burn-ecdsa-key` (PLAN C0b) | key burnt into KEY0..KEY4 (not KEY5), read-protected, purpose ECDSA_KEY; public key in NVS | 2026-11-28 H2FH4 v0.1: **pass**. KEY0 (BLOCK4), purpose ECDSA_KEY, read- and write-protected; also `ECDSA_FORCE_USE_HARDWARE_K` (docs/hardening.md); boot log `device key in eFuse block 4` |
+| 2 | Public-key recovery from two signatures (erase NVS, reboot) | recovered key equals the enrolled one | 2026-11-29: **pass**, same identity 17dbecc1… after erase-flash |
+| 3 | TLS 1.3 server signature with the eFuse key | handshakes succeed | 2026-11-28: **pass**, handshakes and dry-run sessions arm (identity, epoch, project CA chain) |
 | 4 | 10 000 handshakes / self-tests (H2 ECDSA erratum, PLAN C0) | no wrong signature; check the H2 errata sheet whether TLS signing is affected | |
 | 5 | GENKEY again | refused, existing key never replaced | |
-| 6 | eFuse budget (`espefuse.py summary`, PLAN C0d) | ECDSA (1) used; Secure Boot digest (1) and flash encryption (1) still free | |
+| 6 | eFuse budget (`espefuse.py summary`, PLAN C0d) | ECDSA (1) used; Secure Boot digest (1) and flash encryption (1) still free | 2026-11-28: **pass**, only KEY0 used; KEY1–KEY5, Secure Boot, flash encryption, download mode untouched |
 
 ## 4. Trust epoch and certificates (PLAN C14, once implemented)
 
 | # | Test | Pass criterion | Result |
 |---|---|---|---|
-| 1 | COMMIT: EK certificate signed by IK through the hardware ECDSA (`mbedtls_x509write_crt` with the eFuse pk context) | certificate verifies with `openssl verify` against the IK certificate | |
-| 2 | Certificate sizes | IK + EK certificates fit the NVS blob limit and the link frame | |
+| 1 | COMMIT: EK certificate signed by IK through the hardware ECDSA (`mbedtls_x509write_crt` with the eFuse pk context) | certificate verifies with `openssl verify` against the IK certificate | 2026-11-28: **pass** with `openssl verify -CAfile ca.crt -untrusted IK EK` (dump: `cargo run --example dump_chain`); `-x509_strict` OK since C28 (2026-11-29, key identifiers) |
+| 2 | Certificate sizes | IK + EK certificates fit the NVS blob limit and the link frame | 2026-11-28: EK 480 bytes, IK 489 bytes |
 | 3 | Chain without project CA (IK self-issued) and with project CA | both arm; wrong name constraint or pathLen is rejected | |
 | 4 | Erase NVS, re-provision with the old (public) certificates | host refuses: "device was reset since enrolment" | |
-| 5 | Re-enrol | arms again; `enrol_count` incremented | |
+| 5 | Re-enrol | arms again; `enrol_count` incremented | 2026-11-29: **pass**, enrol count 2, no burn (`--burn-ecdsa-key` not given), eFuses unchanged |
 | 6 | Unplug, plug into another machine, power up, back | host refuses: boot jump; `reconfirm` accepts | |
 | 7 | Host reboot with the stick plugged (USB power kept or cut, depends on the machine) | note boot_count behaviour; tune the policy if +1/+2 is normal | |
 | 8 | USB re-enumeration / brownout during a session | note whether boot_count jumps by 2 (false refusals) | |
 | 9 | Tamper with the BLOCK3 marker enabled (release-like build) | BLOCK3 written once and write-protected; survives erase-flash; enrol needs `--accept-tampered` | |
+
+### Findings 2026-11-28 (H2 devkit, first eFuse enrolment)
+
+- ~~After the enrolment with the burn the dongle stopped answering~~ Not a firmware hang:
+  `espefuse.py summary` (run right after the enrolment) leaves the chip in the ROM download
+  mode; reset it afterwards (`--after hard_reset` or unplug). Confirmed 2026-11-29.
+- 2026-11-29: a link frame of 5 + 1024 bytes could never be sent over USB-Serial-JTAG (the
+  driver ring holds 1024 bytes and takes a write all or nothing); with the key identifiers
+  (C28) the TLS certificate record crossed that size and the handshake failed. Fixed in
+  `usb_link.c` (chunked writes). The linux interop build cannot show this (pty backend).
+- One SENSOR_FAULT (sensor-timeout) during the baseline of the first session after
+  `reconfirm`; the next three sessions armed cleanly. Watch whether it recurs.
+- Reflashing the app counts as power-ups: the host refused with "powered up outside this
+  host" until `panicor-provision reconfirm` (as designed).
+
+### Secure Boot + flash encryption, development mode (PLAN.md C29 step 9, 2026-11-29)
+
+H2 devkit 10:51:DB:60:C4:58, `firmware/tools/secure.sh flash-first dev`:
+
+| # | Test | Result |
+|---|---|---|
+| 1 | First secure boot burns | `SECURE_BOOT_EN`, KEY1 = `SECURE_BOOT_DIGEST0` (digest `8bc8d501…` of the project key), KEY2 = `XTS_AES_128_KEY` (read-protected), `SPI_BOOT_CRYPT_CNT` = 1, and `DIS_DIRECT_BOOT` (set by the bootloader together with Secure Boot). KEY3–KEY5, JTAG, download mode, SECURE_VERSION unchanged |
+| 2 | Signed app boots, re-enrolment into the encrypted NVS | pass: same identity, enrol count 4, STATUS flags `secure-boot,efuse-identity`, dry run arms |
+| 3 | Update with an unsigned image | refused after the transfer: image rejected |
+| 4 | Update signed with a foreign RSA-3072 key | refused: image rejected |
+| 5 | Update signed with the project key | pass: 528 KB in 17 s, rebooted, confirmed, record boot +1, arms |
+| 7 | Anti-rollback: signed image with secure version 1, confirmed | SECURE_VERSION 0 -> 1 burnt; a signed version-0 image then refused in UPDATE_BEGIN ("older security version"); dry run arms. Bootloader-side refusal (a version-0 image flashed over USB) not tested |
+| 6 | Unconfirmed update (dev layout, before Secure Boot) | rolled back at the next reset (`otadata`: new slot ABORTED, old VALID) |
+
+The update that timed out once (12.7 s) was not a one-off: on 2026-11-29, 3 of 9 updates
+stalled at random points (device still running, no reboot, no TLS alert; host trace: the
+device simply stopped acknowledging). Cause: a false USB disconnect during flash writes ended
+the session (HISTORY.md). Fixed in `usb_link.c`; afterwards 6 of 6 updates in a row.
+
+### Protocol v7 and the frozen update mode (PLAN.md C30b, 2026-11-29)
+
+| # | Test | Result |
+|---|---|---|
+| 1 | v6 -> v7: image sent with the v6 tool, confirmed with the v7 tool within 60 s | pass; no rollback after 75 s (boot unchanged). Shows why the update mode must be frozen: the old tool alone could not have confirmed the new firmware |
+| 2 | Update and confirm through the update mode (HELLO mode 3) | pass: 6 of 6 in a row, 17-18 s each, confirmed with UPDATE_CONFIRM, record boot +1 each |
+| 3 | Security report in INFO on the development devkit | not readable on this board (committed: INFO is locked); covered by interop with the firmware's encoder |
+| 4 | Bootloader update (C30c) with the project-signed bootloader (48 KB, version 1) | pass: written, read back by the device, rebooted with it, reported version 1, record boot +1 |
+| 5 | Bootloader signed with a foreign RSA-3072 key | refused by the device after the transfer ("image rejected"), no reboot, bootloader unchanged |
+
+### ESP-IDF 6.1.1 (PLAN.md C32, 2026-11-30)
+
+| # | Test | Result |
+|---|---|---|
+| 1 | 6.1.1 bootloader (version 2) over the link, from the 5.5.6 app | pass: the USB boot log shows "ESP-IDF v6.1.1 2nd stage bootloader", the 5.5.6 app boots under it |
+| 2 | 6.1.1 app over the update mode, from the 5.5.6 app | pass: confirmed (pending, exact version), record boot +1; `state`: bootloader 2, self-check ok |
+| 3 | Existing enrolment after the port | pass: no re-enrolment; the epoch key from NVS (NVS encryption, flash-encryption scheme kept) works in TLS 1.3 |
+| 4 | Dry run on 6.1.1 | pass: armed, epoch-key challenges (PSA signatures) answered for 15 s, clean disarm |
+| 5 | First attempt | the "6.1.1" images were built by a stale 5.5.6 CMake cache; the device rolled the broken app back by itself (rollback protection worked). `secure.sh build` now starts from an empty directory and checks the ESP-IDF version in both binaries |
+
+### Lockdown of the H2 devkit, variant A with key rotation (PLAN.md C30e, 2026-11-30)
+
+Host `~/.panicor` (release CA "panicor CA nagini-arch-639c59a1", host key 86f62474..., backup key
+c819e69c... in `~/.panicor/backup/`). Each burn group confirmed separately.
+
+| # | Step | Result |
+|---|---|---|
+| 1 | Burn: KEY3 = SECURE_BOOT_DIGEST1 (host key), KEY4 = SECURE_BOOT_DIGEST2 (backup key) | read back equal, write-protected, no new eFuse errors |
+| 2 | Bootloader 6.1.1 with three signatures (dev, host, backup) and an app signed with the host key, over the link | both accepted and booted; signature blocks' digests = KEY1/KEY3/KEY4 |
+| 3 | Burn: SECURE_BOOT_KEY_REVOKE0 | ROM: "Valid secure boot key blocks: 1 2", boots; a dev-key-signed image is refused ("image rejected") |
+| 4 | NVS erase (`esptool erase-region --force`: esptool refuses on a secured chip without it) | unprovisioned, IK kept; INFO security report listed exactly the remaining gaps (first run on hardware) |
+| 5 | Burn: CRYPT_CNT 0b111, DIS_DOWNLOAD_MANUAL_ENCRYPT, DIS_PAD_JTAG, DIS_USB_JTAG, SOFT_DIS_JTAG 0b111; write protection of CRYPT_CNT and DIS_ICACHE; DIS_DOWNLOAD_MODE | INFO: "release state yes"; esptool can no longer connect. **Side effect not listed beforehand:** the DIS_ICACHE write protection froze its whole group, among them POWERGLITCH_EN/EN1 (the H2's glitch detector stays off; no firmware switch on the H2) |
+| 6 | Enrolment with the release CA (option B: `--ik-public`) | ok; first hardware use of the eFuse key as PSA opaque key (SET_PUBKEY) and of the IK-signed TBS route. The first attempt timed out: the esptool connect test had left the chip stopped in the ROM (download mode refused) until a reset |
+| 7 | panicord (dry run) with the release CA | armed without the development warning, clean disarm |
+| 8 | Release build (release config, devkit: no tamper marker) | first try: boot not counted (boot counter inside ESP_LOGI, compiled out at warning level - HISTORY.md); not confirmed, **rolled back by the 60 s timer** (first hardware test of that path). Fixed build: confirmed, boot +1, dry run armed |
+
+| 9 | Protocol v8 (C31): normal session host v8 / device v7 | refused (HELLO_ACK mismatch), as designed |
+| 10 | v8 release firmware from the v8 host over the frozen update mode | installed and confirmed: the first real cross-version update |
+| 11 | Logs to the host | the device's warnings arrive in panicord's log ("device: W (...) update: ..."), no console output |
+
+State afterwards: release firmware 1.0.0 (ESP-IDF 6.1.1), bootloader version 2, Secure Boot with
+the `~/.panicor` keys only, flash encryption release, JTAG and ROM download mode off, enrolled
+with the release CA. This board stays as it is (experiment); new boards will be ESP32-C5.
+
+### C33 review firmware on the locked devkit (PLAN.md C33, 2026-11-30)
+
+| # | Test | Result |
+|---|---|---|
+| 1 | Signed release update 5993cef over the frozen update mode (`secure.sh update release`) | confirmed by the device, record boot 4; `state`: secure version 1, bootloader 2, not pending, self-check ok (now proves key and sensor, F8) |
+| 2 | First try | refused on the host: the device record was root-owned (written by a root process before the L1/D5 fix); `chown` once, the fixed code keeps the owner |
+| 3 | Dry run 20 s with telemetry | armed, ~48 frames/s, Baseline -> Quiet, clean disarm (rc 0); the boot's device logs (pending verify, confirmed) arrived in panicord's log |
+| 4 | Second process on the dongle during the run (`panicor-provision state`) | refused (EBUSY, TIOCEXCL), the armed session unaffected |
+| 5 | Six arm/disarm cycles, 3 s each (sensor START/STOP handshake with sequence numbers, F3) | all armed, identical frame counts (31 Baseline, 164 Quiet), session 24 -> 29, no sensor error or fault |
+| 6 | Idle dry run, 10 min, devkit untouched on the desk | ~30 000 frames, all Quiet after the baseline: no false trigger, no sensor timeout, clean disarm |
+| 7 | Motion trigger (devkit moved by hand) | pass: MOTION latched (reasons gyro + accel: 740 mrad/s, 4951 mm/s²) in the first frame after the move, ~8 s after arming; trigger chain ran to "would power off" (dry run), exit code 3 |
+| 8 | Security flags from `pc_security.c` (C30 step 3), update d60e76f | confirmed, boot 5; STATUS flags: secure-boot, flash-encryption, jtag-disabled, secure-download, efuse-identity (all release flags under the stricter rules); armed on the release CA without a warning |
+| 9 | USB path and challenge round trip (C34 #8), first arming after the change | pinned: `0000:00:14.0/usb1[1d6b:0002]/1-6[303a:1001]` (no hub), round trip 66 ms; later armings: same path, no lag alarm |
+| 10 | Protocol v9 firmware 39d7b51 over the frozen update mode | confirmed, boot 6; dry run armed on the v9 host |
+| 11 | BNO085 FRS records (C34 #3 spike) | sw 3.2.13 part 10004148 build 6; serial record 0x4B4B **empty**, user record 0x74B4 **empty**: no per-unit factory ID |
+| 12 | Switch loop on, IO22 open (nothing wired; firmware 39d7b51, the switch pin later moved to IO11) | MOTION (switch) in the baseline: arming failed, trigger fired (dry run, exit 3) |
+| 13 | Protocol v10 firmware d6dcb22, first arming: label written into the BNO085's empty user record | the write landed (next start read it back) but the driver reported ESP_ERR_INVALID_RESPONSE: the real sensor ends the write with a status the first driver did not accept; the host warned, armed, and pinned the label at the next arming (`8ae87387...`) |
+| 14 | Firmware bb757f6 (FRS write accepts "record valid", logs the raw status) | confirmed, boot 8; two armings: label as pinned, no warning |
+| 15 | Wrong label pinned in the record (test only, restored afterwards) | "sensor label ... instead of the pinned ...: the motion sensor was replaced or reprogrammed": arming failed, trigger fired (dry run, exit 3); with the real label it arms again |
+
+### Test machine (PLAN.md C35, 2026-11-30)
+
+Lenovo ThinkPad 20BWS11H00, Arch, kernel 7.3.6, LUKS root unlocked by a TPM agent, iTCO
+watchdog, no IOMMU active, no Thunderbolt. Kit installed with `install-kit.sh` over SSH.
+
+| # | Step | Result |
+|---|---|---|
+| 1 | Kit install (package, identity, record, udev rule) | ok; `panicord --check`: sysrq o and the power-off syscall available, ACPI S5 |
+| 2 | First contact after plugging the dongle in | **silent** (no byte on HELLO, also in update mode); a reset through RTS (esptool's hard-reset pattern) brought it back. Cause open: something toggled DTR/RTS at enumeration and left the chip in the ROM (download mode is off). Watch for it at the next plug-in |
+| 3 | `reconfirm` (two power-ups: plug-in, reset) | accepted; USB path pinned on this machine (`usb2/2-3`, no hub), round trip 66 ms, sensor label as pinned |
+| 4 | Dry run | armed, ~48 frames/s, quiet |
+| 5 | Setup: `init_on_free=1` (UKI rebuilt, the old one kept as `arch-linux-before-panicor.efi`), lid respects the suspend block, `inhibit_suspend`, watchdog `/dev/watchdog0`, reboot | all checks green except memory encryption (none), UEFI MOR, IOMMU (firmware setting); after the reboot the dongle answered at once (boot +1) |
+| 6 | Environment measurement (rest, 75 s, laptop on a desk) | magnetometer unchanged at most 60 ms, acceleration 120 ms: `frozen_ms` 600 proposed; field 54-58 uT; not adopted (no allowed-disturbance phase yet) |
+| 7 | Power-off route alone: `poweroff-probe.sh --yes sysrq` (idle) | power off; "Stopping disk" 188 ms after the go (kernel log streamed over SSH: the development machine's firewall drops the netconsole) |
+| 8 | Real trigger: laptop moved | `panicor: TRIGGER` (motion) -> wipe done 2 ms -> page cache dropped 29 ms -> `sysrq: Power Off` 32 ms -> disk stopped 116 ms; power off |
+| 9 | Real trigger: dongle pulled out | triggered by **motion** (pulling moves the sensor) before the USB disconnect; power off 39 ms after TRIGGER |
+| 10 | Real trigger: USB unbind in software, dongle at rest | "device disconnected or I/O error"; power off 42 ms after TRIGGER |
+| 11 | `kill -9 panicord` while armed | restart triggered "previous panicord ended while armed" **5.1 s** after the kill (RestartSec=5s): fixed, RestartSec=100ms with back-off to 5 s |
+| 12 | `panicorctl reboot` while armed | announced, queued, disarmed, no trigger; MOR set; the shutdown hook runs after journald (not in the journal) |
+| 13 | **After a warm reboot the dongle is deaf** (it stays powered) | enumerates, takes no data (the host's close waits in `tty_wait_until_sent`); an RTS reset (chip restarts: boot counter rises) and a USB port disable/enable do not help, only a replug. A fresh dongle survives open/close cycles, driver rebind, deauthorize, port reset and 20 s runtime suspend. Reproduced once more on purpose. `usbmon` is blocked by the kernel lockdown. Open: UART console of the devkit for the ROM/app output |
+| 14 | Host tools with the deaf dongle | close() hung up to 30 s: fixed (`serial::Tty`: wait while the device takes output, discard after 1 s without progress) |
+| 15 | **Cause of the deaf dongle** (diagnosis build a682459, UART0 console on the free TX pin, FTDI on the development machine, GND not connected) | at the host's reboot the dongle saw `E BOD: Brownout detector was triggered`, then `rst:0x1 (POWERON),boot:0x0 (USB_BOOT)`: GPIO9 (BOOT strap) read low at the power-on reset, so the ROM chose USB download mode, refused it (`Download boot modes disabled`, the eFuse) and restarted (`rst:0x3 (LP_SW_HPSYS)`) with the same latched strap value, 3486 times and on. Only a power-on reset samples the straps again: CPU/RTS resets cannot help, a replug does |
+| 16 | `systemctl reboot` of the test machine (panicord not running) | **hung** after the shutdown hook: "watchdog0: watchdog did not stop!" (twice), "panicor hook: reboot: final key wipe", "page cache dropped", then nothing; Ctrl-Alt-Del rebooted it. Earlier reboots of this machine came back by themselves |
+| 17 | Reboot test repeated with the FTDI's GND connected | same: brownout at +13 s, `POWERON` with `boot:0x0 (USB_BOOT)`, ROM loop (2919 restarts); the reboot itself completed (49 s). The query of the deaf dongle now ends after 2 s ("write stalled") instead of hanging. So the laptop dips VBUS at every warm reboot; the adapter is not the cause |
+| 18 | Same with 10 kOhm from GPIO9 to 3V3 soldered onto the devkit | **no effect**: brownout at +13.3 s, `POWERON` with `boot:0x0 (USB_BOOT)`, ROM loop (3265 restarts). Not a slow strap pin: the chip makes its power-on reset during the dip at too low a voltage while EN (RC 10 kOhm / 1 uF, the capacitor stays charged) stays high. Fix: a voltage supervisor on EN (design.py U5, APX803S-29, open-drain) |
+| 19 | Firmware option PANICOR_BROWNOUT_SLEEP (brownout interrupt -> deep sleep 500 ms instead of a restart, detector at 2.94 V), GPIO9 resistor still fitted, 4 warm reboots | 4/4 pass: `brownout: deep sleep for 500 ms`; once a power-on reset with the straps read right (`boot:0x8`), three times the deep sleep bridged the dip (`rst:0x5 (SLEEP_WAKEUP)`); no ROM loop, the dongle answered after every reboot (boot 41-44). Now the release default |
+| 20 | Same, GPIO9 resistor removed again, 3 warm reboots | 3/3 pass (deep-sleep wake, `boot:0x8`, no ROM loop, the dongle answered: boot 46-48): the deep sleep alone is enough |
+| 21 | Shutdown hook with `mlockall` (it hung twice before, between "page cache dropped" and "keys wiped"), 3 warm reboots | no hang (back after 501 s: waited in the initramfs for the disk unlock; 43 s; 123 s); dongle 3/3 (boot 49-51) |
+| 22 | Release image 639344a (brownout deep sleep on, no console), 1 warm reboot | pass: `rst:0x5 (SLEEP_WAKEUP)`, `boot:0x8`, no ROM loop, the dongle answered (boot 53) |
+| 23 | Lid closed while armed (dry run) | **the lid triggers**: `motion: magnetic` 7 ms before logind's "Lid closed" (the lid magnets change the field at the dongle); the dry run then ended panicord, its block went with it and logind suspended. For real: an immediate power-off; disarm before closing the lid (now in the runbook and in control) |
+| 23b | Lid closed **slowly** while armed (dry run, telemetry) | triggers, but only just: over the last 3 s the magnetic change rose steadily from ~1.1 to 10.05 uT (threshold 10 uT, debounce 3 samples); gyro <= 7 mrad/s, accel <= 56 mm/s2, tilt and orientation <= 0.24 deg: the base does not move, only the lid magnet is seen. The margin depends on the port's distance to the lid magnet: not a dependable trigger; the suspend block covers the lid |
+| 24 | The same suspend block without panicord (`systemd-inhibit` with panicord's `sleep:handle-suspend-key:handle-hibernate-key:handle-lid-switch`, mode block), lid closed 17 s | **no suspend**: the block holds with LidSwitchIgnoreInhibited=no |
+| 25 | Power button while armed (dry run), held for 5 s | coordinated power-off at once ("power button while armed: coordinated power-off", queued, disarmed, no trigger); the controller's hard cut after 4 s never came, the machine was already powering off |
+| 26 | Power cut (`sysrq o`) 1 s after ARMED, boot, arm again | arms **without reconfirm**: record session 56 / boot 54, device boot 55 session 57, accepted. The armed marker is in /run: no "ended while armed" trigger after a power cut (by design) |
+| 27 | Disk key gone from RAM after a trigger | not testable here (needs a cold-boot rig); covered by the VM RAM measurements (`ramdump-exp.sh`); on this hardware "wipe done" 2 ms after the trigger |
+| 28 | C36 package (suspend block default, logind drop-in, sleep hook, held-button trigger), power button held 2 s while armed (dry run) | classified **short**: coordinated power-off ("power button while armed: coordinated power-off", logind "Power key pressed short") |
+| 29 | Raw events of the power button (logind blocked), held 2-3 s | `KEY_POWER value=1` and `value=0` **15 us apart**: the ThinkPad's ACPI button reports one event, the hold is invisible to the OS (only the controller sees it and cuts the power after ~4 s). The held-button trigger works only on buttons that report the release for real |
+| 30 | Coordinated power-off held up by a service that stops in 90 s, armed for real, power button pressed, sensor moved after ~10 s | **powered off at once** on the movement: panicord stays armed through the coordinated shutdown (user's choice for the power button: coordinated, not an immediate trigger) |
+| 31 | Suspend while armed (dry run). `systemctl suspend -i` | refused by systemd 262 itself, also for root: ignoring inhibitors needs a polkit rule |
+| 32 | `systemctl start systemd-suspend.service` while armed (dry run; bypasses logind and the block) | the sleep hook reported it (18.581), **trigger at 18.588**, the hook returned at 18.599, `PM: suspend entry` at 18.600: the trigger runs before the suspend (for real the machine is off by then) |
+| 33 | C37: `systemctl start ctrl-alt-del.target` while armed (dry run; the kernel's Ctrl-Alt-Del path) | trigger "Ctrl-Alt-Del pressed while armed" 18 ms after the target started; no reboot |
+| 34 | C37: power button pressed while armed (dry run), twice | both times the **motion** trigger fired first (`gyro,accel` at the press): the dongle sits in the laptop's port, so pressing the button moves it. The button's own path not reached on this hardware (covered by the VM test C6) |
+| 35 | C37: Ctrl-Alt-Del at the keyboard, not armed (panicord ended after the dry-run trigger) | reboot through `panicorctl ctrl-alt-del` |
+| 36 | C37: power button pressed gently while armed (dry run), no motion | trigger "power button pressed while armed" at the press (logind: "Power key pressed short", no power-off: the inhibitor held); machine stayed on |
+
+
+
+
+
+
+
+
+
+
+
 
 ## 5. Release hardening (irreversible: production device)
 

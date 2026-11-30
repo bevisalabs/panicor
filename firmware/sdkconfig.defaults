@@ -26,15 +26,31 @@ CONFIG_MBEDTLS_SSL_KEEP_PEER_CERTIFICATE=y
 CONFIG_MBEDTLS_SERVER_SSL_SESSION_TICKETS=n
 CONFIG_MBEDTLS_CLIENT_SSL_SESSION_TICKETS=n
 CONFIG_MBEDTLS_TLS_SERVER_ONLY=y
+# The signer task (epoch-key challenges) and the link task (TLS) use PSA at the same time:
+# key slots and driver state need the threading layer (default in ESP-IDF 6, pinned here
+# because sdkconfig files from ESP-IDF 5 carry "not set").
+CONFIG_MBEDTLS_THREADING_C=y
+CONFIG_MBEDTLS_THREADING_PTHREAD=y
 CONFIG_MBEDTLS_ECDSA_DETERMINISTIC=y
 CONFIG_MBEDTLS_ECP_DP_SECP256R1_ENABLED=y
 CONFIG_MBEDTLS_ECP_DP_CURVE25519_ENABLED=y
 CONFIG_MBEDTLS_CHACHA20_C=y
-CONFIG_MBEDTLS_POLY1305_C=y
 CONFIG_MBEDTLS_CHACHAPOLY_C=y
+# The device issues its EK certificate (and the self-issued IK certificate) itself.
+CONFIG_MBEDTLS_X509_CREATE_C=y
+CONFIG_MBEDTLS_X509_CRT_WRITE_C=y
 CONFIG_MBEDTLS_HAVE_TIME_DATE=n
 CONFIG_MBEDTLS_SSL_MAX_CONTENT_LEN=4096
 CONFIG_MBEDTLS_ASYMMETRIC_CONTENT_LEN=n
 
 CONFIG_FREERTOS_HZ=1000
 CONFIG_ESP_TASK_WDT_PANIC=y
+
+# Firmware updates (PLAN.md C29): a new image boots "pending verify" and is rolled back at
+# the next reset unless it marks itself valid (self-check + first session). No eFuse is
+# involved; anti-rollback (secure version eFuse) is only in the secure configurations.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# Bootloader version (esp_bootloader_desc_t, PLAN.md C30c): raise it with every bootloader that
+# is shipped; the dongle never installs an older one. 1 = ESP-IDF 5.5.6, 2 = ESP-IDF 6.1.1.
+CONFIG_BOOTLOADER_PROJECT_VER=2

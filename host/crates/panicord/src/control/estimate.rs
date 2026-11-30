@@ -61,17 +61,24 @@ pub fn stored(record_dir: &Path) -> Option<Rate> {
 
 /// Zero 256 MiB a few times: the memory bandwidth init_on_free needs.
 pub fn benchmark(init_on_free: bool) -> Rate {
-    let mut buf = vec![1u8; 256 << 20];
-    let mut best = f64::MAX;
-    for _ in 0..3 {
-        let t = Instant::now();
-        // SAFETY: writes within the buffer.
-        unsafe { std::ptr::write_bytes(buf.as_mut_ptr(), 0, buf.len()) };
-        std::hint::black_box(&buf);
-        best = best.min(t.elapsed().as_secs_f64());
+    if !init_on_free {
+        return Rate { ms_per_gb: OVERHEAD_MS_PER_GB, measured: false, note: format!("estimated: {OVERHEAD_MS_PER_GB:.0} ms/GB overhead; calibrate to measure") };
     }
-    let zero_ms_per_gb = best * 1000.0 * 4.0; // 256 MiB -> 1 GiB
-    let ms_per_gb = OVERHEAD_MS_PER_GB + if init_on_free { zero_ms_per_gb } else { 0.0 };
+    // measured once per process: `control` gathers its facts on every refresh
+    static ZERO_MS_PER_GB: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    let zero_ms_per_gb = *ZERO_MS_PER_GB.get_or_init(|| {
+        let mut buf = vec![1u8; 256 << 20];
+        let mut best = f64::MAX;
+        for _ in 0..3 {
+            let t = Instant::now();
+            // SAFETY: writes within the buffer.
+            unsafe { std::ptr::write_bytes(buf.as_mut_ptr(), 0, buf.len()) };
+            std::hint::black_box(&buf);
+            best = best.min(t.elapsed().as_secs_f64());
+        }
+        best * 1000.0 * 4.0 // 256 MiB -> 1 GiB
+    });
+    let ms_per_gb = OVERHEAD_MS_PER_GB + zero_ms_per_gb;
     Rate {
         ms_per_gb,
         measured: false,

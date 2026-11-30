@@ -1,4 +1,4 @@
-# panicor wire protocol, version 5
+# panicor wire protocol, version 10
 
 All integers are little-endian. Both implementations (`host/crates/panicor-proto`,
 `firmware/components/panicor_core`) are tested against the vectors in
@@ -24,7 +24,7 @@ provisioning is a trusted physical step.
 
 | Kind | Name | Direction | Payload |
 |---|---|---|---|
-| `0x01` | HELLO | host → device | `version u8` (=4), `mode u8` (1 session, 2 provision) |
+| `0x01` | HELLO | host → device | `version u8` (=8; =1 in mode 3), `mode u8` (1 session, 2 provision, 3 update) |
 | `0x02` | HELLO_ACK | device → host | `version u8`, `mode u8`, `status u8` |
 | `0x03` | TLS | both | opaque TLS bytes; any chunking |
 | `0x04` | PROV_REQ | host → device | `cmd u8`, data |
@@ -63,6 +63,12 @@ Rules:
   - IK = identity key (eFuse), the device's permanent identity. EK = epoch key, created at
     COMMIT, private key only in (encrypted) NVS: an NVS erase destroys it.
   - `id16` = first 8 bytes in hex of SHA-256 over the IK public key (65-byte point).
+  - Key identifiers (RFC 5280, PLAN.md C28): every CA certificate and the EK carry a Subject
+    Key Identifier; every issued certificate an Authority Key Identifier equal to its issuer's
+    SKID. The device copies the stored IK certificate's SKID into the EK's AKID. The host's
+    verification does not use them (pinning and signatures decide); they let strict
+    validators (`openssl verify -x509_strict`) build the path. Chains from before C28 lack them
+    until the device's next COMMIT and still verify.
   - The host pins IK (`device_identity` = SHA-256 of the IK public key) and EK (in the device
     record, learnt at enrolment), and verifies the chain with webpki: against the project
     CA if configured, otherwise with the pinned IK certificate as the trust anchor. Both
@@ -80,12 +86,41 @@ Every type has one fixed length; anything else is a protocol error.
 | Type | Name | Direction | Body length |
 |---|---|---|---|
 | `0x01` | TELEMETRY | device → host | 80 |
-| `0x02` | STATUS | device → host | 132 |
+| `0x02` | STATUS | device → host | 168 |
 | `0x03` | RESPONSE | device → host | 73 |
-| `0x10` | CONFIG | host → device | 48 |
+| `0x04` | UPDATE_ACK | device → host | 8 |
+| `0x05` | UPDATE_STATE | device → host | 128 (update mode) |
+| `0x06` | LOG | device → host | 136 (sessions only, protocol v8) |
+| `0x10` | CONFIG | host → device | 68 |
 | `0x11` | CHALLENGE | host → device | 32 |
+| `0x12` | UPDATE_BEGIN | host → device | 40 |
+| `0x17` | UPDATE_BEGIN_BOOTLOADER | host → device | 40 |
+| `0x13` | UPDATE_DATA | host → device | 248 |
+| `0x14` | UPDATE_END | host → device | 4 |
+| `0x15` | UPDATE_QUERY | host → device | 4 (update mode) |
+| `0x16` | UPDATE_CONFIRM | host → device | 4 (update mode) |
+| `0x17` | UPDATE_BEGIN_BOOTLOADER | host → device | 40 (update mode) |
 
-#### CONFIG (`0x10`, 48 bytes)
+UPDATE_* messages are only valid in the update mode (HELLO mode 3, below); a session takes
+CONFIG first.
+
+#### LOG (`0x06`, 136 bytes, protocol v8, PLAN.md C31)
+
+One line of the device's log (panicor's and ESP-IDF's), sent only inside an established
+session, at most one per TELEMETRY, never in the update mode. The device keeps up to 32 lines
+in RAM (nothing in flash); release builds have no console at all, so this is the only way out.
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u32 | `seq`: per boot from 0 (a gap: lines from before this session or lost) |
+| 4 | u16 | `dropped`: lines lost to a full buffer just before this one |
+| 6 | u8 | level: `E`, `W`, `I`, `D`, `V` or `?` |
+| 7 | u8 | `len`: 1–128 |
+| 8 | 128 | text, zero-padded after `len` |
+
+The host shows the text (control characters removed) and never interprets it.
+
+#### CONFIG (`0x10`, 68 bytes)
 
 | Offset | Type | Field | Valid range |
 |---|---|---|---|
@@ -100,23 +135,26 @@ Every type has one fixed length; anything else is a protocol error.
 | 24 | u32 | `sensor_timeout_ms` | 10–10 000 |
 | 28 | u32 | `mag_delta_cut`, 0.01 µT | 0 = off, else 1–50 000 |
 | 32 | 16 | `nonce`: random per session, see "Session chain" | any |
+| 48 | u32 | `inputs` (protocol v9): bit 0 switch loop (normally-closed switches in series from the switch input to GND; open or cut = MOTION with reason 9). A device without the input answers "invalid config" | other bits 0 |
+| 52 | 16 | `sensor_label` (protocol v10): all zero = none. Otherwise the device writes it into the motion sensor's user record (BNO085 FRS `0x74B4`) if that record is empty, resets the sensor and reads it back; an existing label is never overwritten | any |
 
 At least one of the five thresholds must be non-zero.
 
-#### STATUS (`0x02`, 132 bytes)
+#### STATUS (`0x02`, 168 bytes)
 
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u8 | `result`: 0 ok, 1 invalid config, 2 sensor not ready, 3 tampered |
 | 1 | u8×3 | firmware version major, minor, patch |
-| 4 | 48 | echo of the CONFIG body as the device applied it |
-| 52 | u32 | `boot_count`: power-ups since COMMIT |
-| 56 | u32 | `session_count`: sessions since COMMIT, including this one |
-| 60 | u32 | `tamper_count`: tamper mesh events since COMMIT |
-| 64 | u16 | `flags`: 0 eFuse tamper marker, 1 Secure Boot, 2 flash encryption (release), 3 JTAG disabled, 4 secure download mode, 5 identity key in eFuse |
-| 66 | u16 | padding, 0 |
-| 68 | 32 | `chain_before`: session chain before this session |
-| 100 | u32×8 | `recent_boots`: `boot_count` of the previous 8 sessions, oldest first (0 = none) |
+| 4 | 68 | echo of the CONFIG body as the device applied it |
+| 72 | u32 | `boot_count`: power-ups since COMMIT |
+| 76 | u32 | `session_count`: sessions since COMMIT, including this one |
+| 80 | u32 | `tamper_count`: tamper mesh events since COMMIT |
+| 84 | u16 | `flags`: 0 eFuse tamper marker, 1 Secure Boot, 2 flash encryption (release), 3 JTAG disabled, 4 secure download mode, 5 identity key in eFuse, 6 updated image not yet confirmed. Bits 1-4 come from the eFuses only (`pc_security.c`, the same rules as the host's enrolment check): 1 `SECURE_BOOT_EN`; 2 every `SPI_BOOT_CRYPT_CNT` bit set, the counter write-protected and `DIS_DOWNLOAD_MANUAL_ENCRYPT`; 3 `DIS_PAD_JTAG`, `DIS_USB_JTAG` and an odd `SOFT_DIS_JTAG` count; 4 `DIS_DOWNLOAD_MODE` or `ENABLE_SECURITY_DOWNLOAD` |
+| 86 | u16 | padding, 0 |
+| 88 | 32 | `chain_before`: session chain before this session |
+| 120 | u32×8 | `recent_boots`: `boot_count` of the previous 8 sessions, oldest first (0 = none) |
+| 152 | 16 | `sensor_label` (protocol v10): the motion sensor's user record as read at this session's start (all zero: empty or not readable). The host pins it at enrolment; another value means another sensor or a reprogrammed one |
 
 #### Session chain (PLAN.md C17)
 
@@ -180,7 +218,112 @@ meanwhile.
 | 72 | i16×4 | latest rotation vector, Q14 (i, j, k, real) |
 
 `reasons` bits: 0 gyro, 1 accel, 2 tilt, 3 orientation, 4 sensor timeout, 5 sensor reset,
-6 sensor error, 7 tamper, 8 magnetic.
+6 sensor error, 7 tamper, 8 magnetic, 9 switch loop (protocol v9).
+
+#### Update mode (PLAN.md C29, C30b.6) — FROZEN since firmware 1.0
+
+Updates run in their own mode so that **every firmware from 1.0 on can always be updated by
+any host, whatever main protocol version either side has**. Everything in this section,
+including the link framing and the TLS identities it relies on, never changes again; the
+vectors `link_hello_update`, `link_hello_ack_update` and `msg_update_*` are golden (the Rust
+and C tests hold them as fixed hex).
+
+- HELLO `version` = **1** (update protocol), `mode` = **3**. The device accepts it whatever its
+  main protocol version is; HELLO_ACK carries version 1. Refused only when not provisioned (3)
+  or for another update protocol version (1).
+- TLS 1.3 exactly as for a session: the host checks the device's EK chain and pins, the device
+  the host certificate and pin. Only the pinned host can update.
+- Inside, the host sends any number of UPDATE_QUERY / UPDATE_CONFIRM, or one UPDATE_BEGIN or
+  UPDATE_BEGIN_BOOTLOADER, which ends the mode (image written, or refused). An update-mode
+  session is not counted.
+
+| Type | Name | Direction | Body |
+|---|---|---|---|
+| `0x15` | UPDATE_QUERY | host → device | 4: `u32` 0 |
+| `0x05` | UPDATE_STATE | device → host | 128 (below) |
+| `0x16` | UPDATE_CONFIRM | host → device | 4: `u32` 0 |
+| `0x12` | UPDATE_BEGIN | host → device | 40 |
+| `0x13` | UPDATE_DATA | host → device | 248 |
+| `0x14` | UPDATE_END | host → device | 4 |
+| `0x04` | UPDATE_ACK | device → host | 8 |
+
+UPDATE_STATE (`0x05`, 128 bytes, little endian):
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u32 | update protocol version (1) |
+| 4 | char×32 | running app version (`esp_app_desc_t.version`), NUL-terminated, zero-padded |
+| 36 | char×32 | project name |
+| 68 | u32 | app secure version |
+| 72 | u32 | set bits of the `SECURE_VERSION` eFuse |
+| 76 | u32 | bootloader version |
+| 80 | u8 | 1: the running image came from an update and is not yet confirmed |
+| 81 | u8 | 1: the self-check at this boot passed (keystore, sensor) |
+| 82 | u16 | STATUS `flags` |
+| 84 | u32×3 | `boot_count`, `session_count`, `tamper_count` |
+| 96 | 32 | current session chain |
+
+UPDATE_BEGIN (`0x12`, 40 bytes):
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u32 | `size`: image bytes, 1 to the update slot size |
+| 4 | u32 | `secure_version` from the image's app description (anti-rollback) |
+| 8 | 32 | SHA-256 over the image |
+
+UPDATE_BEGIN_BOOTLOADER (`0x17`, 40 bytes, PLAN.md C30c): the same fields, `secure_version`
+being the bootloader version (`esp_bootloader_desc_t.version`, never below the running one).
+The device refuses it (1) while the running app is still pending (the passive app slot is the
+staging area), checks the image as a bootloader there (with Secure Boot: its signature
+against the burnt digests), then copies it over offset 0 and reads it back before it answers
+UPDATE_END; then it reboots. No UPDATE_CONFIRM: the host checks the reported
+`bootloader_version` and boot +1 in UPDATE_STATE. A power loss during the copy bricks the
+device (no recovery bootloader on the H2).
+
+UPDATE_DATA (`0x13`, 248 bytes): `offset u32` (bytes before this chunk), `len u16` (1–240),
+`u16` 0, `data u8×240` (zero padding after `len`). Chunks are sent in order without gaps; the
+host keeps at most 8 unacknowledged.
+
+UPDATE_END (`0x14`, 4 bytes): `u32` 0.
+
+UPDATE_ACK (`0x04`, 8 bytes): `stage u8` (1 begin, 2 data, 3 end, 4 confirm), `status u8`,
+`u16` 0, `offset u32` (image bytes written so far; 0 for confirm). Status: 0 ok, 1 not allowed
+now (confirm: no pending image), 2 too large, 3 older security version than the running image /
+the eFuse, 4 tampered, 5 wrong offset or length, 6 SHA-256 mismatch, 7 image rejected (format,
+chip, signature), 8 flash error, 9 no update slot.
+
+```mermaid
+sequenceDiagram
+  participant H as Host (panicor-provision update)
+  participant D as Device
+  H->>D: HELLO(version 1, mode 3 update)
+  H-->D: TLS 1.3 handshake, mutual auth, pins checked
+  H->>D: UPDATE_QUERY
+  D->>H: UPDATE_STATE(version, project, secure versions, counters, chain)
+  H->>D: UPDATE_BEGIN(size, secure_version, sha256)
+  D->>H: UPDATE_ACK(begin, ok)
+  loop at most 8 unacknowledged chunks
+    H->>D: UPDATE_DATA(offset, chunk)
+    D->>H: UPDATE_ACK(data, ok, offset)
+  end
+  H->>D: UPDATE_END
+  Note over D: SHA-256, image check (signature with Secure Boot), boot slot set
+  D->>H: UPDATE_ACK(end, ok)
+  Note over D: TLS close, reboot into the new image ("pending verify", 60 s)
+  H->>D: HELLO(version 1, mode 3 update), TLS
+  H->>D: UPDATE_QUERY
+  D->>H: UPDATE_STATE(pending 1, version = the image's)
+  Note over H: checks: pending, exact version, boot +1, tamper and chain unchanged
+  H->>D: UPDATE_CONFIRM
+  D->>H: UPDATE_ACK(confirm, ok)
+  Note over D: image valid (with anti-rollback: the secure version eFuse is raised)
+```
+
+Device rules: any status other than ok ends the mode; a tampered device refuses with 4; an
+image not confirmed within 60 s (or reset before) is rolled back. A normal session with STATUS
+ok also confirms a pending image. Host rules: it records the update's power-up (boot +1) and
+reports the update confirmed only when the device ran the new image as pending with exactly
+the image's version; otherwise the update rolled back.
 
 ### Session flow
 
@@ -188,7 +331,7 @@ meanwhile.
 sequenceDiagram
   participant H as Host (panicord)
   participant D as Device
-  H->>D: HELLO(version 5, session)
+  H->>D: HELLO(version 10, session)
   D->>H: HELLO_ACK(ok)
   H-->D: TLS 1.3 handshake, mutual auth, pins checked
   Note over H: nonce appended to the record's pending list, fsync
@@ -211,8 +354,9 @@ sequenceDiagram
 
 Device rules:
 
-- CONFIG must arrive within 5 s after the handshake and only once per session; before it
-  nothing else is accepted, after it only CHALLENGE (one outstanding at a time).
+- CONFIG (or UPDATE_BEGIN) must arrive within 5 s after the handshake and only once per
+  session; before it nothing else is accepted, after CONFIG only CHALLENGE (one outstanding at
+  a time), after UPDATE_BEGIN only UPDATE_DATA and UPDATE_END.
 - On a MOTION or SENSOR_FAULT transition the device sends a TELEMETRY immediately, without
   waiting for the frame period. The state stays latched until the session ends.
 - Detection: for each sensor sample, a threshold counts as exceeded when its metric is strictly
@@ -251,15 +395,52 @@ Commands (PROV_REQ `cmd`):
 
 | Cmd | Name | Request data | Response data |
 |---|---|---|---|
-| `0x01` | INFO | — | `fw u8×3`, `state u8` (0 empty, 1 key, 2 committed), `backend u8` (1 software, 2 ATECC608B, 3 eFuse ECDSA), `serial u8×6` |
+| `0x01` | INFO | — | `fw u8×3`, `state u8` (0 empty, 1 key, 2 committed), `backend u8` (1 software, 3 eFuse ECDSA; 2 reserved, the ATECC608B of the dropped ESP32-S3 design), `serial u8×6`, security report (32 bytes, below) |
 | `0x02` | GENKEY | `flags u8`: bit 0 burn confirmed, other bits 0 | public key, 65 bytes uncompressed SEC1 |
 | `0x03` | SET_CERT | IK certificate DER (≤ 1000 bytes), only with a project CA | — |
 | `0x04` | SET_CA | project CA certificate DER (≤ 1000 bytes), optional | — |
 | `0x05` | SET_HOST_PIN | SHA-256 of host certificate DER (32 bytes) | — |
 | `0x06` | COMMIT | — | — |
+| `0x07` | SET_PUBKEY | IK public key, 65 bytes uncompressed SEC1 | — (ESP32-H2 only, see below) |
 
 PROV_RSP status: `0` ok, `1` bad request, `2` wrong state, `3` internal error, `4` locked,
-`5` confirmation required.
+`5` confirmation required, `6` public key unknown.
+
+ESP32-H2 public key after an NVS erase (PLAN.md C32 option B; **to be replaced on the
+ESP32-C5**, whose ECDSA peripheral exports it): the H2 cannot export the public key of its
+eFuse key, and PSA has no point arithmetic to recover it. GENKEY on a device whose key is
+burnt but whose NVS no longer holds the public key answers `6`. The host offers keys it knows
+(its device records keep `ik_public`; `--ik-public` from the IK certificate) with SET_PUBKEY;
+the device signs a fresh random value with the eFuse key, verifies it with the offered key and
+keeps it only then (`1` otherwise). GENKEY then answers with it as usual.
+
+#### Security report (in INFO, protocol v7, PLAN.md C30b)
+
+The security eFuses as the firmware reads them through the eFuse API, so a host can check a
+freshly prepared dongle without esptool (its ROM download mode is off after the first boot).
+Nothing in it is secret. All integers little endian.
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u16 | STATUS `flags` (as in STATUS) |
+| 2 | u16 | eFuse bits: 0 `SECURE_BOOT_EN`, 1 `DIS_DIRECT_BOOT`, 2 `DIS_DOWNLOAD_MODE`, 3 `ENABLE_SECURITY_DOWNLOAD`, 4 `DIS_DOWNLOAD_MANUAL_ENCRYPT`, 5 `DIS_PAD_JTAG`, 6 `DIS_USB_JTAG`, 7 `SOFT_DIS_JTAG` (odd), 8–10 `SECURE_BOOT_KEY_REVOKE0..2`, 11 `SECURE_BOOT_AGGRESSIVE_REVOKE`, 12 write protection of `SPI_BOOT_CRYPT_CNT`, 13 `ECDSA_FORCE_USE_HARDWARE_K`, 14 `DIS_USB_SERIAL_JTAG_ROM_PRINT` |
+| 4 | u8 | set bits of `SPI_BOOT_CRYPT_CNT` (1 development, 3 release) |
+| 5 | u8 | set bits of `SECURE_VERSION` |
+| 6 | u8×6 | `KEY_PURPOSE_0..5` |
+| 12 | u8 | `RD_DIS` (bit n: BLOCK4+n not readable by software) |
+| 13 | u8 | 0 |
+| 14 | u16 | secure version of the running app |
+| 16 | u32×2 | `EFUSE_RD_RS_ERR0/1`: 4 bits per block from BLOCK1 (bits 0–2 corrected errors, bit 3 uncorrectable) |
+| 24 | u32 | bootloader version (`esp_bootloader_desc_t.version`) |
+| 28 | u32 | 0 |
+
+Release state (host, `SecurityReport::release_gaps`): Secure Boot on, at least one digest,
+every unused digest slot revoked, no aggressive revoke, flash encryption counter 3 and
+write-protected, manual encryption off, pad/USB/soft JTAG off, ROM download mode off, the
+flash encryption and ECDSA key blocks read-protected, no uncorrectable eFuse error. A host
+whose CA has the role `release` enrols only such a dongle, and `panicord` arms it only while
+its STATUS flags show secure boot, flash encryption release, JTAG off, download mode
+restricted or off and the eFuse identity key.
 
 - Once the device is committed, HELLO(provision) is answered with status `4` locked, so no
   command (not even INFO) is reachable; a committed device reveals nothing over USB before
@@ -268,8 +449,6 @@ PROV_RSP status: `0` ok, `1` bad request, `2` wrong state, `3` internal error, `
   admin re-enrols it.
 - GENKEY always carries the one flag byte; a missing byte or an unknown bit is a bad request.
 - GENKEY with the software backend creates a new key and discards a stored certificate.
-- With the ATECC608B Trust&Go backend, the key in slot 0 was generated inside the chip at the
-  factory and cannot be replaced, so GENKEY returns that public key.
 - With the eFuse ECDSA backend (ESP32-H2), creating the key burns it into an eFuse key block,
   which cannot be undone:
   - On a device without a key, GENKEY needs the "burn confirmed" bit; without it the device

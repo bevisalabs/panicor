@@ -81,6 +81,11 @@ pub fn systemd_queued() -> Option<Kind> {
 struct State {
     announced: Option<(Kind, Instant)>,
     confirmed: Option<(Kind, Instant)>,
+    /// The link as panicord sees it (`link` request, PLAN.md C34 #8): `key=value` pairs.
+    link: String,
+    /// A physical event reported while armed (`suspend` from the systemd-sleep hook, C36;
+    /// `ctrl-alt-del` from its unit, C37); the armed loop triggers on it.
+    physical: Option<Physical>,
 }
 
 pub struct Coordination {
@@ -122,6 +127,19 @@ impl Coordination {
                 crate::log::warn(&format!("announced {} did not follow within {ANNOUNCE_TTL:?}: dropped", kind.as_str()));
             }
         });
+    }
+
+    /// The physical event reported while armed, if any (the armed loop triggers on it).
+    pub fn physical(&self) -> Option<Physical> {
+        self.lock().physical
+    }
+
+    pub fn set_link(&self, line: String) {
+        self.lock().link = line;
+    }
+
+    pub fn link(&self) -> String {
+        self.lock().link.clone()
     }
 
     /// The confirmed shutdown and since when it runs.
@@ -182,6 +200,42 @@ impl Drop for Server {
     }
 }
 
+/// How long a physical event's request waits for the trigger.
+pub const PHYSICAL_WAIT: Duration = Duration::from_secs(5);
+
+/// A physical event a systemd hook reports to panicord; while armed each one triggers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Physical {
+    /// A suspend is starting (systemd-sleep hook).
+    Suspend,
+    /// Ctrl-Alt-Del (`ctrl-alt-del.target`): a keyboard is physical access too.
+    CtrlAltDel,
+}
+
+impl Physical {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "suspend" => Some(Self::Suspend),
+            "ctrl-alt-del" => Some(Self::CtrlAltDel),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Suspend => "suspend",
+            Self::CtrlAltDel => "ctrl-alt-del",
+        }
+    }
+
+    pub fn what(self) -> &'static str {
+        match self {
+            Self::Suspend => "a suspend is starting",
+            Self::CtrlAltDel => "Ctrl-Alt-Del pressed",
+        }
+    }
+}
+
 fn handle(mut c: UnixStream, coord: &Arc<Coordination>, armed: &AtomicBool, allowed_uid: u32) -> io::Result<()> {
     c.set_read_timeout(Some(Duration::from_secs(2)))?;
     let uid = peer_uid(&c)?;
@@ -193,6 +247,23 @@ fn handle(mut c: UnixStream, coord: &Arc<Coordination>, armed: &AtomicBool, allo
             "denied".to_string()
         }
         ["status"] => if armed.load(Ordering::SeqCst) { "armed" } else { "disarmed" }.into(),
+        ["link"] => coord.link(),
+        // A physical event while armed: systemd-sleep's hook (C36) or Ctrl-Alt-Del (C37).
+        // The reply comes once panicord is no longer armed (for real the machine is off by
+        // then), so the caller holds the suspend or the reboot until the trigger ran.
+        [ev] if Physical::parse(ev).is_some() => match Physical::parse(ev) {
+            _ if !armed.load(Ordering::SeqCst) => "disarmed".into(),
+            Some(p) => {
+                crate::log::warn(&format!("{} while armed", p.what()));
+                coord.lock().physical = Some(p);
+                let end = Instant::now() + PHYSICAL_WAIT;
+                while armed.load(Ordering::SeqCst) && Instant::now() < end {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                if armed.load(Ordering::SeqCst) { "still armed".into() } else { "triggered".into() }
+            }
+            None => unreachable!(),
+        },
         ["announce", k] => match Kind::parse(k) {
             Some(_) if !armed.load(Ordering::SeqCst) => "disarmed".into(),
             Some(kind) => {
@@ -209,15 +280,18 @@ fn handle(mut c: UnixStream, coord: &Arc<Coordination>, armed: &AtomicBool, allo
 
 /// Client side (panicorctl): one request, one reply line. None if panicord is not listening.
 pub fn request(dir: &Path, line: &str) -> Option<String> {
+    request_within(dir, line, Duration::from_secs(3))
+}
+
+/// The same with its own wait for the reply (a physical event waits for the trigger).
+pub fn request_within(dir: &Path, line: &str, wait: Duration) -> Option<String> {
     let mut c = UnixStream::connect(dir.join(SOCKET)).ok()?;
-    c.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
+    c.set_read_timeout(Some(wait)).ok()?;
     writeln!(c, "{line}").ok()?;
     let mut reply = String::new();
     BufReader::new(&c).read_line(&mut reply).ok()?;
     Some(reply.trim().to_string())
 }
-
-
 
 #[cfg(test)]
 mod tests {

@@ -7,6 +7,69 @@ pub const TYPE_STATUS: u8 = 0x02;
 pub const TYPE_RESPONSE: u8 = 0x03;
 pub const TYPE_CONFIG: u8 = 0x10;
 pub const TYPE_CHALLENGE: u8 = 0x11;
+pub const TYPE_UPDATE_ACK: u8 = 0x04;
+pub const TYPE_UPDATE_BEGIN: u8 = 0x12;
+pub const TYPE_UPDATE_DATA: u8 = 0x13;
+pub const TYPE_UPDATE_END: u8 = 0x14;
+/// Update mode (frozen since 1.0).
+pub const TYPE_UPDATE_STATE: u8 = 0x05;
+pub const TYPE_UPDATE_QUERY: u8 = 0x15;
+pub const TYPE_UPDATE_CONFIRM: u8 = 0x16;
+pub const TYPE_UPDATE_BEGIN_BOOTLOADER: u8 = 0x17;
+/// Device -> host, sessions only (protocol v8, PLAN.md C31): one log line of the device.
+pub const TYPE_LOG: u8 = 0x06;
+pub const LOG_TEXT: usize = 128;
+pub const LOG_LEN: usize = 8 + LOG_TEXT;
+
+/// Firmware update over an authenticated session (docs/protocol.md, PLAN.md C29).
+pub mod update {
+    /// The firmware's app update slot (firmware/partitions.csv): the largest image.
+    pub const SLOT_SIZE: u32 = 0x1C_0000;
+    /// Image bytes per UPDATE_DATA.
+    pub const CHUNK: usize = 240;
+    pub const BEGIN_LEN: usize = 40;
+    pub const DATA_LEN: usize = 8 + CHUNK;
+    pub const END_LEN: usize = 4;
+    pub const ACK_LEN: usize = 8;
+    /// Update mode (frozen since 1.0).
+    pub const QUERY_LEN: usize = 4;
+    pub const CONFIRM_LEN: usize = 4;
+    pub const STATE_LEN: usize = 128;
+    pub const STAGE_CONFIRM: u8 = 4;
+    /// Unacknowledged UPDATE_DATA the host may have in flight.
+    pub const WINDOW: usize = 8;
+
+    pub const STAGE_BEGIN: u8 = 1;
+    pub const STAGE_DATA: u8 = 2;
+    pub const STAGE_END: u8 = 3;
+
+    pub const OK: u8 = 0;
+    pub const NOT_NOW: u8 = 1;
+    pub const TOO_LARGE: u8 = 2;
+    pub const OLDER_VERSION: u8 = 3;
+    pub const TAMPERED: u8 = 4;
+    pub const BAD_OFFSET: u8 = 5;
+    pub const HASH_MISMATCH: u8 = 6;
+    pub const IMAGE_REJECTED: u8 = 7;
+    pub const FLASH_ERROR: u8 = 8;
+    pub const NO_SLOT: u8 = 9;
+
+    pub fn describe(status: u8) -> &'static str {
+        match status {
+            OK => "ok",
+            NOT_NOW => "not allowed now",
+            TOO_LARGE => "image too large for the update slot",
+            OLDER_VERSION => "older security version than the device runs (anti-rollback)",
+            TAMPERED => "device is tampered",
+            BAD_OFFSET => "wrong offset or length",
+            HASH_MISMATCH => "SHA-256 mismatch",
+            IMAGE_REJECTED => "image rejected (format, chip or signature)",
+            FLASH_ERROR => "flash error",
+            NO_SLOT => "no update slot (old partition table?)",
+            _ => "unknown status",
+        }
+    }
+}
 
 /// Signed by the epoch key in a RESPONSE: SHA-256(CHALLENGE_DOMAIN ‖ challenge).
 pub const CHALLENGE_DOMAIN: &[u8] = b"panicor-challenge-v1";
@@ -30,10 +93,24 @@ pub struct Config {
     /// Session nonce (random, written to the host's record before HELLO); the device folds it
     /// into its session chain.
     pub nonce: [u8; 16],
+    /// Extra inputs (`input::*`, protocol v9): bit 0 the switch loop.
+    pub inputs: u32,
+    /// Protocol v10 (PLAN.md C34 #3): a label for the sensor's user record. All zero: none.
+    /// Otherwise the device writes it if the record is empty (write-once) and reports the
+    /// record in STATUS `sensor_label`.
+    pub sensor_label: [u8; 16],
+}
+
+/// Bits of [`Config::inputs`].
+pub mod input {
+    /// Normally-closed switches in series from the switch GPIO to GND: open = motion
+    /// (reason SWITCH, PLAN.md C34 #5).
+    pub const SWITCH: u32 = 1 << 0;
+    pub const ALL: u32 = SWITCH;
 }
 
 impl Config {
-    pub const LEN: usize = 48;
+    pub const LEN: usize = 68;
 
     pub fn validate(&self) -> Result<(), ProtoError> {
         let in_range = |v: u32, lo: u32, hi: u32| (lo..=hi).contains(&v);
@@ -67,6 +144,9 @@ impl Config {
         if !in_range(self.sensor_timeout_ms, 10, 10_000) {
             return Err(ProtoError::InvalidConfig("sensor_timeout_ms must be 10..=10000"));
         }
+        if self.inputs & !input::ALL != 0 {
+            return Err(ProtoError::InvalidConfig("inputs: unknown bits"));
+        }
         Ok(())
     }
 
@@ -83,6 +163,8 @@ impl Config {
         b[24..28].copy_from_slice(&self.sensor_timeout_ms.to_le_bytes());
         b[28..32].copy_from_slice(&self.mag_delta_cut.to_le_bytes());
         b[32..48].copy_from_slice(&self.nonce);
+        b[48..52].copy_from_slice(&self.inputs.to_le_bytes());
+        b[52..68].copy_from_slice(&self.sensor_label);
         b
     }
 
@@ -101,6 +183,8 @@ impl Config {
             sensor_timeout_ms: rd_u32(b, 24),
             mag_delta_cut: rd_u32(b, 28),
             nonce: b[32..48].try_into().expect("16 bytes"),
+            inputs: rd_u32(b, 48),
+            sensor_label: b[52..68].try_into().expect("16 bytes"),
         })
     }
 }
@@ -134,6 +218,9 @@ pub struct Status {
     pub chain_before: [u8; 32],
     /// Boot counts of the previous counted sessions, oldest first, newest last (0 = none).
     pub recent_boots: [u32; RECENT_BOOTS],
+    /// The sensor's user record as read at this session's start (protocol v10; all zero:
+    /// empty or not readable).
+    pub sensor_label: [u8; 16],
 }
 
 /// Counters and security flags the device reports in STATUS, authenticated by the TLS session
@@ -157,12 +244,31 @@ pub mod state_flag {
     /// Flash encryption in release mode.
     pub const FLASH_ENCRYPTION: u16 = 1 << 2;
     pub const JTAG_DISABLED: u16 = 1 << 3;
+    /// ROM download mode restricted (secure download) or disabled.
     pub const SECURE_DOWNLOAD: u16 = 1 << 4;
     /// The identity key is in an eFuse key block (not a development software key).
     pub const EFUSE_IDENTITY: u16 = 1 << 5;
+    /// The running image came from an update and this session is the first accepted one
+    /// (it confirms the image); reported as before this session.
+    pub const UPDATE_PENDING: u16 = 1 << 6;
 
-    const NAMES: [&str; 6] =
-        ["tamper-marker", "secure-boot", "flash-encryption", "jtag-disabled", "secure-download", "efuse-identity"];
+    const NAMES: [&str; 7] = [
+        "tamper-marker",
+        "secure-boot",
+        "flash-encryption",
+        "jtag-disabled",
+        "secure-download",
+        "efuse-identity",
+        "update-pending",
+    ];
+
+    /// The release state (PLAN.md C30b): a production host arms only a device with all of these.
+    pub const RELEASE: u16 = SECURE_BOOT | FLASH_ENCRYPTION | JTAG_DISABLED | SECURE_DOWNLOAD | EFUSE_IDENTITY;
+
+    /// Names of the release flags missing in `bits` (empty: release state).
+    pub fn release_missing(bits: u16) -> Vec<&'static str> {
+        (1..6).filter(|i| RELEASE & (1 << i) != 0 && bits & (1 << i) == 0).map(|i| NAMES[i]).collect()
+    }
 
     pub fn describe(bits: u16) -> String {
         let v: Vec<&str> = (0..NAMES.len()).filter(|i| bits & (1 << i) != 0).map(|i| NAMES[i]).collect();
@@ -171,7 +277,7 @@ pub mod state_flag {
 }
 
 impl Status {
-    pub const LEN: usize = 4 + Config::LEN + 16 + 32 + 4 * RECENT_BOOTS;
+    pub const LEN: usize = 4 + Config::LEN + 16 + 32 + 4 * RECENT_BOOTS + 16;
 
     pub fn encode(&self) -> [u8; Self::LEN] {
         let mut b = [0u8; Self::LEN];
@@ -187,11 +293,16 @@ impl Status {
         for (i, v) in self.recent_boots.iter().enumerate() {
             b[o + 48 + 4 * i..o + 52 + 4 * i].copy_from_slice(&v.to_le_bytes());
         }
+        let l = o + 48 + 4 * RECENT_BOOTS;
+        b[l..l + 16].copy_from_slice(&self.sensor_label);
         b
     }
 
     pub fn decode(b: &[u8]) -> Result<Self, ProtoError> {
         check_len("STATUS", Self::LEN, b)?;
+        if rd_u16(b, 4 + Config::LEN + 14) != 0 {
+            return Err(ProtoError::BadValue("STATUS padding"));
+        }
         let mut config_echo = [0u8; Config::LEN];
         config_echo.copy_from_slice(&b[4..4 + Config::LEN]);
         let o = 4 + Config::LEN;
@@ -207,6 +318,7 @@ impl Status {
             },
             chain_before: b[o + 16..o + 48].try_into().expect("32 bytes"),
             recent_boots: std::array::from_fn(|i| rd_u32(b, o + 48 + 4 * i)),
+            sensor_label: b[o + 48 + 4 * RECENT_BOOTS..o + 64 + 4 * RECENT_BOOTS].try_into().expect("16 bytes"),
         })
     }
 }
@@ -245,8 +357,10 @@ pub mod reason {
     pub const TAMPER: u16 = 1 << 7;
     /// Magnetic field changed against the baseline (moved without rotating).
     pub const MAGNETIC: u16 = 1 << 8;
+    /// A switch of the switch loop opened, or its wire was cut (PLAN.md C34 #5).
+    pub const SWITCH: u16 = 1 << 9;
 
-    const NAMES: [&str; 9] = [
+    const NAMES: [&str; 10] = [
         "gyro",
         "accel",
         "tilt",
@@ -256,6 +370,7 @@ pub mod reason {
         "sensor-error",
         "tamper",
         "magnetic",
+        "switch",
     ];
 
     pub fn describe(bits: u16) -> String {
@@ -315,6 +430,9 @@ impl Telemetry {
 
     pub fn decode(b: &[u8]) -> Result<Self, ProtoError> {
         check_len("TELEMETRY", Self::LEN, b)?;
+        if b[9] != 0 || rd_u16(b, 14) != 0 {
+            return Err(ProtoError::BadValue("TELEMETRY padding"));
+        }
         let v3 = |o: usize| [rd_i32(b, o), rd_i32(b, o + 4), rd_i32(b, o + 8)];
         Ok(Self {
             seq: rd_u32(b, 0),
@@ -344,6 +462,107 @@ pub enum Message {
     Challenge([u8; 32]),
     /// Device -> host: DER ECDSA P-256 signature over SHA-256(CHALLENGE_DOMAIN ‖ challenge).
     Response(Vec<u8>),
+    /// Host -> device, instead of CONFIG: a firmware image follows.
+    UpdateBegin { size: u32, secure_version: u32, sha256: [u8; 32] },
+    /// Host -> device: `data` (1..=update::CHUNK bytes) at `offset`.
+    UpdateData { offset: u32, data: Vec<u8> },
+    UpdateEnd,
+    /// Device -> host: result of a stage; `offset` = image bytes written so far.
+    UpdateAck { stage: u8, status: u8, offset: u32 },
+    /// Update mode, host -> device: a bootloader follows (C30c); `version` is the bootloader
+    /// version, never below the running one.
+    UpdateBeginBootloader { size: u32, version: u32, sha256: [u8; 32] },
+    /// Update mode, host -> device: send UPDATE_STATE.
+    UpdateQuery,
+    /// Update mode, host -> device: keep the running (pending) image.
+    UpdateConfirm,
+    /// Update mode, device -> host.
+    UpdateState(UpdateState),
+    /// Session, device -> host: a log line (PLAN.md C31).
+    Log(DeviceLog),
+}
+
+/// LOG: one line of the device's log, as the device wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceLog {
+    /// Per boot, from 0: a gap means lines lost on the way (or before this session).
+    pub seq: u32,
+    /// Lines the device dropped (full buffer) just before this one.
+    pub dropped: u16,
+    /// 'E', 'W', 'I', 'D', 'V' or '?'.
+    pub level: char,
+    pub text: String,
+}
+
+/// UPDATE_STATE (update mode, frozen since 1.0).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UpdateState {
+    pub update_protocol: u32,
+    pub version: String,
+    pub project: String,
+    pub app_secure_version: u32,
+    pub efuse_secure_version: u32,
+    pub bootloader_version: u32,
+    /// Running an updated image not yet confirmed.
+    pub pending: bool,
+    pub self_check_ok: bool,
+    pub flags: u16,
+    pub boot_count: u32,
+    pub session_count: u32,
+    pub tamper_count: u32,
+    pub chain: [u8; 32],
+}
+
+impl UpdateState {
+    fn text(b: &[u8]) -> Result<String, ProtoError> {
+        let n = b.iter().position(|&c| c == 0).ok_or(ProtoError::BadValue("UPDATE_STATE text not terminated"))?;
+        if b[n..].iter().any(|&c| c != 0) {
+            return Err(ProtoError::BadValue("UPDATE_STATE text padding"));
+        }
+        String::from_utf8(b[..n].to_vec()).map_err(|_| ProtoError::BadValue("UPDATE_STATE text"))
+    }
+
+    pub fn decode(b: &[u8]) -> Result<Self, ProtoError> {
+        check_len("UPDATE_STATE", update::STATE_LEN, b)?;
+        if b[80] > 1 || b[81] > 1 {
+            return Err(ProtoError::BadValue("UPDATE_STATE flag byte"));
+        }
+        Ok(Self {
+            update_protocol: rd_u32(b, 0),
+            version: Self::text(&b[4..36])?,
+            project: Self::text(&b[36..68])?,
+            app_secure_version: rd_u32(b, 68),
+            efuse_secure_version: rd_u32(b, 72),
+            bootloader_version: rd_u32(b, 76),
+            pending: b[80] == 1,
+            self_check_ok: b[81] == 1,
+            flags: u16::from_le_bytes([b[82], b[83]]),
+            boot_count: rd_u32(b, 84),
+            session_count: rd_u32(b, 88),
+            tamper_count: rd_u32(b, 92),
+            chain: b[96..128].try_into().expect("32"),
+        })
+    }
+
+    pub fn encode(&self) -> [u8; update::STATE_LEN] {
+        let mut b = [0u8; update::STATE_LEN];
+        b[0..4].copy_from_slice(&self.update_protocol.to_le_bytes());
+        let v = self.version.as_bytes();
+        b[4..4 + v.len().min(31)].copy_from_slice(&v[..v.len().min(31)]);
+        let p = self.project.as_bytes();
+        b[36..36 + p.len().min(31)].copy_from_slice(&p[..p.len().min(31)]);
+        b[68..72].copy_from_slice(&self.app_secure_version.to_le_bytes());
+        b[72..76].copy_from_slice(&self.efuse_secure_version.to_le_bytes());
+        b[76..80].copy_from_slice(&self.bootloader_version.to_le_bytes());
+        b[80] = self.pending as u8;
+        b[81] = self.self_check_ok as u8;
+        b[82..84].copy_from_slice(&self.flags.to_le_bytes());
+        b[84..88].copy_from_slice(&self.boot_count.to_le_bytes());
+        b[88..92].copy_from_slice(&self.session_count.to_le_bytes());
+        b[92..96].copy_from_slice(&self.tamper_count.to_le_bytes());
+        b[96..128].copy_from_slice(&self.chain);
+        b
+    }
 }
 
 /// RESPONSE body: signature length, then the DER signature padded to 72 bytes.
@@ -356,6 +575,48 @@ impl Message {
             Self::Status(m) => (TYPE_STATUS, m.encode().to_vec()),
             Self::Config(m) => (TYPE_CONFIG, m.encode().to_vec()),
             Self::Challenge(c) => (TYPE_CHALLENGE, c.to_vec()),
+            Self::UpdateBegin { size, secure_version, sha256 } => {
+                let mut b = Vec::with_capacity(update::BEGIN_LEN);
+                b.extend_from_slice(&size.to_le_bytes());
+                b.extend_from_slice(&secure_version.to_le_bytes());
+                b.extend_from_slice(sha256);
+                (TYPE_UPDATE_BEGIN, b)
+            }
+            Self::UpdateData { offset, data } => {
+                let mut b = vec![0u8; update::DATA_LEN];
+                let n = data.len().min(update::CHUNK);
+                b[0..4].copy_from_slice(&offset.to_le_bytes());
+                b[4..6].copy_from_slice(&(n as u16).to_le_bytes());
+                b[8..8 + n].copy_from_slice(&data[..n]);
+                (TYPE_UPDATE_DATA, b)
+            }
+            Self::UpdateEnd => (TYPE_UPDATE_END, vec![0u8; update::END_LEN]),
+            Self::UpdateBeginBootloader { size, version, sha256 } => {
+                let mut b = Vec::with_capacity(update::BEGIN_LEN);
+                b.extend_from_slice(&size.to_le_bytes());
+                b.extend_from_slice(&version.to_le_bytes());
+                b.extend_from_slice(sha256);
+                (TYPE_UPDATE_BEGIN_BOOTLOADER, b)
+            }
+            Self::UpdateQuery => (TYPE_UPDATE_QUERY, vec![0u8; update::QUERY_LEN]),
+            Self::UpdateConfirm => (TYPE_UPDATE_CONFIRM, vec![0u8; update::CONFIRM_LEN]),
+            Self::UpdateState(s) => (TYPE_UPDATE_STATE, s.encode().to_vec()),
+            Self::Log(l) => {
+                let t = l.text.as_bytes();
+                let n = t.len().min(LOG_TEXT);
+                let mut b = vec![0u8; LOG_LEN];
+                b[0..4].copy_from_slice(&l.seq.to_le_bytes());
+                b[4..6].copy_from_slice(&l.dropped.to_le_bytes());
+                b[6] = l.level as u8;
+                b[7] = n as u8;
+                b[8..8 + n].copy_from_slice(&t[..n]);
+                (TYPE_LOG, b)
+            }
+            Self::UpdateAck { stage, status, offset } => {
+                let mut b = vec![*stage, *status, 0, 0];
+                b.extend_from_slice(&offset.to_le_bytes());
+                (TYPE_UPDATE_ACK, b)
+            }
             Self::Response(sig) => {
                 let mut b = vec![0u8; RESPONSE_LEN];
                 let n = sig.len().min(RESPONSE_LEN - 1);
@@ -379,6 +640,14 @@ fn expected_len(t: u8) -> Result<usize, ProtoError> {
         TYPE_CONFIG => Ok(Config::LEN),
         TYPE_CHALLENGE => Ok(32),
         TYPE_RESPONSE => Ok(RESPONSE_LEN),
+        TYPE_UPDATE_BEGIN | TYPE_UPDATE_BEGIN_BOOTLOADER => Ok(update::BEGIN_LEN),
+        TYPE_UPDATE_DATA => Ok(update::DATA_LEN),
+        TYPE_UPDATE_END => Ok(update::END_LEN),
+        TYPE_UPDATE_ACK => Ok(update::ACK_LEN),
+        TYPE_UPDATE_QUERY => Ok(update::QUERY_LEN),
+        TYPE_UPDATE_CONFIRM => Ok(update::CONFIRM_LEN),
+        TYPE_UPDATE_STATE => Ok(update::STATE_LEN),
+        TYPE_LOG => Ok(LOG_LEN),
         other => Err(ProtoError::UnknownType(other)),
     }
 }
@@ -431,7 +700,59 @@ impl MessageDecoder {
                 if n == 0 || n > RESPONSE_LEN - 1 {
                     return Err(ProtoError::BadValue("RESPONSE signature length"));
                 }
+                if body[1 + n..].iter().any(|&x| x != 0) {
+                    return Err(ProtoError::BadValue("RESPONSE padding"));
+                }
                 Message::Response(body[1..1 + n].to_vec())
+            }
+            TYPE_UPDATE_BEGIN => Message::UpdateBegin {
+                size: u32::from_le_bytes(body[0..4].try_into().expect("4")),
+                secure_version: u32::from_le_bytes(body[4..8].try_into().expect("4")),
+                sha256: body[8..40].try_into().expect("32"),
+            },
+            TYPE_UPDATE_DATA => {
+                let n = u16::from_le_bytes([body[4], body[5]]) as usize;
+                if n == 0 || n > update::CHUNK || body[6..8] != [0, 0] || body[8 + n..].iter().any(|&b| b != 0) {
+                    return Err(ProtoError::BadValue("UPDATE_DATA length or padding"));
+                }
+                Message::UpdateData { offset: u32::from_le_bytes(body[0..4].try_into().expect("4")), data: body[8..8 + n].to_vec() }
+            }
+            TYPE_UPDATE_END => {
+                if body != [0; update::END_LEN] {
+                    return Err(ProtoError::BadValue("UPDATE_END reserved"));
+                }
+                Message::UpdateEnd
+            }
+            TYPE_UPDATE_BEGIN_BOOTLOADER => Message::UpdateBeginBootloader {
+                size: u32::from_le_bytes(body[0..4].try_into().expect("4")),
+                version: u32::from_le_bytes(body[4..8].try_into().expect("4")),
+                sha256: body[8..40].try_into().expect("32"),
+            },
+            TYPE_UPDATE_QUERY | TYPE_UPDATE_CONFIRM => {
+                if body.iter().any(|&b| b != 0) {
+                    return Err(ProtoError::BadValue("UPDATE_QUERY/CONFIRM reserved"));
+                }
+                if t == TYPE_UPDATE_QUERY { Message::UpdateQuery } else { Message::UpdateConfirm }
+            }
+            TYPE_UPDATE_STATE => Message::UpdateState(UpdateState::decode(&body)?),
+            TYPE_LOG => {
+                let n = body[7] as usize;
+                if n == 0 || n > LOG_TEXT || body[8 + n..].iter().any(|&b| b != 0) || !b"EWIDV?".contains(&body[6]) {
+                    return Err(ProtoError::BadValue("LOG length, padding or level"));
+                }
+                Message::Log(DeviceLog {
+                    seq: rd_u32(&body, 0),
+                    dropped: u16::from_le_bytes([body[4], body[5]]),
+                    level: body[6] as char,
+                    // the device's own text: shown, never interpreted; invalid UTF-8 replaced
+                    text: String::from_utf8_lossy(&body[8..8 + n]).chars().filter(|c| !c.is_control()).collect(),
+                })
+            }
+            TYPE_UPDATE_ACK => {
+                if body[2..4] != [0, 0] {
+                    return Err(ProtoError::BadValue("UPDATE_ACK padding"));
+                }
+                Message::UpdateAck { stage: body[0], status: body[1], offset: u32::from_le_bytes(body[4..8].try_into().expect("4")) }
             }
             _ => Message::Config(Config::decode(&body)?),
         }))
@@ -455,6 +776,8 @@ mod tests {
             sensor_timeout_ms: 200,
             mag_delta_cut: 1000,
             nonce: [0xA5; 16],
+            inputs: 0,
+            sensor_label: [0; 16],
         }
     }
 
@@ -470,6 +793,34 @@ mod tests {
         assert!(Config { mag_delta_cut: 50_001, ..c }.validate().is_err());
         assert!(Config { tilt_mdeg: 180_001, ..c }.validate().is_err());
         assert!(Config { sensor_timeout_ms: 5, ..c }.validate().is_err());
+    }
+
+    #[test]
+    /// C33 L10: padding must be 0 (protocol.md), as the firmware writes it.
+    fn decoder_rejects_non_zero_padding() {
+        let check = |ty: u8, len: usize, fill: &dyn Fn(&mut [u8]), pad: &[usize], what: &str| {
+            let mut ok = vec![0u8; 2 + len];
+            ok[0] = ty;
+            ok[1] = len as u8;
+            fill(&mut ok[2..]);
+            let mut d = MessageDecoder::new();
+            d.push(&ok);
+            assert!(d.next_message().is_ok(), "{what}: the zero-padded message");
+            for &at in pad {
+                let mut b = ok.clone();
+                b[2 + at] = 1;
+                let mut d = MessageDecoder::new();
+                d.push(&b);
+                assert!(d.next_message().is_err(), "{what}: padding byte {at}");
+            }
+        };
+        check(TYPE_TELEMETRY, Telemetry::LEN, &|b| b[8] = DeviceState::Quiet as u8, &[9, 14, 15], "TELEMETRY");
+        let st = 4 + Config::LEN + 14;
+        check(TYPE_STATUS, Status::LEN, &|_| {}, &[st, st + 1], "STATUS");
+        check(TYPE_RESPONSE, RESPONSE_LEN, &|b| {
+            b[0] = 70;
+            b[1..71].fill(0x30);
+        }, &[71, RESPONSE_LEN - 1], "RESPONSE");
     }
 
     #[test]
