@@ -226,6 +226,7 @@ with the release CA. This board stays as it is (experiment); new boards will be 
 | 5 | Six arm/disarm cycles, 3 s each (sensor START/STOP handshake with sequence numbers, F3) | all armed, identical frame counts (31 Baseline, 164 Quiet), session 24 -> 29, no sensor error or fault |
 | 6 | Idle dry run, 10 min, devkit untouched on the desk | ~30 000 frames, all Quiet after the baseline: no false trigger, no sensor timeout, clean disarm |
 | 7 | Motion trigger (devkit moved by hand) | pass: MOTION latched (reasons gyro + accel: 740 mrad/s, 4951 mm/s²) in the first frame after the move, ~8 s after arming; trigger chain ran to "would power off" (dry run), exit code 3 |
+| 8 | Security flags from `pc_security.c` (C30 step 3), update d60e76f | confirmed, boot 5; STATUS flags: secure-boot, flash-encryption, jtag-disabled, secure-download, efuse-identity (all release flags under the stricter rules); armed on the release CA without a warning |
 
 ## 5. Release hardening (irreversible: production device)
 
