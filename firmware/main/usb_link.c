@@ -8,6 +8,7 @@
 #include "esp_check.h"
 #include "esp_log.h"
 #include "freertos/stream_buffer.h"
+#include "freertos/task.h"
 
 static const char *TAG = "usb";
 
@@ -52,16 +53,24 @@ static atomic_bool s_overflow;
 
 static usb_serial_jtag_driver_config_t s_cfg = {.tx_buffer_size = DRIVER_BUF_SIZE, .rx_buffer_size = DRIVER_RX_BUF_SIZE};
 
-/* Reset the USB-Serial-JTAG block (endpoints, FIFOs, PHY): the host sees a disconnect and
- * enumerates the device afresh, as after a replug. The driver's interrupt setup is part of
+/* Reset the USB-Serial-JTAG block (endpoints, FIFOs, PHY) while detached from the bus: the
+ * host sees a disconnect and enumerates the device afresh, as after a replug. The driver's interrupt setup is part of
  * the block, so the driver is installed again. Only from the RX task, or before it runs. */
+/* Pads off this long: the host's hub reports a disconnect (it needs 2.5 us of SE0; generous). */
+#define DETACH_MS 100
+
 static esp_err_t reset_block(void)
 {
     if (usb_serial_jtag_is_driver_installed()) {
         ESP_RETURN_ON_ERROR(usb_serial_jtag_driver_uninstall(), TAG, "uninstall");
     }
+    /* Detach first: a block reset alone also forgets the USB address while the host keeps
+     * talking to the old one (2026-11-30: one enumeration only, the dongle stayed deaf).
+     * With the pads off the host sees a disconnect and enumerates the clean block afresh. */
+    usb_serial_jtag_ll_phy_enable_pad(false);
+    vTaskDelay(pdMS_TO_TICKS(DETACH_MS));
     usb_serial_jtag_ll_reset_register();
-    usb_serial_jtag_ll_phy_set_defaults();
+    usb_serial_jtag_ll_phy_set_defaults(); /* pads on again: the host enumerates */
     ESP_RETURN_ON_ERROR(usb_serial_jtag_driver_install(&s_cfg), TAG, "install");
     /* The driver sends only from its "IN FIFO empty" interrupt and relies on that status being
      * set already (normally by the ROM's boot output); a reset clears it. An empty flush hands
