@@ -1406,10 +1406,20 @@ flowchart LR
        machine"). Open: lid, power cut after arming, RAM check after a trigger.
     6. [x] Fixes from the tests: RestartSec=100ms with back-off (kill -9 left 5 s unprotected);
        the tty close no longer hangs on a deaf dongle.
-    7. [ ] **Deaf dongle after a warm host reboot** (USB stays powered): find the cause (UART
-       console of the devkit: ROM download-mode halt or a hung app?), then fix: avoid the
-       trigger, or a "hard" restart of the dongle (deep sleep resets the USB block) commanded
-       over the authenticated session before the host reboots (user's idea, 2026-11-30).
+    7. [ ] **Deaf dongle after a warm host reboot** (USB stays powered). Facts: the app kept
+       running through the reboot (boot counter unchanged) and took no data; RTS resets
+       restart the app (counter rises) but it stays deaf; host-side port reset /
+       re-enumeration / PORT_POWER (not switched on this laptop) do not help; only a power cut
+       does. So the stuck state is in the chip's USB-Serial-JTAG block, which a CPU reset
+       keeps. No session was open (TLS timeouts or a host stop signal would not help).
+       Trials 2026-11-30, all reverted: resetting the USB block from the app
+       (`usb_serial_jtag_ll_reset_register` + driver reinstall) left the dongle deaf from boot,
+       also with an IN-FIFO kick and with the pads detached around the reset (the host then
+       enumerated afresh): the app evidently cannot rebuild what the ROM sets up. Each failed
+       trial needed a replug (the rollback restarts only the CPU).
+       Next: the UART0 console (free TX pin + a 3.3 V USB-serial adapter on this machine) to
+       see the ROM/app output; then deep sleep as the restart (ESP-IDF's own path powers the
+       block down) or a signed RESTART before announced reboots (user's idea).
   - Open: which distribution the test machine runs; SSH access for running the tests from
     here (optional).
 
