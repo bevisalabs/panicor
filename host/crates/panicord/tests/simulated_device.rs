@@ -120,8 +120,24 @@ fn launch(
     extra: &str,
     telemetry_out: Option<Box<dyn std::io::Write + Send>>,
 ) -> Run {
+    launch_opts(name, pki, store, quirks, identity, extra, telemetry_out, false, None)
+}
+
+/// `arm_triggers`: as the service (a failed arming may fire); `device`: another port path.
+#[allow(clippy::too_many_arguments)]
+fn launch_opts(
+    name: &str,
+    pki: &TestPki,
+    store: Store,
+    quirks: Quirks,
+    identity: Option<&str>,
+    extra: &str,
+    telemetry_out: Option<Box<dyn std::io::Write + Send>>,
+    arm_triggers: bool,
+    device: Option<&Path>,
+) -> Run {
     let sim = panicor_sim::spawn(store, quirks).unwrap();
-    let cfg = config(pki, &sim.path, identity.unwrap_or(&pki.device_identity), &state_dir(name), extra);
+    let cfg = config(pki, device.unwrap_or(&sim.path), identity.unwrap_or(&pki.device_identity), &state_dir(name), extra);
     let (etx, erx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let power_offs = Arc::new(AtomicUsize::new(0));
@@ -147,6 +163,7 @@ fn launch(
         }),
         ctl_uid: unsafe { libc::geteuid() },
         power_key: false,
+        arm_failure_triggers: arm_triggers,
     };
     let daemon = thread::spawn(move || daemon::run(&cfg, deps));
     Run { sim, daemon, events: erx, stop, shutdown, queued, power_offs }
@@ -392,6 +409,50 @@ fn unknown_identity_refuses_to_arm() {
 fn impostor_with_same_ca_refuses_to_arm() {
     let e = expect_arm_failure("impostor", TestPki::impostor_store, Quirks::default(), None);
     assert!(e.contains("identity key is not the pinned one"), "{e}");
+}
+
+// --- a failed arming as the service sees it (PLAN.md C34, Q13) ---
+
+fn service_run(name: &str, store: impl FnOnce(&TestPki) -> Store, extra: &str, device: Option<&Path>) -> (Result<Outcome, ArmError>, usize) {
+    let pki = TestPki::generate(&tmp(name));
+    outcome(launch_opts(name, &pki, store(&pki), Quirks::default(), None, extra, None, true, device))
+}
+
+#[test]
+fn an_impostor_at_arming_triggers_for_the_service() {
+    let (res, n) = service_run("q13-impostor", TestPki::impostor_store, "", None);
+    assert_eq!(res.unwrap(), Outcome::Triggered(Reason::ArmFailed));
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn a_tampered_dongle_at_arming_triggers_for_the_service() {
+    let name = "q13-tampered";
+    let pki = TestPki::generate(&tmp(name));
+    let quirks = Quirks { tampered: true, ..Default::default() };
+    let (res, n) = outcome(launch_opts(name, &pki, TestPki::device_store(&pki), quirks, None, "", None, true, None));
+    assert_eq!(res.unwrap(), Outcome::Triggered(Reason::ArmFailed));
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn no_dongle_only_refuses_unless_red_mode() {
+    let missing = Path::new("/nonexistent/panicor-dongle");
+    let (res, n) = service_run("q13-no-dongle", TestPki::device_store, "", Some(missing));
+    assert!(matches!(res, Err(ArmError::Setup(_))), "{res:?}");
+    assert_eq!(n, 0);
+    let (res, n) = service_run("q13-red", TestPki::device_store, "red_mode = true\n", Some(missing));
+    assert_eq!(res.unwrap(), Outcome::Triggered(Reason::ArmFailed));
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn evidence_rules() {
+    use panicor_link::LinkError;
+    assert!(!daemon::is_evidence(&ArmError::Setup("no dongle".into()), false));
+    assert!(!daemon::is_evidence(&ArmError::Link(LinkError::Timeout), false), "a dongle that does not answer yet");
+    assert!(daemon::is_evidence(&ArmError::Link(LinkError::Timeout), true));
+    assert!(daemon::is_evidence(&ArmError::Device("boot jump".into()), true));
 }
 
 // --- trust epoch and device state (PLAN.md C14) ---
@@ -668,6 +729,7 @@ fn start_with_kept(name: &str, state: &Path) -> Run {
         queued: Box::new(|| None),
         ctl_uid: unsafe { libc::geteuid() },
         power_key: false,
+        arm_failure_triggers: false,
     };
     let daemon = thread::spawn(move || daemon::run(&cfg, deps));
     Run { sim, daemon, events: erx, stop, shutdown, queued: Arc::new(AtomicU8::new(0)), power_offs }

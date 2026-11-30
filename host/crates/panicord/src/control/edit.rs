@@ -217,9 +217,38 @@ pub fn sysrq_change(root: &Path, value: u32) -> Change {
     Change { path, before, after, old_line, new_line: Some(line) }
 }
 
+pub const LOGIND_FILE: &str = "etc/systemd/logind.conf.d/50-panicor.conf";
+
+/// Closing the lid respects block inhibitors (panicord's suspend block): logind's default
+/// LidSwitchIgnoreInhibited=yes suspends anyway (PLAN.md C34 #2).
+pub fn lid_change(root: &Path) -> Change {
+    let path = root.join(LOGIND_FILE);
+    let before = fs::read_to_string(&path).ok();
+    let line = "LidSwitchIgnoreInhibited=no".to_string();
+    let text = before.clone().unwrap_or_else(|| "# panicor: a lid close respects panicord's suspend block while armed\n[Login]\n".into());
+    let (after, old_line) = match text.lines().find(|l| l.trim_start().starts_with("LidSwitchIgnoreInhibited")) {
+        Some(l) => (text.replacen(l, &line, 1), Some(l.to_string())),
+        None => (format!("{}{line}\n", if text.ends_with('\n') { text.clone() } else { format!("{text}\n") }), None),
+    };
+    Change { path, before, after, old_line, new_line: Some(line) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lid_drop_in_is_created_and_then_kept() {
+        let root = std::env::temp_dir().join(format!("panicord-lid-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let c = lid_change(&root);
+        assert!(c.before.is_none() && c.after.contains("[Login]\nLidSwitchIgnoreInhibited=no\n"), "{}", c.after);
+        fs::create_dir_all(c.path.parent().unwrap()).unwrap();
+        fs::write(&c.path, "[Login]\nLidSwitchIgnoreInhibited=yes\n").unwrap();
+        let c = lid_change(&root);
+        assert_eq!(c.after, "[Login]\nLidSwitchIgnoreInhibited=no\n");
+        assert_eq!(c.old_line.as_deref(), Some("LidSwitchIgnoreInhibited=yes"));
+    }
 
     const T: &str = "device = \"/dev/panicor\"\ndry_run = true\n\n[link]\n# gap\ntimeout_ms = 300   # frames\nhandshake_timeout_ms = 5000\n\n[trigger]\nmode = \"protect\"\n";
 

@@ -41,6 +41,18 @@ pub enum Reason {
     DaemonDied = 12,
     Challenge = 13,
     ShutdownTimeout = 14,
+    /// Arming failed after the dongle answered, or any failure in red mode (PLAN.md C34).
+    ArmFailed = 15,
+    /// The host's own check of the per-frame maxima (the dongle did not latch).
+    HostMotion = 16,
+    /// Magnetic field strength outside the plausible range (saturated or blinded).
+    MagRange = 17,
+    /// Sensor values unchanged for too long (a frozen or replaced sensor).
+    Frozen = 18,
+    /// Telemetry arrives later and later against the device clock (a buffering relay).
+    Lag = 19,
+    /// A USB, Thunderbolt or PCI device appeared while armed.
+    Hotplug = 20,
 }
 
 impl Reason {
@@ -60,6 +72,12 @@ impl Reason {
             Self::DaemonDied => "previous panicord ended while armed (crash, kill or OOM)",
             Self::Challenge => "epoch key challenge not answered correctly in time",
             Self::ShutdownTimeout => "coordinated shutdown took longer than system.shutdown_cap_s",
+            Self::ArmFailed => "arming failed",
+            Self::HostMotion => "motion seen by the host's own check of the telemetry",
+            Self::MagRange => "magnetic field outside the plausible range",
+            Self::Frozen => "sensor values frozen",
+            Self::Lag => "telemetry lags behind the device clock",
+            Self::Hotplug => "device plugged in while armed",
         }
     }
 
@@ -79,6 +97,12 @@ impl Reason {
             12 => Self::DaemonDied,
             13 => Self::Challenge,
             14 => Self::ShutdownTimeout,
+            15 => Self::ArmFailed,
+            16 => Self::HostMotion,
+            17 => Self::MagRange,
+            18 => Self::Frozen,
+            19 => Self::Lag,
+            20 => Self::Hotplug,
             _ => return None,
         })
     }

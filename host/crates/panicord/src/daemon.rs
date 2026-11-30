@@ -83,6 +83,9 @@ pub struct Deps {
     pub ctl_uid: u32,
     /// Take over the power button while armed (PLAN.md C21).
     pub power_key: bool,
+    /// A failed arming fires the trigger when it shows evidence (or always in red mode,
+    /// PLAN.md C34). The service sets it; tuning and tests that expect a refusal do not.
+    pub arm_failure_triggers: bool,
 }
 
 const CSV_HEADER: &str = "seq,uptime_ms,state,reasons,samples,gyro_max_mrad_s,accel_max_mm_s2,tilt_max_mdeg,\
@@ -131,7 +134,43 @@ fn link_reason(e: &LinkError) -> Reason {
     }
 }
 
-pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
+/// Whether a failed arming points to an attack rather than to a missing or unready dongle
+/// (PLAN.md C34, Q13): authentication, the record checks, the dongle's refusals, motion or a
+/// fault in the baseline, a link error after the TLS handshake. "No dongle", no answer and
+/// configuration or disk errors do not.
+pub fn is_evidence(e: &ArmError, answered: bool) -> bool {
+    match e {
+        ArmError::Setup(_) => false,
+        ArmError::Device(_) => true,
+        ArmError::Link(LinkError::Tls(_)) => true,
+        ArmError::Link(_) => answered,
+    }
+}
+
+pub fn run(cfg: &Config, deps: Deps) -> Result<Outcome, ArmError> {
+    let triggers = deps.arm_failure_triggers;
+    let mut trigger = None;
+    let mut answered = false;
+    match run_inner(cfg, deps, &mut trigger, &mut answered) {
+        Err(e) if triggers && (cfg.system.red_mode || is_evidence(&e, answered)) => match trigger {
+            Some(t) => {
+                let why = if is_evidence(&e, answered) { "" } else { " (red mode)" };
+                log::warn(&format!("arming failed{why}: {e}: triggering"));
+                t.fire(Reason::ArmFailed);
+                Ok(Outcome::Triggered(t.fired().unwrap_or(Reason::ArmFailed)))
+            }
+            None => Err(e),
+        },
+        r => r,
+    }
+}
+
+fn run_inner(
+    cfg: &Config,
+    mut deps: Deps,
+    trigger_out: &mut Option<Arc<Trigger>>,
+    answered: &mut bool,
+) -> Result<Outcome, ArmError> {
     // --- prepare everything the trigger needs before touching the device ---
     let device = cfg.device_identity().map_err(ArmError::Setup)?;
     // PLAN.md C30b: a release CA arms only a locked-down dongle (checked on its STATUS).
@@ -172,6 +211,7 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
         .map_err(|e| ArmError::Setup(format!("trigger: {e}")))?,
     );
     log::info(&format!("key wipe stage: {}", trigger.describe_wipe()));
+    *trigger_out = Some(trigger.clone());
     let coord = crate::ctl::Coordination::new(std::mem::replace(&mut deps.queued, Box::new(|| None)));
     let armed = Arc::new(AtomicBool::new(false));
     let _ctl = match crate::ctl::Server::start(&cfg.system.state_dir, coord.clone(), armed.clone(), deps.ctl_uid) {
@@ -198,6 +238,7 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
         .map_err(|e| ArmError::Setup(format!("{}: {e}", cfg.device.display())))?;
     let deadline = Instant::now() + cfg.handshake_timeout();
     let mut session = Session::connect(Framed::new(port), tls, deadline)?;
+    *answered = true;
     // The device's log, over the authenticated session only (PLAN.md C31).
     session.set_log_sink(|l| {
         let lost = if l.dropped > 0 { format!(" ({} earlier line(s) lost on the device)", l.dropped) } else { String::new() };
@@ -255,6 +296,7 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
 
     // --- baseline ---
     let mut tracker = Tracker { next_seq: 0, last_uptime: None };
+    let mut checks = crate::plaus::Checks::new(crate::plaus::Limits::from_config(cfg));
     let baseline_end = Instant::now() + cfg.baseline_timeout();
     loop {
         if deps.stop.load(Ordering::SeqCst) {
@@ -275,7 +317,10 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
         log_frame(&t);
         match t.state {
             DeviceState::Baseline => continue,
-            DeviceState::Quiet => break,
+            DeviceState::Quiet => {
+                checks.baseline_field(&t).map_err(ArmError::Device)?;
+                break;
+            }
             other => {
                 return Err(ArmError::Device(format!(
                     "device reported {other:?} ({}) during baseline",
@@ -484,6 +529,10 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
             }
             DeviceState::Baseline => return fire(Reason::UnexpectedBaseline),
         }
+        if let Err(r) = checks.frame(&t, Instant::now()) {
+            log::warn(&format!("{}: {}", r.as_str(), host_detail(r, &t)));
+            return fire(r);
+        }
         last_ok = Instant::now();
         monitor.feed();
     } };
@@ -503,6 +552,17 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
         log::warn(&format!("removing the armed marker: {e} (the next start will trigger)"));
     }
     outcome
+}
+
+fn host_detail(r: Reason, t: &Telemetry) -> String {
+    match r {
+        Reason::MagRange => format!("{:.0} µT", crate::plaus::field_ut(t)),
+        Reason::HostMotion => format!(
+            "frame maxima gyro {} accel {} tilt {} orientation {} magnetic {} above the host's thresholds",
+            t.gyro_max_mrad_s, t.accel_max_mm_s2, t.tilt_max_mdeg, t.orientation_max_mdeg, t.mag_delta_max_cut
+        ),
+        _ => format!("seq {} uptime {} ms", t.seq, t.uptime_ms),
+    }
 }
 
 const RECORD_SYNC_LIMIT: Duration = Duration::from_secs(2);

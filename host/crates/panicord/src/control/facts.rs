@@ -387,8 +387,9 @@ pub fn gather(env: &Env) -> Facts {
     // --- hardening ---
     let mut hd = vec![];
     if env.live {
-        let (inhibit, wd) = config.as_ref().map(|c| (c.system.inhibit_suspend, c.system.watchdog.clone())).unwrap_or((false, None));
-        for f in checks::run(inhibit, wd.as_deref()) {
+        let (inhibit, wd, hotplug) =
+            config.as_ref().map(|c| (c.system.inhibit_suspend, c.system.watchdog.clone(), c.trigger.on_hotplug)).unwrap_or((false, None, false));
+        for f in checks::run(inhibit, wd.as_deref(), hotplug) {
             // the power-off routes need root: as a user they always "fail"
             let level = if f.level == checks::Level::Ok {
                 Level::Ok

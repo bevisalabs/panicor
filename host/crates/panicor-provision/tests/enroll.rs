@@ -49,6 +49,7 @@ fn arm(dir: &Path, rec: &Path, e: &Enrolled, sim: &SimHandle) -> Result<(), Stri
         queued: Box::new(|| None),
         ctl_uid: 0,
         power_key: false,
+        arm_failure_triggers: false,
     };
     let h = std::thread::spawn(move || daemon::run(&cfg, deps));
     loop {

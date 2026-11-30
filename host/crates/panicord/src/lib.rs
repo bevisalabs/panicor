@@ -13,6 +13,7 @@ pub mod dmcrypt;
 pub mod guard;
 pub mod inhibit;
 pub mod log;
+pub mod plaus;
 pub mod poweroff;
 pub mod powerkey;
 pub mod shutdown;

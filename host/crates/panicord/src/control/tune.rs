@@ -734,6 +734,7 @@ fn drive(
                 // SAFETY: plain syscall.
                 ctl_uid: unsafe { libc::geteuid() },
                 power_key: false,
+                arm_failure_triggers: false,
             };
             let r = daemon::run(&cfg, deps).map_err(|e| e.to_string());
             let _ = fwd.join();

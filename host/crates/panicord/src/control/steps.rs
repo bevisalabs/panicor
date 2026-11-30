@@ -38,6 +38,8 @@ pub enum Action {
     SetTo(&'static Setting, String),
     KernelParam(&'static str),
     Sysrq(u32),
+    /// logind: a lid close respects the suspend block (and inhibit_suspend = true).
+    LidSwitch,
     Calibrate,
     Tune,
     Text,
@@ -103,7 +105,7 @@ pub fn build(f: &Facts, env: &Env) -> Vec<Step> {
     v.push(Step {
         danger: Some("Enrolment is final: the dongle locks its provisioning (only an NVS erase resets it, which every host then notices). A dongle with the eFuse key backend burns an eFuse block on its first key: irreversible.".into()),
         ..step("enroll", "Device", "Enrol the dongle", if enrolled { State::Done } else if ok("pki") { State::Open } else { State::Blocked("host identity first".into()) },
-            "Pins the dongle (identity and epoch), writes the device record, takes the printed configuration into panicor.toml and installs the printed udev rule (/dev/panicor).",
+            "Pins the dongle (identity and epoch), writes the device record, takes the printed configuration into panicor.toml and installs the printed udev rule (/dev/panicor).\nThe enrolment is the root of trust: do it in a trusted place, with you present, the dongle directly in the machine's own port (no hub, extender or adapter). It also pins the dongle's USB path and link timing: an extender or relay put in later is invisible to TLS (it forwards the encrypted bytes unchanged), only the changed path (link.topology) and a growing delay (link.max_lag_ms) show it.",
             format!("panicor-provision enroll --dir {dir} --port PORT"), Action::Enroll)
     });
     v.push(Step {
@@ -211,6 +213,30 @@ pub fn build(f: &Facts, env: &Env) -> Vec<Step> {
             v.push(step("inhibit_suspend", "Hardening", "Block suspend while armed", State::Open,
                 "A suspended machine is unprotected, and the resume triggers a power-off.", "system.inhibit_suspend = true", Action::SetTo(s, "true".into())));
         }
+        let lid = item("lid switch");
+        v.push(step("lid_switch", "Hardening", "Closing the lid respects the suspend block",
+            if lid.is_some_and(|i| i.level == Level::Ok) { State::Done } else if lid.is_some() { State::Open } else { State::Info },
+            format!("{}\nlogind suspends on a lid close even while a program blocks suspend (LidSwitchIgnoreInhibited=yes is the default). This writes LidSwitchIgnoreInhibited=no and sets system.inhibit_suspend = true; logind reloads its configuration.",
+                lid.map(|i| i.detail.clone()).unwrap_or_else(|| "Run as root to see the lid switch setting.".into())),
+            format!("printf '[Login]\\nLidSwitchIgnoreInhibited=no\\n' > /{}; systemctl kill -s HUP systemd-logind", edit::LOGIND_FILE), Action::LidSwitch));
+        let hp = SETTINGS.iter().find(|s| s.key == "on_hotplug").unwrap();
+        v.push(Step {
+            danger: Some("While armed, plugging in any USB device (also a mouse or a phone to charge) powers the machine off.".into()),
+            ..step("on_hotplug", "Hardening", format!("Trigger on a device plugged in while armed (now {})", c.trigger.on_hotplug), State::Info,
+                format!("{}\nCovers keystroke-injection sticks and DMA devices on free USB, Thunderbolt and PCIe ports. The IOMMU and Thunderbolt findings above show whether DMA is blocked anyway.", hp.explain),
+                "trigger.on_hotplug = true", Action::SetTo(hp, (!c.trigger.on_hotplug).to_string()))
+        });
+        let red = SETTINGS.iter().find(|s| s.key == "red_mode").unwrap();
+        v.push(Step {
+            danger: Some(if c.system.red_mode {
+                "Turns red mode off: a missing dongle at boot only refuses to arm again.".into()
+            } else {
+                "RED MODE: from the next start of panicord every failed arming wipes the keys and powers the machine off, also when the dongle is missing at boot. To get the machine back without the dongle: at the boot menu add systemd.mask=panicord.service to the kernel command line.".into()
+            }),
+            ..step("red_mode", "Hardening", format!("Red mode: every failed arming triggers (now {})", if c.system.red_mode { "on" } else { "off" }), State::Info,
+                "Without red mode only failures that point to an attack trigger: a dongle that does not authenticate, a refused record check (powered up elsewhere, sessions not from this host, tamper), a refusal by the dongle, motion or a fault while arming, a link error after the handshake. A missing or unready dongle and configuration errors only refuse. With red mode these trigger too.",
+                "system.red_mode = true", Action::SetTo(red, (!c.system.red_mode).to_string()))
+        });
     }
 
     // Service
@@ -400,6 +426,24 @@ pub fn run(s: &Step, env: &Env, f: &Facts, io: &mut Io) -> Result<String, String
             }
             fs::write(env.path("/proc/sys/kernel/sysrq"), v.to_string()).map_err(|e| format!("applying it now: {e}"))?;
             Ok(format!("kernel.sysrq = {v}, active now and after every boot"))
+        }
+        Action::LidSwitch => {
+            let c = edit::lid_change(&env.root);
+            let changed = io.apply(&c)?;
+            let mut out = vec![if changed { format!("{} written", c.path.display()) } else { "logind drop-in unchanged".into() }];
+            if f.config.as_ref().is_some_and(|c| !c.system.inhibit_suspend) {
+                let s = SETTINGS.iter().find(|s| s.key == "inhibit_suspend").unwrap();
+                if set_value(env, io, s, "true")? {
+                    out.push("system.inhibit_suspend = true (restart panicord)".into());
+                }
+            }
+            if env.live {
+                match run_cmd(io, &["systemctl".into(), "kill".into(), "-s".into(), "HUP".into(), "systemd-logind".into()]) {
+                    Ok(_) => out.push("logind reloaded".into()),
+                    Err(e) => out.push(format!("reload logind yourself or reboot ({e})")),
+                }
+            }
+            Ok(out.join("; "))
         }
         Action::Tune => tune(env, io),
         Action::Calibrate => {

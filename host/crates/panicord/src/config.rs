@@ -53,11 +53,31 @@ pub struct Link {
     /// Epoch key challenge while armed (PLAN.md C17): interval and answer time.
     pub challenge_interval_ms: u32,
     pub challenge_timeout_ms: u32,
+    /// Telemetry may lag behind the device clock by at most this (0 = off, PLAN.md C34): a
+    /// relay that buffers frames makes the lag grow.
+    pub max_lag_ms: u32,
+    /// The USB path of the dongle against the one pinned at enrolment: off, warn or refuse.
+    pub topology: Topology,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Topology {
+    Off,
+    Warn,
+    Refuse,
 }
 
 impl Default for Link {
     fn default() -> Self {
-        Self { timeout_ms: 300, handshake_timeout_ms: 5000, challenge_interval_ms: 5000, challenge_timeout_ms: 2000 }
+        Self {
+            timeout_ms: 300,
+            handshake_timeout_ms: 5000,
+            challenge_interval_ms: 5000,
+            challenge_timeout_ms: 2000,
+            max_lag_ms: 1000,
+            topology: Topology::Warn,
+        }
     }
 }
 
@@ -76,6 +96,13 @@ pub struct Detection {
     pub sensor_timeout_ms: u32,
     /// Magnetic field change against the baseline, 0.01 µT (0 = off).
     pub mag_delta_cut: u32,
+    /// Host only (PLAN.md C34): plausible magnetic field strength in µT, checked at the end
+    /// of the baseline and while armed (0 = that bound off). Earth: about 25..65 µT.
+    pub mag_min_ut: u32,
+    pub mag_max_ut: u32,
+    /// Host only: magnetometer or linear acceleration unchanged this long = frozen sensor
+    /// (0 = off; the tuning's rest phase measures the location and proposes a value).
+    pub frozen_ms: u32,
 }
 
 impl Default for Detection {
@@ -91,6 +118,9 @@ impl Default for Detection {
             baseline_samples: 50,
             sensor_timeout_ms: 200,
             mag_delta_cut: 1000,
+            mag_min_ut: 15,
+            mag_max_ut: 150,
+            frozen_ms: 0,
         }
     }
 }
@@ -156,6 +186,9 @@ pub struct Trigger {
     pub rescan_ms: u32,
     /// Empty the page cache after the wipe, before the power-off (bounded by power_off_ms).
     pub drop_cache: DropCache,
+    /// A new USB, Thunderbolt or PCI device while armed triggers (PLAN.md C34; off by
+    /// default: plugging in a mouse powers the machine off).
+    pub on_hotplug: bool,
 }
 
 impl Default for Trigger {
@@ -168,6 +201,7 @@ impl Default for Trigger {
             retry_ms: 700,
             rescan_ms: 1000,
             drop_cache: DropCache::Auto,
+            on_hotplug: false,
         }
     }
 }
@@ -177,6 +211,9 @@ impl Default for Trigger {
 pub struct System {
     /// Hold a systemd-logind block inhibitor for sleep while armed.
     pub inhibit_suspend: bool,
+    /// Red mode (PLAN.md C34): every failed arming triggers, also "no dongle" at boot.
+    /// Recovery: boot with `systemd.mask=panicord.service`.
+    pub red_mode: bool,
     /// mlockall(); failing to lock is fatal unless dry_run.
     pub mlock: bool,
     /// Per-boot directory for the armed marker (guard.rs).
@@ -196,6 +233,7 @@ impl Default for System {
     fn default() -> Self {
         Self {
             inhibit_suspend: false,
+            red_mode: false,
             mlock: true,
             state_dir: "/run/panicor".into(),
             watchdog: None,
@@ -241,6 +279,16 @@ impl Config {
                 "link.timeout_ms must be between two frame periods ({} ms) and 10000",
                 2 * period_ms.max(5)
             ));
+        }
+        let d = &self.detection;
+        if (d.mag_max_ut > 0 && d.mag_min_ut >= d.mag_max_ut) || d.mag_max_ut > 5000 {
+            return Err("detection.mag_min_ut must be below detection.mag_max_ut (at most 5000 µT)".into());
+        }
+        if d.frozen_ms > 0 && (d.frozen_ms < 4 * period_ms.max(5) || d.frozen_ms > 60_000) {
+            return Err(format!("detection.frozen_ms must be 0 or between four frame periods ({} ms) and 60000", 4 * period_ms.max(5)));
+        }
+        if self.link.max_lag_ms > 0 && (self.link.max_lag_ms < self.link.timeout_ms || self.link.max_lag_ms > 60_000) {
+            return Err("link.max_lag_ms must be 0 or between link.timeout_ms and 60000".into());
         }
         if !(500..=60_000).contains(&self.link.handshake_timeout_ms) {
             return Err("link.handshake_timeout_ms must be 500..=60000".into());
