@@ -48,6 +48,8 @@ defaults() {
     esac
     # board last: it overrides the mode (devkit: no eFuse tamper marker)
     [ "$PANICOR_BOARD" = devkit ] && d="$d;sdkconfig.defaults.devkit"
+    # diagnosis builds, e.g. PANICOR_EXTRA_DEFAULTS=sdkconfig.defaults.usbdiag (last: wins)
+    [ -n "${PANICOR_EXTRA_DEFAULTS:-}" ] && d="$d;$PANICOR_EXTRA_DEFAULTS"
     echo "$d"
 }
 

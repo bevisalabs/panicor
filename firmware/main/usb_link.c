@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "driver/usb_serial_jtag.h"
+#include "hal/usb_serial_jtag_ll.h"
 #include "esp_check.h"
 #include "esp_log.h"
 #include "freertos/stream_buffer.h"
@@ -41,6 +42,27 @@ static atomic_bool s_hangup;
 static atomic_bool s_woken;
 static atomic_bool s_overflow;
 
+#if CONFIG_PANICOR_USB_DIAG
+static atomic_uint s_rx_bytes, s_tx_bytes, s_tx_fail;
+
+/* Every 5 s, and on every connection change: what the USB path looks like from inside. */
+static void diag(bool c, bool changed)
+{
+    static TickType_t next;
+    TickType_t now = xTaskGetTickCount();
+    if (!changed && (int32_t)(now - next) < 0) {
+        return;
+    }
+    next = now + pdMS_TO_TICKS(5000);
+    ESP_LOGW(TAG, "diag%s: sof=%d link=%d rx=%u tx=%u txfail=%u stream=%u hangup=%d ovf=%d rxfifo=%d txwr=%d raw=0x%lx ena=0x%lx",
+             changed ? " (change)" : "", c, atomic_load(&s_connected), atomic_load(&s_rx_bytes),
+             atomic_load(&s_tx_bytes), atomic_load(&s_tx_fail), (unsigned)xStreamBufferBytesAvailable(s_rx),
+             atomic_load(&s_hangup), atomic_load(&s_overflow), usb_serial_jtag_ll_rxfifo_data_available(),
+             usb_serial_jtag_ll_txfifo_writable(), (unsigned long)usb_serial_jtag_ll_get_intraw_mask(),
+             (unsigned long)usb_serial_jtag_ll_get_intr_ena_status());
+}
+#endif
+
 static pc_link_rx_t s_parser;
 static pc_frame_t s_frame;
 
@@ -52,6 +74,11 @@ static void rx_task(void *arg)
     for (;;) {
         int n = usb_serial_jtag_read_bytes(buf, sizeof(buf), pdMS_TO_TICKS(RX_POLL_MS));
         bool notify = false;
+#if CONFIG_PANICOR_USB_DIAG
+        if (n > 0) {
+            atomic_fetch_add(&s_rx_bytes, (unsigned)n);
+        }
+#endif
         if (n > 0) {
             /* Wait for room instead of dropping: meanwhile the USB FIFO fills and the
              * hardware NAKs the host, so a busy consumer (a flash erase during an update)
@@ -65,6 +92,11 @@ static void rx_task(void *arg)
         static TickType_t gone_since;
         static bool gone;
         bool c = usb_serial_jtag_is_connected();
+#if CONFIG_PANICOR_USB_DIAG
+        static bool last_c;
+        diag(c, c != last_c);
+        last_c = c;
+#endif
         if (c) {
             gone = false;
         } else if (!gone) {
@@ -185,6 +217,13 @@ esp_err_t usb_link_send(uint8_t kind, const uint8_t *payload, size_t len, TickTy
         if (w > 0) {
             off += (size_t)w;
         }
+#if CONFIG_PANICOR_USB_DIAG
+        if (w > 0) {
+            atomic_fetch_add(&s_tx_bytes, (unsigned)w);
+        } else {
+            atomic_fetch_add(&s_tx_fail, 1);
+        }
+#endif
     }
     return ESP_OK;
 }

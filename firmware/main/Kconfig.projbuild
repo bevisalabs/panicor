@@ -50,6 +50,16 @@ menu "panicor"
         range 20 5000
         default 200
 
+    config PANICOR_USB_DIAG
+        bool "USB link diagnosis on the console (warnings)"
+        default n
+        help
+            Diagnosis builds only (PLAN.md C35: the dongle goes deaf after a warm host
+            reboot): every connect/disconnect the firmware sees, and every 5 s the byte
+            counters, the stream buffer and the USB-Serial-JTAG FIFO and interrupt state, as
+            warnings on UART0 (and to the host in sessions). Build with
+            PANICOR_EXTRA_DEFAULTS=sdkconfig.defaults.usbdiag.
+
     config PANICOR_SWITCH_GPIO
         int "Switch loop GPIO (-1: none)"
         depends on IDF_TARGET_ESP32H2

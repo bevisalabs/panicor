@@ -1,0 +1,2 @@
+# Diagnosis build (secure.sh with PANICOR_EXTRA_DEFAULTS=sdkconfig.defaults.usbdiag)
+CONFIG_PANICOR_USB_DIAG=y
