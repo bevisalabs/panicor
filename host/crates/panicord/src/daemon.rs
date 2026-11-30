@@ -433,23 +433,14 @@ fn run_inner(
     // Coordinated reboot/power-off: the button and panicorctl announce, systemd confirms.
     let power_key = deps.power_key
         && match crate::powerkey::watch({
-            let (coord, armed, trigger) = (coord.clone(), armed.clone(), trigger.clone());
-            move |press| {
-                if !armed.load(Ordering::SeqCst) {
-                    return;
-                }
-                match press {
-                    crate::powerkey::Press::Short => {
-                        log::warn("power button while armed: coordinated power-off");
-                        coord.announce(crate::ctl::Kind::Poweroff);
-                        let _ = crate::ctl::start_shutdown(crate::ctl::Kind::Poweroff).stdin(std::process::Stdio::null()).spawn();
-                    }
-                    // Someone holds the button to cut the power (the controller does after
-                    // ~4 s, the keys still in RAM): wipe and power off first (PLAN.md C36).
-                    crate::powerkey::Press::Held => {
-                        log::warn("power button held while armed: triggering");
-                        trigger.fire(Reason::PowerKeyHeld);
-                    }
+            let (armed, trigger) = (armed.clone(), trigger.clone());
+            move || {
+                // Every press while armed (C37): a tap and a hold look the same on ACPI
+                // buttons, and a hold cuts the power with the keys in RAM. The coordinated
+                // power-off is panicorctl's.
+                if armed.load(Ordering::SeqCst) {
+                    log::warn("power button pressed while armed: triggering");
+                    trigger.fire(Reason::PowerKey);
                 }
             }
         }) {

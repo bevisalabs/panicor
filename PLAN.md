@@ -1454,6 +1454,23 @@ flowchart LR
        systemd-suspend.service directly is caught by the sleep hook, the trigger runs 12 ms
        before the suspend entry (rows 31-32).
 
+- [ ] C37. **The power button always triggers while armed; the dongle's USB identity**
+  (requested 2026-11-30). The ThinkPad's ACPI button hides a hold (C36), so a long press could
+  cut the power during a coordinated shutdown with the keys in RAM. Decided by the user: every
+  press while armed triggers; the coordinated power-off is only `panicorctl poweroff/reboot`
+  (root, e.g. over an authenticated SSH session).
+  - Steps:
+    1. [x] powerkey: trigger on the press (value 1); the short/held tracker goes again.
+    2. [x] Docs (README, hardening.md, test-machine.md), tests.
+    3. [x] Evaluate: can the dongle present itself as "panicor" (VID 0x0906, PID 0x3010, user
+       2026-11-30) with its firmware version instead of Espressif's "USB JTAG/serial debug
+       unit"? Not on the ESP32-H2 or C5: the USB Serial/JTAG controller is fixed-function
+       hardware (ESP-IDF docs), descriptors in silicon, no USB OTG on either chip. Options: a
+       USB-UART bridge with programmable descriptors (e.g. CP2102N, FT230X) and the link over
+       UART; a chip with USB OTG and an ECDSA peripheral (ESP32-P4: too large); host side
+       only: udev properties (ID_VENDOR/ID_MODEL "panicor", the by-id name). Decision open.
+  - Open: Ctrl-Alt-Del while armed (a keyboard is physical access too): trigger as well?
+
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
       (check-in within an interval while armed, warning, grace period, then coordinated
