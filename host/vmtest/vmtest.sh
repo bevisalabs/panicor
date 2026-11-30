@@ -167,7 +167,7 @@ if [ "$real" = --control ]; then
 fi
 
 step "enrol"
-if sud "panicor-provision init --dir /etc/panicor && panicor-provision enroll --dir /etc/panicor --port /dev/panicor --burn-ecdsa-key > /root/enroll.txt 2>&1; rc=\$?; tail -3 /root/enroll.txt; exit \$rc" 120; then
+if sud "panicor-provision init --dir /etc/panicor --role dev && panicor-provision enroll --dir /etc/panicor --port /dev/panicor --burn-ecdsa-key > /root/enroll.txt 2>&1; rc=\$?; tail -3 /root/enroll.txt; exit \$rc" 120; then
     ok "enroll over /dev/panicor"
 else
     bad "enroll"; sud "cat /root/enroll.txt" 30
