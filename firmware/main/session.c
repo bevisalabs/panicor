@@ -241,9 +241,6 @@ static int write_all(tls_t *t, const uint8_t *b, size_t n)
     return 0;
 }
 
-/* Read until the first message arrived (CONFIG or UPDATE_BEGIN) or the deadline passed;
- * nothing else is accepted first, and nothing may follow it in the same read (the host
- * waits for STATUS / UPDATE_ACK). */
 /* The next host message. A session takes only CONFIG; the update mode (docs/protocol.md
  * "Update mode", frozen) UPDATE_QUERY, UPDATE_CONFIRM and UPDATE_BEGIN. */
 static int read_first(tls_t *t, pc_host_msg_t *m, pc_msg_rx_result_t *kind, bool update_mode)
@@ -423,11 +420,14 @@ static int handle_host_data(pc_msg_rx_t *rx, const uint8_t *b, size_t n)
         size_t used;
         pc_host_msg_t m;
         pc_msg_rx_result_t res = pc_msg_rx_push(rx, b, n, &used, &m);
-        if (res == PC_MSG_RX_ERROR || res == PC_MSG_RX_CONFIG) {
+        /* Only CHALLENGE (one at a time); anything else - a second CONFIG, an update message,
+         * garbage - ends the session. */
+        if (res == PC_MSG_RX_CHALLENGE) {
+            if (!challenge_submit(m.challenge)) {
+                return MBEDTLS_ERR_SSL_UNEXPECTED_MESSAGE;
+            }
+        } else if (res != PC_MSG_RX_MORE) {
             return MBEDTLS_ERR_SSL_UNEXPECTED_MESSAGE;
-        }
-        if (res == PC_MSG_RX_CHALLENGE && !challenge_submit(m.challenge)) {
-            return MBEDTLS_ERR_SSL_UNEXPECTED_MESSAGE; /* one at a time */
         }
         b += used;
         n -= used;
@@ -497,12 +497,11 @@ static int serve_update_mode(tls_t *t, bool *updated)
     }
 }
 
-static int serve(tls_t *t, bool *updated)
+static int serve(tls_t *t)
 {
     static pc_host_msg_t first;
     pc_msg_rx_result_t kind;
     int r = read_first(t, &first, &kind, false);
-    (void)updated;
     if (r != 0) {
         return r;
     }
@@ -616,7 +615,7 @@ static bool run(bool update_mode)
                 r = serve_update_mode(&t, &updated);
             } else {
                 challenge_begin(&t.key);
-                r = serve(&t, &updated);
+                r = serve(&t);
                 challenge_end();
             }
         }

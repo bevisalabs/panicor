@@ -229,9 +229,9 @@ esp_err_t sensor_init(void (*on_latch)(void))
     ESP_RETURN_ON_ERROR(bno08x_create(&pins, &s_bno), TAG, "bno08x");
     BaseType_t ok = xTaskCreate(sensor_task, "sensor", 4096, NULL, 6, &s_task);
     ESP_RETURN_ON_FALSE(ok == pdPASS, ESP_ERR_NO_MEM, TAG, "task");
-    /* Without NRST the sensor runs from power-up on: put it to sleep until a session. The
-     * first contact with the BNO08x, so its result is the boot self-check's sensor check. */
-    return sensor_stop();
+    /* Without NRST the sensor runs from power-up on: the caller puts it to sleep
+     * (sensor_stop) until a session. */
+    return ESP_OK;
 }
 
 /* Worst case of START: draining the old reports (64 x 20 ms), the reset command (0.2 s), the

@@ -1,6 +1,9 @@
 /* panicor firmware: link dispatcher (docs/protocol.md section 1).
  *
- * Tasks: TinyUSB (driver), link (this file + session.c + provision.c), sensor (sensor.c). */
+ * Tasks: usb_rx (usb_link.c, USB-Serial-JTAG into a stream buffer), link (this file +
+ * session.c + provision.c + update_ota.c), sensor (sensor.c, BNO08x over SPI), signer
+ * (challenge.c, epoch-key challenges), tamper (tamper.c, mesh check); the esp_timer task
+ * runs the update's rollback timer. */
 #include <string.h>
 
 #include "board.h"
@@ -165,7 +168,17 @@ void app_main(void)
         /* Power-ups since COMMIT: the host refuses a device that was powered elsewhere. */
         /* Never inside the log macro: below the log level ESP_LOGI is compiled out, arguments
          * included (release builds log warnings only), and the boot would not be counted. */
-        uint32_t boot = store_counter_inc(STORE_CNT_BOOT);
+        uint32_t boot = 0;
+        for (int i = 0; i < 3 && boot == 0; i++) {
+            boot = store_counter_inc(STORE_CNT_BOOT);
+        }
+        if (boot == 0) {
+            /* An uncounted power-up is what the host's boot check must never miss: no session
+             * without it. A device whose NVS takes no write could not count a session either;
+             * the reset reason reaches the host's log at the next boot. */
+            ESP_LOGE(TAG, "boot counter not stored: restarting");
+            esp_restart();
+        }
         ESP_LOGI(TAG, "boot %lu of this epoch", (unsigned long)boot);
     }
     esp_err_t ks = ks_init();
@@ -174,10 +187,18 @@ void app_main(void)
          * works so the problem is visible from the host. */
         ESP_LOGE(TAG, "keystore unavailable: %s", esp_err_to_name(ks));
     }
-    esp_err_t sens = sensor_init(session_notify_latch);
-    /* A freshly updated image must prove itself (PLAN.md C29): a failed self-check rolls back. */
-    update_boot_check(ks == ESP_OK && sens == ESP_OK);
-    ESP_ERROR_CHECK(sens);
+    ESP_ERROR_CHECK(sensor_init(session_notify_latch));
+    /* Put the sensor to sleep until a session: the first exchange with it. */
+    esp_err_t sens = sensor_stop();
+    if (sens != ESP_OK) {
+        ESP_LOGE(TAG, "sensor does not answer: %s", esp_err_to_name(sens));
+    }
+    /* A freshly updated image must prove itself (PLAN.md C29): a failed self-check rolls back.
+     * It checks what a session needs: the identity key (and, once committed, its public key)
+     * and an answering sensor. */
+    uint8_t pub[KS_PUBKEY_LEN];
+    bool key_ok = ks == ESP_OK && (!store_committed() || (ks_has_key() && ks_public_key(pub) == ESP_OK));
+    update_boot_check(key_ok && sens == ESP_OK);
     ESP_ERROR_CHECK(challenge_init());
     /* Before the link starts: a tampered device must never answer a session with OK. */
     tamper_init();

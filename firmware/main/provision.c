@@ -76,10 +76,15 @@ static uint8_t check_commit(void)
     } else if (epoch_self_issue_identity() != ESP_OK) {
         return PROV_INTERNAL;
     }
-    if (epoch_create() != ESP_OK) {
-        return PROV_INTERNAL;
+    if (epoch_create() == ESP_OK && store_set_committed() == ESP_OK) {
+        return PROV_OK;
     }
-    return store_set_committed() == ESP_OK ? PROV_OK : PROV_INTERNAL;
+    /* A self-issued certificate is stored without its CA: left behind, every retry would see
+     * "certificate without CA" (WRONG_STATE) and the device could never be committed again. */
+    if (!have_ca && store_erase_blob(STORE_CERT) != ESP_OK) {
+        ESP_LOGE(TAG, "COMMIT failed and its self-issued certificate could not be removed");
+    }
+    return PROV_INTERNAL;
 }
 
 static uint8_t dispatch(uint8_t cmd, const uint8_t *d, size_t n, uint8_t *out, size_t *out_len)

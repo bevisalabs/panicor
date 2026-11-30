@@ -81,11 +81,11 @@ uint32_t usb_link_errors(void)
 usb_link_result_t usb_link_recv(TickType_t deadline, const pc_frame_t **frame)
 {
     for (;;) {
-        uint8_t buf[256];
+        uint8_t c;
         ssize_t n;
         /* One byte at a time through the parser; unread input stays in the pty. */
-        while ((n = read(s_master, buf, 1)) == 1) {
-            if (pc_link_rx_byte(&s_parser, &s_frame, buf[0])) {
+        while ((n = read(s_master, &c, 1)) == 1) {
+            if (pc_link_rx_byte(&s_parser, &s_frame, c)) {
                 *frame = &s_frame;
                 return USB_LINK_FRAME;
             }

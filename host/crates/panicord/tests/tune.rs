@@ -135,8 +135,10 @@ fn line_mode_records_phases_and_proposes() {
     let cmds = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(1500));
         tx.send("d".to_string()).unwrap();
-        std::thread::sleep(Duration::from_millis(1500));
-        tx.send("y".to_string()).unwrap(); // the adopt question comes after the run
+        // the adopt question comes after the 3 s run: answered well after it (at exactly 3 s
+        // the run itself could take the "y" as a command, and the question would wait 600 s)
+        std::thread::sleep(Duration::from_millis(3000));
+        tx.send("y".to_string()).unwrap();
         tx
     });
     let mut out = Vec::new();

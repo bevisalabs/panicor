@@ -57,11 +57,6 @@ uint32_t update_bootloader_version(void)
                : 0;
 }
 
-static uint32_t running_bootloader_version(void)
-{
-    return update_bootloader_version();
-}
-
 static esp_timer_handle_t s_verify_timer;
 
 /* The lowest secure version an image may have: the eFuse with anti-rollback, otherwise the
@@ -107,9 +102,9 @@ static uint8_t begin(const pc_update_begin_t *b, bool bootloader)
         if (b->size == 0 || b->size > primary->size) {
             return PC_UPDATE_TOO_LARGE;
         }
-        if (b->secure_version < running_bootloader_version()) {
+        if (b->secure_version < update_bootloader_version()) {
             ESP_LOGW(TAG, "refused: bootloader version %lu < %lu", (unsigned long)b->secure_version,
-                     (unsigned long)running_bootloader_version());
+                     (unsigned long)update_bootloader_version());
             return PC_UPDATE_OLDER_VERSION;
         }
     } else {
@@ -185,7 +180,7 @@ static uint8_t install_bootloader(void)
 {
     esp_bootloader_desc_t desc;
     if (esp_ota_get_bootloader_description(s.part, &desc) != ESP_OK || desc.magic_byte != ESP_BOOTLOADER_DESC_MAGIC_BYTE ||
-        desc.version != s.secure_version || desc.version < running_bootloader_version()) {
+        desc.version != s.secure_version || desc.version < update_bootloader_version()) {
         ESP_LOGW(TAG, "bootloader rejected: version does not match UPDATE_BEGIN_BOOTLOADER");
         return PC_UPDATE_IMAGE_REJECTED;
     }
@@ -268,11 +263,20 @@ void update_reboot(void)
     esp_restart();
 }
 
+/* Returns only when there is nothing to roll back to (no other valid image, e.g. its slot
+ * was overwritten by a later update): this image is then the only one and stays. */
+static void roll_back(const char *why)
+{
+    ESP_LOGE(TAG, "%s: rolling back", why);
+    esp_err_t err = esp_ota_mark_app_invalid_rollback_and_reboot();
+    ESP_LOGE(TAG, "rollback impossible (%s): no other valid image, this one stays pending until a session confirms it",
+             esp_err_to_name(err));
+}
+
 static void verify_timeout(void *arg)
 {
     (void)arg;
-    ESP_LOGE(TAG, "updated image not confirmed by a session: rolling back");
-    esp_ota_mark_app_invalid_rollback_and_reboot();
+    roll_back("updated image not confirmed by a session");
 }
 
 static bool s_self_check_ok;
@@ -286,15 +290,14 @@ void update_boot_check(bool self_check_ok)
         return;
     }
     if (!self_check_ok) {
-        ESP_LOGE(TAG, "updated image failed its self-check: rolling back");
-        esp_ota_mark_app_invalid_rollback_and_reboot();
+        roll_back("updated image failed its self-check");
         return;
     }
     ESP_LOGW(TAG, "updated image pending verify: needs an accepted session within %d s", UPDATE_VERIFY_MS / 1000);
     const esp_timer_create_args_t a = {.callback = verify_timeout, .name = "update-verify"};
     if (esp_timer_create(&a, &s_verify_timer) != ESP_OK ||
         esp_timer_start_once(s_verify_timer, (uint64_t)UPDATE_VERIFY_MS * 1000) != ESP_OK) {
-        esp_ota_mark_app_invalid_rollback_and_reboot();
+        roll_back("no timer for the confirmation window");
     }
 }
 

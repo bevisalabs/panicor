@@ -64,13 +64,18 @@ static void latch(const char *why, bool new_event)
 #include "driver/gpio.h"
 #include "esp_random.h"
 #include "esp_rom_sys.h"
-#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "pc_mesh.h"
 
 /* Internal pulls are ~45 kOhm; the line plus pins is well under 100 pF. */
 #define SETTLE_US 10
 
-static esp_timer_handle_t s_timer;
+/* Its own task, not an esp_timer callback: latching writes NVS and eFuses, logs and waits for
+ * the sensor's lock, which must not hold up the esp_timer task (and with it every other timer,
+ * e.g. the update's rollback timer). Above the link task (5): the period holds under load. */
+#define MESH_TASK_PRIORITY 7
+#define MESH_TASK_STACK 4096
 
 static void io_drive(void *ctx, int level)
 {
@@ -103,12 +108,16 @@ static bool mesh_intact(void)
     return pc_mesh_verify(&s_io, esp_random(), esp_random());
 }
 
-static void on_timer(void *arg)
+static void mesh_task(void *arg)
 {
     (void)arg;
-    if (!mesh_intact()) {
-        latch("mesh open or shorted", true);
-        esp_timer_stop(s_timer);
+    TickType_t last = xTaskGetTickCount();
+    for (;;) {
+        vTaskDelayUntil(&last, pdMS_TO_TICKS(CONFIG_PANICOR_TAMPER_MESH_PERIOD_MS));
+        if (!mesh_intact()) {
+            latch("mesh open or shorted", true);
+            vTaskDelete(NULL);
+        }
     }
 }
 
@@ -132,10 +141,8 @@ void tamper_init(void)
         latch("mesh open or shorted at boot", true);
         return;
     }
-    const esp_timer_create_args_t args = {.callback = on_timer, .name = "tamper"};
-    if (esp_timer_create(&args, &s_timer) != ESP_OK ||
-        esp_timer_start_periodic(s_timer, (uint64_t)CONFIG_PANICOR_TAMPER_MESH_PERIOD_MS * 1000) != ESP_OK) {
-        latch("mesh timer failed", false);
+    if (xTaskCreate(mesh_task, "tamper", MESH_TASK_STACK, NULL, MESH_TASK_PRIORITY, NULL) != pdPASS) {
+        latch("mesh task failed", false);
         return;
     }
     ESP_LOGI(TAG, "mesh intact, checked every %d ms", CONFIG_PANICOR_TAMPER_MESH_PERIOD_MS);

@@ -11,9 +11,9 @@
 #include "esp_err.h"
 #include "pc_app.h"
 
-/* Create the task and put the sensor to sleep; the result is that of sensor_stop(), the
- * first exchange with the sensor. `on_latch` is called (from the sensor task) when
- * detection latches MOTION or SENSOR_FAULT. */
+/* Create the task (the sensor is not contacted yet: sensor_stop() puts it to sleep).
+ * `on_latch` is called (from the sensor task) when detection latches MOTION or
+ * SENSOR_FAULT. */
 esp_err_t sensor_init(void (*on_latch)(void));
 
 /* Start a detection run with `cfg` (already validated). Blocks until the sensor is

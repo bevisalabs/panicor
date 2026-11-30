@@ -1256,7 +1256,8 @@ flowchart LR
     - [x] L7. Enrolment: committed device without a record when the first session fails;
       simulator sleep in production code.
     - [x] L8. A lost UPDATE_CONFIRM ack makes the retry report "rolled back" for a confirmed
-      update.
+      update. Accepted only after this host sent the confirmation (`confirm_sent`): otherwise
+      the same picture is a rollback to an image of the same version (interop found it).
     - [x] L9. `send_update` does not refuse while an update is pending.
     - [x] L10. Decoders accept non-zero padding (STATUS, TELEMETRY, RESPONSE); LOG accepted
       in update mode.
@@ -1268,24 +1269,26 @@ flowchart LR
       duplicated update-session code, hand-parsed records, slot size twice).
     - [x] L15. Lenient record parse (booleans, duplicate keys); no lock between writers.
   - Firmware:
-    - [ ] F1. Tamper latch (NVS, eFuse, logging, sensor lock) runs in the esp_timer task.
-    - [ ] F2. A tamper event while the sensor is configured is lost.
-    - [ ] F3. Sensor command timeout shorter than the worst-case START; late completion
+    - [x] F1. Tamper latch (NVS, eFuse, logging, sensor lock) runs in the esp_timer task.
+    - [x] F2. A tamper event while the sensor is configured is lost.
+    - [x] F3. Sensor command timeout shorter than the worst-case START; late completion
       answers the next command; `s_cfg` written without the lock; `standby()` under the lock.
-    - [ ] F4. Self-issued identity: a failed COMMIT leaves the device stuck in WRONG_STATE.
-    - [ ] F5. `CONFIG_MBEDTLS_THREADING_C` not pinned (signer and link task share PSA);
+    - [x] F4. Self-issued identity: a failed COMMIT leaves the device stuck in WRONG_STATE.
+    - [x] F5. `CONFIG_MBEDTLS_THREADING_C` not pinned (signer and link task share PSA);
       stale build directories from ESP-IDF 5.5.6.
     - [ ] F6. App update accepted while the running image is still pending verify; failed
       rollback ignored. Host side done with L9 (no update over a pending one). **Decision for
       the user**: refusing BEGIN while pending changes the
       frozen update mode's behaviour (not its wire format).
-    - [ ] F7. `usb_link_reset`: `xStreamBufferReset` fails while the RX task is blocked.
-    - [ ] F8. The boot self-check proves nothing (keystore, sensor).
-    - [ ] F9. A failed boot counter increment goes unnoticed.
-    - [ ] F10. UPDATE_* messages inside a session are dropped silently (comment says "ends").
-    - [ ] F11. Dead code and stale comments (empty keystore component, ATECC backend id,
+    - [x] F7. `usb_link_reset`: `xStreamBufferReset` fails while the RX task is blocked.
+    - [x] F8. The boot self-check proves nothing (keystore, sensor).
+    - [x] F9. A failed boot counter increment goes unnoticed.
+    - [x] F10. UPDATE_* messages inside a session are dropped silently (comment says "ends").
+    - [x] F11. Dead code and stale comments (empty keystore component, ATECC backend id,
       TinyUSB, NRST, unused parameters).
-    - [ ] F12. Linux simulation: an asynchronous sensor start for F2/F3.
+    - [ ] F12. Linux simulation: an asynchronous sensor start for F2/F3. Not done: the linux
+      target replaces sensor.c by a stub, so a simulation there would test the stub. The
+      right test is sensor.c host-built against a fake bno08x driver (open).
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
       (check-in within an interval while armed, warning, grace period, then coordinated

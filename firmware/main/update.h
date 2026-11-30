@@ -27,9 +27,10 @@ uint32_t update_written(void);
 /* Reboot into the new image (after the session has said goodbye). Does not return. */
 void update_reboot(void);
 
-/* Start-up: a freshly updated image is "pending verify". `self_check_ok`: keystore and
- * sensor came up. A failed self-check rolls back at once; otherwise the image has
- * UPDATE_VERIFY_MS for its first accepted session, then it rolls back. */
+/* Start-up: a freshly updated image is "pending verify". `self_check_ok`: the identity key
+ * is usable (committed: its public key known) and the sensor answered. A failed self-check
+ * rolls back at once; otherwise the image has UPDATE_VERIFY_MS for its first accepted
+ * session, then it rolls back. */
 #define UPDATE_VERIFY_MS 60000
 void update_boot_check(bool self_check_ok);
 /* An accepted session: a pending image is good (with anti-rollback this burns the image's

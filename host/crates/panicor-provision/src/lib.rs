@@ -665,6 +665,10 @@ pub fn image_info(img: &[u8]) -> Result<ImageInfo, String> {
     })
 }
 
+/// The start of `confirm_update`'s error when UPDATE_CONFIRM went out but no answer came back:
+/// retry with `confirm_sent`.
+pub const CONFIRM_UNANSWERED: &str = "UPDATE_CONFIRM sent, no answer";
+
 /// After an update: exactly one boot more, no tamper event, no session this host did not
 /// record. Returns the dongle's counters to accept.
 fn explained_by_one_boot(record: &Record, st: &panicor_proto::app::UpdateState, what: &str) -> Result<DeviceCounters, String> {
@@ -917,6 +921,7 @@ pub fn confirm_update<F: Read + Write + AsRawFd>(
     identity: &[u8; 32],
     io: Framed<F>,
     version: &str,
+    confirm_sent: bool,
 ) -> Result<Record, String> {
     use panicor_proto::app::update as u;
     let (mut record, mut s) = open_update(dir, record_dir, identity, io)?;
@@ -924,9 +929,11 @@ pub fn confirm_update<F: Read + Write + AsRawFd>(
     let counters = explained_by_one_boot(&record, &st, "the update")?;
     let before = record.boot_count;
     let chain = record.chain;
-    // Confirmed already, only the answer was lost (a retry after a broken UPDATE_ACK): the
-    // dongle runs `version` without a pending image and no boot since.
-    if !st.pending && st.version == version {
+    // Confirmed already, only the answer was lost: this host sent UPDATE_CONFIRM before
+    // (`confirm_sent`, the retry after a missing UPDATE_ACK) and the dongle runs `version`
+    // without a pending image and no boot since. Without that, the same picture is a rollback
+    // to an image of the same version.
+    if confirm_sent && !st.pending && st.version == version {
         s.close();
         record.accept(&counters, chain);
         record.store(record_dir)?;
@@ -946,8 +953,8 @@ pub fn confirm_update<F: Read + Write + AsRawFd>(
             if st.pending { "pending" } else { "confirmed earlier" }
         ));
     }
-    s.send(&Message::UpdateConfirm).map_err(|e| e.to_string())?;
-    match s.recv(Instant::now() + TIMEOUT).map_err(|e| e.to_string())? {
+    s.send(&Message::UpdateConfirm).map_err(|e| format!("{CONFIRM_UNANSWERED}: {e}"))?;
+    match s.recv(Instant::now() + TIMEOUT).map_err(|e| format!("{CONFIRM_UNANSWERED}: {e}"))? {
         Message::UpdateAck { stage, status: u::OK, .. } if stage == u::STAGE_CONFIRM => {}
         Message::UpdateAck { stage, status, .. } if stage == u::STAGE_CONFIRM => {
             return Err(format!("the device did not confirm: {}", u::describe(status)));

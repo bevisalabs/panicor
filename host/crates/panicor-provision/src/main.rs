@@ -232,10 +232,12 @@ fn run(a: Args) -> Result<(), String> {
             // the device reboots: its USB port goes away and comes back
             std::thread::sleep(std::time::Duration::from_secs(2));
             let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let mut confirm_sent = false;
             let r = loop {
                 std::thread::sleep(std::time::Duration::from_millis(500));
-                match open(&port).and_then(|io| confirm_update(&dir, &a.record_dir, &identity, io, &info.version)) {
+                match open(&port).and_then(|io| confirm_update(&dir, &a.record_dir, &identity, io, &info.version, confirm_sent)) {
                     Ok(r) => break r,
+                    Err(e) if e.starts_with(panicor_provision::CONFIRM_UNANSWERED) => confirm_sent = true,
                     Err(e) if std::time::Instant::now() >= end => {
                         return Err(format!("{e} (the device rolls the update back unless a session confirms it within 60 s)"))
                     }

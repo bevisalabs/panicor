@@ -100,7 +100,18 @@ esp_err_t usb_link_init(TaskHandle_t consumer)
 
 void usb_link_reset(void)
 {
-    xStreamBufferReset(s_rx);
+    /* Not xStreamBufferReset(): it fails while the RX task is blocked sending into a full
+     * buffer, and the previous mode's bytes would survive. Reading always works; bounded, a
+     * host that keeps sending must not hold the reset. What the RX task still had in hand
+     * arrives after this, and the parser resynchronises on it. */
+    uint8_t sink[256];
+    for (size_t drained = 0; drained < 4 * RX_STREAM_SIZE;) {
+        size_t n = xStreamBufferReceive(s_rx, sink, sizeof(sink), 0);
+        if (n == 0) {
+            break;
+        }
+        drained += n;
+    }
     pc_link_rx_init(&s_parser);
     atomic_store(&s_hangup, false);
     atomic_store(&s_woken, false);
