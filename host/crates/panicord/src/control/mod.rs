@@ -3,6 +3,7 @@
 pub mod edit;
 pub mod estimate;
 pub mod facts;
+pub mod machine;
 pub mod settings;
 pub mod steps;
 pub mod term;

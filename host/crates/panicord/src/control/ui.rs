@@ -20,6 +20,22 @@ struct Ui {
     typing: bool,
     msg: String,
     color: bool,
+    /// Expert level (docs/control-concept.md §5); remembered in control.toml.
+    expert: bool,
+    /// Where the preference is kept (control.toml under the system root).
+    prefs: std::path::PathBuf,
+}
+
+/// UI preferences only, never security settings (docs/control-concept.md §2).
+const PREFS: &str = "/etc/panicor/control.toml";
+
+pub fn expert_level(env: &Env) -> bool {
+    env.read(PREFS).is_some_and(|t| t.lines().any(|l| l.split('#').next().unwrap_or("").replace(' ', "") == "level=\"expert\""))
+}
+
+pub fn set_expert_level(path: &std::path::Path, on: bool) -> Result<(), String> {
+    let text = format!("# panicorctl preferences (UI only)\nlevel = \"{}\"\n", if on { "expert" } else { "standard" });
+    super::edit::write_atomic(path, &text, 0o600)
 }
 
 const GREEN: &str = "\x1b[32m";
@@ -64,7 +80,7 @@ impl Ui {
         let facts = facts::gather(env);
         let steps = steps::build(&facts, env);
         let color = std::env::var_os("NO_COLOR").is_none();
-        Self { facts, steps, sec: 0, sel: 0, on_steps: false, scroll: 0, search: None, typing: false, msg: String::new(), color }
+        Self { facts, steps, sec: 0, sel: 0, on_steps: false, scroll: 0, search: None, typing: false, msg: String::new(), color, expert: expert_level(env), prefs: env.path(PREFS) }
     }
 
     fn refresh(&mut self, env: &Env) {
@@ -85,7 +101,7 @@ impl Ui {
             return (0..self.steps.len())
                 .filter(|&i| {
                     let s = &self.steps[i];
-                    s.title.to_lowercase().contains(&q) || s.explain.to_lowercase().contains(&q) || s.key.contains(&q)
+                    (self.expert || !s.expert) && (s.title.to_lowercase().contains(&q) || s.explain.to_lowercase().contains(&q) || s.key.contains(&q))
                 })
                 .collect();
         }
@@ -100,12 +116,20 @@ impl Ui {
             }
             return v;
         }
-        (0..self.steps.len()).filter(|&i| self.steps[i].section == name).collect()
+        (0..self.steps.len()).filter(|&i| self.steps[i].section == name && (self.expert || !self.steps[i].expert)).collect()
     }
 
     fn header(&self) -> String {
         let h = &self.facts.header;
-        let mut s = format!(" panicor {} · {} · panicord: {} · Secure Boot {} · lockdown {}", h.version, h.host, h.daemon, h.secure_boot, h.lockdown);
+        let mut s = format!(
+            " panicor {} · {} · panicord: {} · Secure Boot {} · lockdown {} · {}",
+            h.version,
+            h.host,
+            h.daemon,
+            h.secure_boot,
+            h.lockdown,
+            if self.expert { "Expert" } else { "Standard" }
+        );
         if !h.reboot_needed.is_empty() {
             s += &format!(" · reboot needed ({})", h.reboot_needed.len());
         }
@@ -266,7 +290,17 @@ impl Ui {
                 self.typing = true;
                 self.search = Some(String::new());
             }
-            Key::Char('?') => self.msg = "Enter runs a step (it asks before changing anything) · [x] done [ ] open [-] blocked [!] needs a reboot · » recommended".into(),
+            Key::Char('?') => self.msg = "Enter runs a step (it asks before changing anything) · x Standard/Expert · [x] done [ ] open [-] blocked [!] needs a reboot · » recommended".into(),
+            Key::Char('x') => {
+                self.expert = !self.expert;
+                self.sel = 0;
+                self.scroll = 0;
+                let level = if self.expert { "Expert" } else { "Standard" };
+                self.msg = match set_expert_level(&self.prefs, self.expert) {
+                    Ok(()) => format!("{level} level"),
+                    Err(e) => format!("{level} level (not remembered: {e})"),
+                };
+            }
             Key::Up | Key::Char('k') => {
                 if self.on_steps {
                     self.sel = self.sel.saturating_sub(1);
@@ -360,10 +394,12 @@ fn full_screen(env: &Env) -> io::Result<()> {
 pub fn lines(env: &Env, input: &mut ChanInput, out: &mut dyn Write) -> io::Result<()> {
     loop {
         let f = facts::gather(env);
+        let expert = expert_level(env);
+        // Standard hides the Expert steps (numbers and keys stay those of the full list)
         let st = steps::build(&f, env);
-        writeln!(out, "\n{}", facts::text(&f).lines().next().unwrap_or(""))?;
+        writeln!(out, "\n{} · {}", facts::text(&f).lines().next().unwrap_or(""), if expert { "Expert" } else { "Standard" })?;
         let mut cur = "";
-        for (n, s) in st.iter().enumerate() {
+        for (n, s) in st.iter().enumerate().filter(|(_, s)| expert || !s.expert) {
             if s.section != cur {
                 cur = s.section;
                 writeln!(out, "{cur}")?;
@@ -377,7 +413,7 @@ pub fn lines(env: &Env, input: &mut ChanInput, out: &mut dyn Write) -> io::Resul
         if let Some(r) = steps::recommended(&st) {
             writeln!(out, "Recommended: {} [{}]", r.title, r.key)?;
         }
-        write!(out, "Number or [key] (s = status, q = quit): ")?;
+        write!(out, "Number or [key] (s = status, x = Standard/Expert, q = quit): ")?;
         out.flush()?;
         let mut l = String::new();
         if input.read_line(&mut l)? == 0 {
@@ -389,6 +425,13 @@ pub fn lines(env: &Env, input: &mut ChanInput, out: &mut dyn Write) -> io::Resul
             "" => continue,
             "s" => {
                 writeln!(out, "{}", facts::text(&f))?;
+                continue;
+            }
+            "x" => {
+                match set_expert_level(&env.path(PREFS), !expert) {
+                    Ok(()) => writeln!(out, "{} level", if expert { "Standard" } else { "Expert" })?,
+                    Err(e) => writeln!(out, "not changed: {e}")?,
+                }
                 continue;
             }
             _ => l.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).filter(|&n| n < st.len()).or_else(|| st.iter().position(|s| s.key == l)),
@@ -460,7 +503,7 @@ mod tests {
         let f = ui.render(120, 40).join("\n");
         assert!(f.contains("Overview") && f.contains("Hardening") && f.contains("»"), "{f}");
         // into Hardening, then the steps
-        for _ in 0..6 {
+        for _ in 0..7 {
             ui.key(Key::Down).unwrap();
         }
         assert_eq!(SECTIONS[ui.sec], "Hardening");
@@ -517,10 +560,36 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    /// docs/control-concept.md §5: Standard hides the Expert values unless changed; x switches
+    /// and is remembered.
+    #[test]
+    fn expert_level_shows_more_and_is_remembered() {
+        let (root, env) = fake("expert");
+        let shown = |ui: &Ui, key: &str| {
+            let mut ui2 = Ui { sec: SECTIONS.iter().position(|s| *s == "Device").unwrap(), ..Ui::new(&env) };
+            ui2.expert = ui.expert;
+            ui2.visible().iter().any(|&i| ui2.steps[i].key == key)
+        };
+        let mut ui = Ui::new(&env);
+        assert!(!ui.expert && !shown(&ui, "set:link.timeout_ms"));
+        ui.key(Key::Char('x')).unwrap();
+        assert!(ui.expert && shown(&ui, "set:link.timeout_ms"));
+        assert!(Ui::new(&env).expert, "remembered in control.toml");
+        ui.key(Key::Char('x')).unwrap();
+        assert!(!Ui::new(&env).expert);
+        // an Expert value changed from its default stays visible in Standard, marked
+        let cfg = fs::read_to_string(&env.config).unwrap().replace("timeout_ms = 300", "timeout_ms = 250");
+        fs::write(&env.config, cfg).unwrap();
+        let ui = Ui::new(&env);
+        assert!(shown(&ui, "set:link.timeout_ms"));
+        assert!(ui.steps.iter().any(|s| s.key == "set:link.timeout_ms" && s.title.contains("changed (expert)")));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn line_menus_run_a_step_by_key() {
         let (root, env) = fake("lines");
-        let rx = super::super::tune::input_lines(io::Cursor::new(b"set:trigger.retry_ms\n900\ny\nq\n".to_vec()));
+        let rx = super::super::tune::input_lines(io::Cursor::new(b"set:trigger.retry_ms\n900\nyes\ny\nq\n".to_vec()));
         let mut out = Vec::new();
         lines(&env, &mut ChanInput::new(&rx), &mut out).unwrap();
         let o = String::from_utf8(out).unwrap();

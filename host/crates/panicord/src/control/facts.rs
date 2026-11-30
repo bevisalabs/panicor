@@ -70,6 +70,8 @@ pub struct Facts {
     pub boot: super::edit::Boot,
     /// The dongle's USB chain and link timing as a picture (PLAN.md C34 #8).
     pub link_picture: Vec<String>,
+    /// Laptop, desktop or server, watchdog, init_on_free: the basis of the recommendations.
+    pub machine: super::machine::Machine,
 }
 
 pub struct Env {
@@ -87,7 +89,7 @@ impl Env {
         self.root.join(p.trim_start_matches('/'))
     }
 
-    fn read(&self, p: &str) -> Option<String> {
+    pub fn read(&self, p: &str) -> Option<String> {
         fs::read_to_string(self.path(p)).ok()
     }
 
@@ -428,7 +430,7 @@ pub fn gather(env: &Env) -> Facts {
     }
     sections.push(Section { name: "Service", items: sv });
 
-    Facts { header: h, sections, config, config_text, estimate: est, sysrq, boot, link_picture }
+    Facts { header: h, sections, config, config_text, estimate: est, sysrq, boot, link_picture, machine: super::machine::Machine::detect(env) }
 }
 
 /// The `key=value` pairs of the control socket's `link` reply.

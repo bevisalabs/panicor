@@ -9,7 +9,7 @@ use std::process::Command;
 use super::edit::{self, Boot, Change};
 use super::estimate;
 use super::facts::{Env, Facts, Level};
-use super::settings::{Setting, SETTINGS};
+use super::settings::{self, Setting, SETTINGS};
 use crate::checks::{self, SYSRQ_BITS, SYSRQ_RECOMMENDED};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,12 +58,14 @@ pub struct Step {
     pub action: Action,
     /// Shown before it runs: what it changes irreversibly or what it costs.
     pub danger: Option<String>,
+    /// Shown only in Expert mode (docs/control-concept.md §5).
+    pub expert: bool,
 }
 
-pub const SECTIONS: [&str; 9] = ["Overview", "Device", "Configuration", "Detection", "Trigger", "Page cache", "Hardening", "Service", "Reference"];
+pub const SECTIONS: [&str; 10] = ["Overview", "Device", "Configuration", "Detection", "Trigger", "Page cache", "Physical access", "Hardening", "Service", "Reference"];
 
 fn step(key: &str, section: &'static str, title: impl Into<String>, state: State, explain: impl Into<String>, command: impl Into<String>, action: Action) -> Step {
-    Step { key: key.into(), section, title: title.into(), state, explain: explain.into(), command: command.into(), action, danger: None }
+    Step { key: key.into(), section, title: title.into(), state, explain: explain.into(), command: command.into(), action, danger: None, expert: false }
 }
 
 pub fn sysrq_table() -> String {
@@ -144,9 +146,25 @@ pub fn build(f: &Facts, env: &Env) -> Vec<Step> {
                     "Only after watching a dry run: thresholds that trigger spuriously power the machine off.", "dry_run = false in panicor.toml, then restart panicord", Action::SetTo(s, "false".into()))
             });
         }
+        // Every setting in its section, as a card (docs/control-concept.md §6). An Expert
+        // value changed from its default stays visible in Standard, marked.
         for s in SETTINGS {
-            v.push(step(&format!("set:{}", s.name()), "Configuration", format!("{} = {}", s.name(), (s.get)(c)), State::Info,
-                format!("{}\nRange: {}.", s.explain, s.range()), format!("{} in panicor.toml", s.name()), Action::Set(s)));
+            let value = (s.get)(c);
+            let changed = s.level == settings::Level::Expert && value != s.default_value();
+            let rec = s.recommendation(&f.machine);
+            let mark = if value == rec.value { "" } else { " · recommended: " };
+            let title = format!(
+                "{}: {}{}{}{}",
+                s.title,
+                if value.is_empty() { "(default)" } else { &value },
+                mark,
+                if mark.is_empty() { "" } else { &rec.value },
+                if changed { " · changed (expert)" } else { "" }
+            );
+            v.push(Step {
+                expert: s.level == settings::Level::Expert && !changed,
+                ..step(&format!("set:{}", s.name()), s.group, title, State::Info, s.card_text(c, &f.machine), format!("{} in panicor.toml", s.name()), Action::Set(s))
+            });
         }
     }
 
@@ -260,6 +278,8 @@ pub fn build(f: &Facts, env: &Env) -> Vec<Step> {
     v.push(step("ref_ram", "Reference", "What stays in RAM", State::Info,
         "Measured in the VMs (docs/hardening.md): the trigger and the shutdown hook remove the disk key. Decrypted file contents in the page cache are removed only with init_on_free=1 and page-cache emptying; data written but not yet on disk always stays. Process memory of programs still running at the power cut stays until the RAM decays (seconds to minutes; memory encryption TME/SME makes it useless).",
         "", Action::Text));
+    // section order (a stable sort keeps the order inside a section)
+    v.sort_by_key(|s| SECTIONS.iter().position(|n| *n == s.section).unwrap_or(SECTIONS.len()));
     v
 }
 
@@ -506,6 +526,15 @@ fn tune(env: &Env, io: &mut Io) -> Result<String, String> {
 
 fn set_value(env: &Env, io: &mut Io, st: &Setting, v: &str) -> Result<bool, String> {
     let lit = st.literal(v)?;
+    // Security is never lowered silently (docs/control-concept.md §8).
+    let cur = crate::config::Config::load(&env.config).map(|c| (st.get)(&c)).unwrap_or_else(|_| st.default_value());
+    let new = lit.as_deref().unwrap_or("none");
+    if st.weakens(&cur, new) {
+        writeln!(io.out, "WARNING: {} → {} lowers the protection.\n{}", cur, new.trim_matches('"'), st.protects).ok();
+        if io.ask("Type yes to lower it: ").map_err(|e| e.to_string())? != "yes" {
+            return Ok(false);
+        }
+    }
     let c = edit::config_change(&env.config, st.section, st.key, lit.as_deref())?;
     io.apply(&c)
 }
@@ -626,12 +655,15 @@ mod tests {
         let mut out = Vec::new();
         let mut input: &[u8] = b"20000\n";
         assert!(run(s, &env, &f, &mut Io { input: &mut input, out: &mut out, lines: None }).unwrap_err().contains("outside"));
-        let mut input: &[u8] = b"900\ny\n";
+        // later power-off = less protection: only with a typed yes
+        let mut input: &[u8] = b"900\nno\n";
+        assert_eq!(run(s, &env, &f, &mut Io { input: &mut input, out: &mut out, lines: None }).unwrap(), "unchanged");
+        let mut input: &[u8] = b"900\nyes\ny\n";
         run(s, &env, &f, &mut Io { input: &mut input, out: &mut out, lines: None }).unwrap();
         assert!(fs::read_to_string(&env.config).unwrap().contains("power_off_ms = 900"));
         // a value the daemon rejects in combination: sync_ms >= power_off_ms
         let s = st.iter().find(|s| s.key == "set:trigger.sync_ms").unwrap();
-        let mut input: &[u8] = b"950\ny\n";
+        let mut input: &[u8] = b"950\nyes\ny\n";
         assert!(run(s, &env, &f, &mut Io { input: &mut input, out: &mut out, lines: None }).unwrap_err().contains("not accepted by panicord"));
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("+ power_off_ms = 900"), "{text}");

@@ -1488,7 +1488,12 @@ flowchart LR
        panicor-provision `--dir` /etc/panicor, `--port` /dev/panicor or the only Espressif
        port; the unit without `--config`. (Its code is already a library; the binary goes in
        phase 4.)
-    2. [ ] Setting model (effect, protects, costs, recommendation, level, applies-when).
+    2. [x] Setting model: every key of panicor.toml (also device, PKI, dm_crypt, mlock, paths)
+       with title, section, level, effect, protects, costs, safer direction, recommendation
+       per machine (`control/machine.rs`: DMI chassis, battery, watchdog, init_on_free);
+       cards in their sections (new section Physical access); Standard/Expert (x, remembered
+       in /etc/panicor/control.toml; changed Expert values stay visible, marked); a change
+       that lowers protection needs a typed yes.
     3. [ ] Wizard, machine profile, resume.
     4. [ ] Device operations in panicorctl; panicor-provision binary removed.
     5. [ ] Events, Maintenance (kit export/import, removal).
