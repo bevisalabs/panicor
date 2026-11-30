@@ -1411,10 +1411,11 @@ flowchart LR
        GPIO9 (BOOT strap) reads low, the ROM picks USB download mode, which the eFuse
        disables, and restarts in a loop with the latched strap (only a power-on samples it
        again). The earlier trials (USB block reset from the app, reverted) could not help.
-       Fix candidates: PCB: an external pull-up on IO9 (today only a test pad and the internal
-       pull-up), more hold-up on VBUS/3V3 within the USB inrush limit, a supervisor that keeps
-       EN low until 3V3 is stable; devkit: check its GPIO9 circuit; repeat with GND of the
-       FTDI connected (a floating UART line can back-power the chip). Open.
+       Reproduced with the FTDI's GND connected (row 17): the laptop dips VBUS at every warm
+       reboot. Fix: R13 10 kOhm IO9 pull-up added to design.py (placement with J2, open);
+       further candidates: a supervisor that holds EN low until 3V3 is stable, more hold-up
+       within the USB inrush limit. Verify on the devkit first: 10 kOhm from GPIO9 to 3V3,
+       then the warm-reboot test again.
     8. [ ] **Test machine reboot hung after the shutdown hook** (row 16): "watchdog did not
        stop", final key wipe, page cache dropped, then nothing. Find what blocks after the
        wipe (sync or the DM detach on the wiped root, cf. the VM finding) and make the hook

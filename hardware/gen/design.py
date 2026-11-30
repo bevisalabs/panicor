@@ -85,6 +85,11 @@ PARTS = [
     # IO8 strap: floating by default; pulled up so ROM download (IO9 low) and ROM messages
     # are defined (MINI-1 datasheet section 4).
     R("R11", "10k", "IO8_STRAP", V3, "C25744", "10 kOhm 1% 0402"),
+    # IO9 (BOOT strap) external pull-up (2026-11-30, hardware-tests.md "Test machine" row 15):
+    # a host reboot dips VBUS, the chip makes a power-on reset, and with only the weak internal
+    # pull-up IO9 was sampled low: USB download mode, which the eFuse disables, so the ROM
+    # restarts in a loop with the latched strap until the next real power-up (a deaf dongle).
+    R("R13", "10k", "BOOT", V3, "C25744", "10 kOhm 1% 0402"),
     # BNO085 in SPI mode (research.md 1.2-1.4)
     part("U4", "BNO085", "BNO085", "LGA-28_5.2x3.8mm_P0.5mm", BNO_PINS, "C5189642", "CEVA BNO085"),
     C("C6", "100n", V3, GND, "C1525", "100 nF 16 V X7R 0402"),    # VDD

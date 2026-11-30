@@ -258,6 +258,8 @@ watchdog, no IOMMU active, no Thunderbolt. Kit installed with `install-kit.sh` o
 | 14 | Host tools with the deaf dongle | close() hung up to 30 s: fixed (`serial::Tty`: wait while the device takes output, discard after 1 s without progress) |
 | 15 | **Cause of the deaf dongle** (diagnosis build a682459, UART0 console on the free TX pin, FTDI on the development machine, GND not connected) | at the host's reboot the dongle saw `E BOD: Brownout detector was triggered`, then `rst:0x1 (POWERON),boot:0x0 (USB_BOOT)`: GPIO9 (BOOT strap) read low at the power-on reset, so the ROM chose USB download mode, refused it (`Download boot modes disabled`, the eFuse) and restarted (`rst:0x3 (LP_SW_HPSYS)`) with the same latched strap value, 3486 times and on. Only a power-on reset samples the straps again: CPU/RTS resets cannot help, a replug does |
 | 16 | `systemctl reboot` of the test machine (panicord not running) | **hung** after the shutdown hook: "watchdog0: watchdog did not stop!" (twice), "panicor hook: reboot: final key wipe", "page cache dropped", then nothing; Ctrl-Alt-Del rebooted it. Earlier reboots of this machine came back by themselves |
+| 17 | Reboot test repeated with the FTDI's GND connected | same: brownout at +13 s, `POWERON` with `boot:0x0 (USB_BOOT)`, ROM loop (2919 restarts); the reboot itself completed (49 s). The query of the deaf dongle now ends after 2 s ("write stalled") instead of hanging. So the laptop dips VBUS at every warm reboot; the adapter is not the cause |
+
 
 
 
