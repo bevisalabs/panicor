@@ -144,12 +144,14 @@ ends in the machine's own power cut after about 4 s with the keys in RAM. Suspen
 
 Copyright (C) 2026 The panicor authors.
 
-panicor (host tools, firmware, hardware design and documentation) is free software: you can
-redistribute it and/or modify it under the terms of the GNU Affero General Public License as
-published by the Free Software Foundation, either version 3 of the License, or (at your option)
-any later version. It is distributed in the hope that it will be useful, but WITHOUT ANY
-WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR
-PURPOSE. See [LICENSE](LICENSE).
-
-Exception: the KiCad footprints in `hardware/lib/panicor.pretty/` keep their CC-BY-SA 4.0
-license with the KiCad library exception ([hardware/lib/LICENSE.md](hardware/lib/LICENSE.md)).
+- **Software and documentation** (host tools, firmware, docs): free software under the GNU
+  Affero General Public License, version 3 or (at your option) any later version. It is
+  distributed WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+  FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE).
+- **Hardware design** (`hardware/`: schematic, PCB, generators, fabrication outputs): CERN Open
+  Hardware Licence Version 2, Strongly Reciprocal (CERN-OHL-S-2.0). See
+  [hardware/LICENSE](hardware/LICENSE).
+- **Third-party code keeps its own license:** the Rust crates and the ESP-IDF components this
+  project depends on (MIT, Apache-2.0, ISC, BSD-3-Clause, Unicode-3.0), and the KiCad
+  footprints in `hardware/lib/panicor.pretty/` (CC-BY-SA 4.0 with the KiCad library exception,
+  [hardware/lib/LICENSE.md](hardware/lib/LICENSE.md)).

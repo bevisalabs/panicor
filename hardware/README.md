@@ -130,3 +130,21 @@ for both sides.
 4. First power-up from a current-limited USB port; 3V3 present, LED off.
 5. Flash over the USB plug (USB-Serial-JTAG). If the firmware does not respond, hold TP1
    "IO9" to GND while plugging in (ROM download mode). Then run `panicor-provision info`.
+
+## License
+
+Copyright (C) 2026 The panicor authors.
+
+This source describes Open Hardware and is licensed under the CERN-OHL-S v2
+([LICENSE](LICENSE)). You may redistribute and modify this source and make products using it
+under the terms of the CERN-OHL-S v2 (https://ohwr.org/cern_ohl_s_v2.txt). This source is
+distributed WITHOUT ANY EXPRESS OR IMPLIED WARRANTY, INCLUDING OF MERCHANTABILITY, SATISFACTORY
+QUALITY AND FITNESS FOR A PARTICULAR PURPOSE. Please see the CERN-OHL-S v2 for applicable
+conditions.
+
+Source location: this repository's `hardware/` folder. As per CERN-OHL-S v2 section 4, should
+you produce hardware based on this source, you must where practicable maintain the Source
+Location visible on the external case or other products you make using this source.
+
+The KiCad footprints in `lib/panicor.pretty/` keep their own license
+([lib/LICENSE.md](lib/LICENSE.md)).
