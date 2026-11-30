@@ -275,6 +275,10 @@ watchdog, no IOMMU active, no Thunderbolt. Kit installed with `install-kit.sh` o
 | 30 | Coordinated power-off held up by a service that stops in 90 s, armed for real, power button pressed, sensor moved after ~10 s | **powered off at once** on the movement: panicord stays armed through the coordinated shutdown (user's choice for the power button: coordinated, not an immediate trigger) |
 | 31 | Suspend while armed (dry run). `systemctl suspend -i` | refused by systemd 262 itself, also for root: ignoring inhibitors needs a polkit rule |
 | 32 | `systemctl start systemd-suspend.service` while armed (dry run; bypasses logind and the block) | the sleep hook reported it (18.581), **trigger at 18.588**, the hook returned at 18.599, `PM: suspend entry` at 18.600: the trigger runs before the suspend (for real the machine is off by then) |
+| 33 | C37: `systemctl start ctrl-alt-del.target` while armed (dry run; the kernel's Ctrl-Alt-Del path) | trigger "Ctrl-Alt-Del pressed while armed" 18 ms after the target started; no reboot |
+| 34 | C37: power button pressed while armed (dry run), twice | both times the **motion** trigger fired first (`gyro,accel` at the press): the dongle sits in the laptop's port, so pressing the button moves it. The button's own path not reached on this hardware (covered by the VM test C6) |
+| 35 | C37: Ctrl-Alt-Del at the keyboard, not armed (panicord ended after the dry-run trigger) | reboot through `panicorctl ctrl-alt-del` |
+
 
 
 

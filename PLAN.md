@@ -1472,7 +1472,9 @@ flowchart LR
     4. [x] Ctrl-Alt-Del while armed triggers too (user 2026-11-30: a keyboard is physical
        access); `ctrl-alt-del.target` → `panicorctl ctrl-alt-del` → control socket
        `ctrl-alt-del` (like the sleep hook's `suspend`), reason 23; not armed: reboot.
-    5. [ ] On the test machine: power button and Ctrl-Alt-Del while armed (dry run).
+    5. [x] On the test machine (hardware-tests.md rows 33-35): Ctrl-Alt-Del armed → trigger,
+       not armed → reboot; the power button press moves the dongle, the motion trigger fires
+       first (the button path itself: VM test C6).
   - USB identity: none of the options for now (user 2026-11-30).
 
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
