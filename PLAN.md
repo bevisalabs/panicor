@@ -1477,6 +1477,14 @@ flowchart LR
        and the motion trigger fires first, rows 34).
   - USB identity: none of the options for now (user 2026-11-30).
 
+- [ ] C38. **panicorctl as the guided application: wizard, Standard/Expert, standard locations**
+  (requested 2026-11-30). Concept: [docs/control-concept.md](docs/control-concept.md) — goals,
+  standard locations, the 12 wizard steps, Standard/Expert, dashboard sections, the setting
+  presentation (effect / protects / costs / recommendation), the remaining commands, rules,
+  phases. Supersedes the first proposal (paths only).
+  - Steps: the 7 phases in the concept, section 9 (not started).
+  - Open: the concept's section 10 (name, `setup --answers`, dry-run time, removal scope).
+
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
       (check-in within an interval while armed, warning, grace period, then coordinated
