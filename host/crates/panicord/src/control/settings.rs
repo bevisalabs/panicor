@@ -324,6 +324,8 @@ const BASE: Setting = Setting {
     get: |_| String::new(),
 };
 
+// every entry ends in ..BASE, also those that set every field (uniform and future-proof)
+#[allow(clippy::needless_update)]
 pub static SETTINGS: &[Setting] = &[
     // --- Service ---
     Setting { key: "dry_run", kind: Kind::Bool, title: "Dry run", group: "Service", level: Level::Standard,
