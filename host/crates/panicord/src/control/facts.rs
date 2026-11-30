@@ -206,14 +206,27 @@ pub fn gather(env: &Env) -> Facts {
         }
         None => dev.push(item("enrolment", "Enrolment", Level::Info, "unknown", "needs a valid panicor.toml")),
     }
-    let pki = env.path("/etc/panicor");
-    dev.push(if pki.join("host.key").exists() {
-        item("pki", "Host identity", Level::Ok, "/etc/panicor/host.crt", "host key present")
+    // The host identity panicord actually uses: the paths in panicor.toml ([pki]), /etc/panicor
+    // only without a configuration (2026-11-30: status reported "missing" for --config files
+    // elsewhere).
+    let (host_cert, host_key, ca_key) = match &config {
+        Some(c) => (
+            c.pki.host_cert.clone(),
+            c.pki.host_key.clone(),
+            c.pki.ca_cert.as_ref().and_then(|p| p.parent()).map(|d| d.join("ca.key")),
+        ),
+        None => ("/etc/panicor/host.crt".into(), "/etc/panicor/host.key".into(), Some("/etc/panicor/ca.key".into())),
+    };
+    let under_root = |p: &std::path::Path| env.path(&p.to_string_lossy());
+    dev.push(if under_root(&host_cert).exists() && under_root(&host_key).exists() {
+        item("pki", "Host identity", Level::Ok, host_cert.display().to_string(), "host certificate and key present")
+    } else if !root_user && host_key.starts_with("/etc") {
+        item("pki", "Host identity", Level::Info, host_cert.display().to_string(), "not readable as an ordinary user: run as root to check")
     } else {
-        item("pki", "Host identity", Level::Bad, "missing", "panicor-provision init creates it")
+        item("pki", "Host identity", Level::Bad, "missing", format!("{} / {}: panicor-provision init creates them", host_cert.display(), host_key.display()))
     });
-    if pki.join("ca.key").exists() {
-        dev.push(item("ca_key", "CA key", Level::Warn, "/etc/panicor/ca.key", "the root of trust is on this machine: keep it offline once the dongles are enrolled"));
+    if let Some(k) = ca_key.filter(|k| under_root(k).exists()) {
+        dev.push(item("ca_key", "CA key", Level::Warn, k.display().to_string(), "the root of trust is on this machine: keep it offline once the dongles are enrolled"));
     }
     dev.push(if env.path("/etc/udev/rules.d/99-panicor.rules").exists() {
         item("udev", "udev rule", Level::Ok, "/etc/udev/rules.d/99-panicor.rules", "the dongle appears as /dev/panicor")
@@ -462,6 +475,29 @@ pub fn json(f: &Facts) -> String {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    /// The host identity is looked up where panicor.toml says, not in /etc/panicor (the
+    /// "Host identity missing" of 2026-11-30 with `--config ~/.panicor/panicor.toml`).
+    #[test]
+    fn host_identity_follows_the_configuration() {
+        let (root, env) = fake("pki-paths");
+        let host = |f: &Facts| f.sections.iter().flat_map(|s| &s.items).find(|i| i.key == "pki").cloned().unwrap();
+        assert_eq!(host(&gather(&env)).level, Level::Bad, "nothing there yet");
+        // the identity in another directory, named in the configuration
+        fs::create_dir_all(root.join("home/u/.panicor")).unwrap();
+        for f in ["host.crt", "host.key", "ca.key"] {
+            fs::write(root.join("home/u/.panicor").join(f), "x").unwrap();
+        }
+        let cfg = fs::read_to_string(&env.config).unwrap().replace("/etc/panicor/", "/home/u/.panicor/");
+        fs::write(&env.config, cfg).unwrap();
+        let f = gather(&env);
+        let h = host(&f);
+        assert_eq!(h.level, Level::Ok, "{h:?}");
+        assert_eq!(h.value, "/home/u/.panicor/host.crt");
+        let ca = f.sections.iter().flat_map(|s| &s.items).find(|i| i.key == "ca_key").expect("CA key next to ca_cert");
+        assert_eq!(ca.value, "/home/u/.panicor/ca.key");
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     /// A fake system tree with a config and a record.
     pub fn fake(name: &str) -> (PathBuf, Env) {

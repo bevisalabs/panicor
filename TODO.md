@@ -3,9 +3,7 @@
 Open points that are not security findings (those are in `TODO-SEC.md`) and not yet a plan
 step in `PLAN.md`.
 
-- **`panicorctl status` reports "Host identity missing" with `--config`** (2026-11-30, low priority):
-  it checks `/etc/panicor` instead of the host certificate and key paths in the given
-  panicor.toml; the daemon itself uses the configured paths. Seen with `~/.panicor/panicor.toml`.
+
 - **On the ESP32-C5: replace option B** (PLAN.md C32): read the eFuse key's public key with
   `psa_export_public_key` (`SOC_ECDSA_SUPPORT_EXPORT_PUBKEY`) and drop `ks_adopt_public_key`,
   PROV SET_PUBKEY and status 6; certificates can then use mbedTLS's issuer path directly
