@@ -256,6 +256,9 @@ watchdog, no IOMMU active, no Thunderbolt. Kit installed with `install-kit.sh` o
 | 12 | `panicorctl reboot` while armed | announced, queued, disarmed, no trigger; MOR set; the shutdown hook runs after journald (not in the journal) |
 | 13 | **After a warm reboot the dongle is deaf** (it stays powered) | enumerates, takes no data (the host's close waits in `tty_wait_until_sent`); an RTS reset (chip restarts: boot counter rises) and a USB port disable/enable do not help, only a replug. A fresh dongle survives open/close cycles, driver rebind, deauthorize, port reset and 20 s runtime suspend. Reproduced once more on purpose. `usbmon` is blocked by the kernel lockdown. Open: UART console of the devkit for the ROM/app output |
 | 14 | Host tools with the deaf dongle | close() hung up to 30 s: fixed (`serial::Tty`: wait while the device takes output, discard after 1 s without progress) |
+| 15 | **Cause of the deaf dongle** (diagnosis build a682459, UART0 console on the free TX pin, FTDI on the development machine, GND not connected) | at the host's reboot the dongle saw `E BOD: Brownout detector was triggered`, then `rst:0x1 (POWERON),boot:0x0 (USB_BOOT)`: GPIO9 (BOOT strap) read low at the power-on reset, so the ROM chose USB download mode, refused it (`Download boot modes disabled`, the eFuse) and restarted (`rst:0x3 (LP_SW_HPSYS)`) with the same latched strap value, 3486 times and on. Only a power-on reset samples the straps again: CPU/RTS resets cannot help, a replug does |
+| 16 | `systemctl reboot` of the test machine (panicord not running) | **hung** after the shutdown hook: "watchdog0: watchdog did not stop!" (twice), "panicor hook: reboot: final key wipe", "page cache dropped", then nothing; Ctrl-Alt-Del rebooted it. Earlier reboots of this machine came back by themselves |
+
 
 
 ## 5. Release hardening (irreversible: production device)

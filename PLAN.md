@@ -1406,20 +1406,19 @@ flowchart LR
        machine"). Open: lid, power cut after arming, RAM check after a trigger.
     6. [x] Fixes from the tests: RestartSec=100ms with back-off (kill -9 left 5 s unprotected);
        the tty close no longer hangs on a deaf dongle.
-    7. [ ] **Deaf dongle after a warm host reboot** (USB stays powered). Facts: the app kept
-       running through the reboot (boot counter unchanged) and took no data; RTS resets
-       restart the app (counter rises) but it stays deaf; host-side port reset /
-       re-enumeration / PORT_POWER (not switched on this laptop) do not help; only a power cut
-       does. So the stuck state is in the chip's USB-Serial-JTAG block, which a CPU reset
-       keeps. No session was open (TLS timeouts or a host stop signal would not help).
-       Trials 2026-11-30, all reverted: resetting the USB block from the app
-       (`usb_serial_jtag_ll_reset_register` + driver reinstall) left the dongle deaf from boot,
-       also with an IN-FIFO kick and with the pads detached around the reset (the host then
-       enumerated afresh): the app evidently cannot rebuild what the ROM sets up. Each failed
-       trial needed a replug (the rollback restarts only the CPU).
-       Next: the UART0 console (free TX pin + a 3.3 V USB-serial adapter on this machine) to
-       see the ROM/app output; then deep sleep as the restart (ESP-IDF's own path powers the
-       block down) or a signed RESTART before announced reboots (user's idea).
+    7. [ ] **Deaf dongle after a warm host reboot**: cause found 2026-11-30 (hardware-tests.md
+       "Test machine" row 15): a brownout during the host's reboot, at the power-on reset
+       GPIO9 (BOOT strap) reads low, the ROM picks USB download mode, which the eFuse
+       disables, and restarts in a loop with the latched strap (only a power-on samples it
+       again). The earlier trials (USB block reset from the app, reverted) could not help.
+       Fix candidates: PCB: an external pull-up on IO9 (today only a test pad and the internal
+       pull-up), more hold-up on VBUS/3V3 within the USB inrush limit, a supervisor that keeps
+       EN low until 3V3 is stable; devkit: check its GPIO9 circuit; repeat with GND of the
+       FTDI connected (a floating UART line can back-power the chip). Open.
+    8. [ ] **Test machine reboot hung after the shutdown hook** (row 16): "watchdog did not
+       stop", final key wipe, page cache dropped, then nothing. Find what blocks after the
+       wipe (sync or the DM detach on the wiped root, cf. the VM finding) and make the hook
+       end the reboot itself.
   - Open: which distribution the test machine runs; SSH access for running the tests from
     here (optional).
 
