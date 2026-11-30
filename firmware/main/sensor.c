@@ -41,7 +41,9 @@ static pc_detect_t s_det;
 static sh2_values_t s_vals;
 static int64_t s_last_sample_us;
 static atomic_bool s_tampered;
+#ifdef BOARD_HAS_SWITCH
 static int64_t s_switch_open_since; /* sensor task only; 0 = closed */
+#endif
 static uint8_t s_label[PC_LABEL_LEN]; /* the sensor's user record at the last start (C34 #3) */
 
 /* Called with s_lock held. Returns true if the state just latched. */
@@ -187,7 +189,8 @@ static esp_err_t configure(const pc_config_t *cfg)
             ESP_RETURN_ON_ERROR(bno08x_reset(s_bno, &id), TAG, "reset after the label");
             read_label();
         }
-        ESP_LOGW(TAG, "sensor label written: %s", err == ESP_OK ? "ok" : esp_err_to_name(err));
+        ESP_LOGW(TAG, "sensor label written: %s (FRS status %d)", err == ESP_OK ? "ok" : esp_err_to_name(err),
+                 bno08x_frs_status(s_bno));
     }
     uint32_t us = 1000000u / cfg->sensor_rate_hz;
     uint32_t mag_us = cfg->sensor_rate_hz > MAG_MAX_HZ ? 1000000u / MAG_MAX_HZ : us;

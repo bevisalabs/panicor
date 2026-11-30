@@ -367,6 +367,12 @@ esp_err_t bno08x_frs_write(bno08x_t *b, uint16_t type, const uint32_t *words, si
     return ESP_OK;
 }
 
+int bno08x_frs_status(bno08x_t *b)
+{
+    (void)b;
+    return 3;
+}
+
 void fake_bno_set_label(const uint32_t words[4], size_t n)
 {
     pthread_mutex_lock(&fb.m);

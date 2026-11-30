@@ -62,7 +62,7 @@ typedef struct {
     uint32_t user[4];
     uint8_t user_len;
     /* FRS write in progress: type, length, words received */
-    bool writing, write_refused;
+    bool writing, write_refused, write_valid_after; /* 0 then 8 instead of 3 */
     uint16_t w_type;
     uint8_t w_len, w_got;
     uint32_t w_buf[4];
@@ -202,7 +202,12 @@ static void host_packet(hub_t *h, uint8_t ch, const uint8_t *c, size_t n)
                 h->w_got++;
             }
             status = h->w_got >= h->w_len ? 3 : 0;
-            if (status == 3) {
+            if (status == 3 && h->write_valid_after) {
+                uint8_t r0[4] = {SH2_FRS_WRITE_RESPONSE, 0, off, 0};
+                push(h, SHTP_CH_CONTROL, r0, sizeof(r0));
+                status = 8;
+            }
+            if (status == 3 || status == 8) {
                 memcpy(h->user, h->w_buf, sizeof(h->user));
                 h->user_len = h->w_len;
                 h->writing = false;
@@ -475,9 +480,13 @@ static void test_frs_write(void)
     CHECK(bnoc_frs_read(&b, SH2_FRS_USER_RECORD, w, 4, &n) == BNOC_OK && n == 4 && memcmp(w, label, sizeof(w)) == 0);
     /* an odd number of words: the last data packet carries one word */
     CHECK(bnoc_frs_write(&b, SH2_FRS_USER_RECORD, label, 3) == BNOC_OK && h.user_len == 3 && h.user[2] == 0x99AABBCCu);
+    /* the completion reported as "received", then "record valid" */
+    h.write_valid_after = true;
+    CHECK(bnoc_frs_write(&b, SH2_FRS_USER_RECORD, label, 4) == BNOC_OK && b.last_frs_status == 8);
+    h.write_valid_after = false;
     /* refusals */
     h.write_refused = true;
-    CHECK(bnoc_frs_write(&b, SH2_FRS_USER_RECORD, label, 4) == BNOC_BAD_RESPONSE);
+    CHECK(bnoc_frs_write(&b, SH2_FRS_USER_RECORD, label, 4) == BNOC_BAD_RESPONSE && b.last_frs_status == 11);
     h.write_refused = false;
     CHECK(bnoc_frs_write(&b, SH2_FRS_SERIAL_NUMBER, label, 1) == BNOC_BAD_RESPONSE);
     CHECK(bnoc_frs_write(&b, SH2_FRS_USER_RECORD, label, 0) == BNOC_TOO_LARGE);

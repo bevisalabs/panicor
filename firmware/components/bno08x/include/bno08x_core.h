@@ -45,6 +45,8 @@ typedef struct {
     uint8_t tx_seq[6];
     uint8_t *txbuf; /* BNOC_XFER_MAX bytes each, provided by the port (DMA-capable on ESP32) */
     uint8_t *rxbuf;
+    /* The last FRS write response status (-1: none), for diagnosis. */
+    int last_frs_status;
 } bnoc_t;
 
 /* Wait up to `timeout_ms` for H_INTN and read one packet (cargo truncated to `cap`). */

@@ -206,3 +206,8 @@ esp_err_t bno08x_frs_write(bno08x_t *b, uint16_t type, const uint32_t *words, si
 {
     return to_esp(bnoc_frs_write(&b->core, type, words, n));
 }
+
+int bno08x_frs_status(bno08x_t *b)
+{
+    return b->core.last_frs_status;
+}

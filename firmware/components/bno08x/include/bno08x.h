@@ -49,6 +49,9 @@ esp_err_t bno08x_frs_read(bno08x_t *b, uint16_t type, uint32_t *words, size_t ca
 /* Write FRS record `type` (bnoc_frs_write); effective after the next bno08x_reset(). */
 esp_err_t bno08x_frs_write(bno08x_t *b, uint16_t type, const uint32_t *words, size_t n);
 
+/* The last FRS write response status the sensor sent (-1: none). */
+int bno08x_frs_status(bno08x_t *b);
+
 /* Wait up to `timeout` for H_INTN and read one packet. On ESP_OK, `hdr` and `cargo` hold
  * it (cargo truncated to `cap`; `*cargo_len` is the stored length). ESP_ERR_TIMEOUT when
  * the sensor did not signal. */
