@@ -29,14 +29,15 @@ real=${2:-}
 . "$here/vm.env"
 w="$VM_WORK/$name"
 vmctl="$here/vmctl.py"
-dev_elf="$root/firmware/test/linux-device/build/panicor-linux-device.elf"
+dev_build="${PANICOR_DEV_BUILD:-$root/firmware/test/linux-device/build-idf6}"
+dev_elf="$dev_build/panicor-linux-device.elf"
 pass=0
 fail=0
 ok() { echo "PASS: $1"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $1"; fail=$((fail + 1)); }
 step() { echo "== $*"; }
 
-[ -x "$dev_elf" ] || { echo "build firmware/test/linux-device first"; exit 2; }
+[ -x "$dev_elf" ] || { echo "build firmware/test/linux-device first (idf.py --preview -B build-idf6 build)"; exit 2; }
 pkgs=$(bash "$root/host/dist.sh")
 deb=$(echo "$pkgs" | grep '\.deb$'); apkg=$(echo "$pkgs" | grep '\.pkg\.tar\.zst$')
 [ -f "$deb" ] && [ -f "$apkg" ] || { echo "package build failed"; exit 2; }
@@ -54,7 +55,7 @@ export PANICOR_PTY_LINK="$w/dongle-tty" PANICOR_SIM_FLASH="$w/dongle-flash.bin" 
     PANICOR_SIM_STALL="$w/stall" PANICOR_SIM_TAMPER="$w/tamper"
 rm -f "$PANICOR_PTY_LINK" "$PANICOR_SIM_FLASH" "$PANICOR_SIM_EFUSE_KEY" "$PANICOR_SIM_MOTION" "$PANICOR_SIM_STALL" "$PANICOR_SIM_TAMPER"
 python3 -I "$root/firmware/test/linux-device/sim_flash.py" create "$PANICOR_SIM_FLASH" \
-    "$root/firmware/test/linux-device/build/partition_table/partition-table.bin"
+    "$dev_build/partition_table/partition-table.bin"
 "$dev_elf" >"$w/dongle.log" 2>&1 &
 dongle_pid=$!
 for _ in $(seq 100); do [ -e "$PANICOR_PTY_LINK" ] && break; sleep 0.05; done
