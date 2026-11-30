@@ -261,6 +261,10 @@ watchdog, no IOMMU active, no Thunderbolt. Kit installed with `install-kit.sh` o
 | 17 | Reboot test repeated with the FTDI's GND connected | same: brownout at +13 s, `POWERON` with `boot:0x0 (USB_BOOT)`, ROM loop (2919 restarts); the reboot itself completed (49 s). The query of the deaf dongle now ends after 2 s ("write stalled") instead of hanging. So the laptop dips VBUS at every warm reboot; the adapter is not the cause |
 | 18 | Same with 10 kOhm from GPIO9 to 3V3 soldered onto the devkit | **no effect**: brownout at +13.3 s, `POWERON` with `boot:0x0 (USB_BOOT)`, ROM loop (3265 restarts). Not a slow strap pin: the chip makes its power-on reset during the dip at too low a voltage while EN (RC 10 kOhm / 1 uF, the capacitor stays charged) stays high. Fix: a voltage supervisor on EN (design.py U5, APX803S-29, open-drain) |
 | 19 | Firmware option PANICOR_BROWNOUT_SLEEP (brownout interrupt -> deep sleep 500 ms instead of a restart, detector at 2.94 V), GPIO9 resistor still fitted, 4 warm reboots | 4/4 pass: `brownout: deep sleep for 500 ms`; once a power-on reset with the straps read right (`boot:0x8`), three times the deep sleep bridged the dip (`rst:0x5 (SLEEP_WAKEUP)`); no ROM loop, the dongle answered after every reboot (boot 41-44). Now the release default |
+| 20 | Same, GPIO9 resistor removed again, 3 warm reboots | 3/3 pass (deep-sleep wake, `boot:0x8`, no ROM loop, the dongle answered: boot 46-48): the deep sleep alone is enough |
+| 21 | Shutdown hook with `mlockall` (it hung twice before, between "page cache dropped" and "keys wiped"), 3 warm reboots | no hang (back after 501 s: waited in the initramfs for the disk unlock; 43 s; 123 s); dongle 3/3 (boot 49-51) |
+| 22 | Release image 639344a (brownout deep sleep on, no console), 1 warm reboot | pass: `rst:0x5 (SLEEP_WAKEUP)`, `boot:0x8`, no ROM loop, the dongle answered (boot 53) |
+
 
 
 

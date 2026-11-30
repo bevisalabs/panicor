@@ -1406,7 +1406,7 @@ flowchart LR
        machine"). Open: lid, power cut after arming, RAM check after a trigger.
     6. [x] Fixes from the tests: RestartSec=100ms with back-off (kill -9 left 5 s unprotected);
        the tty close no longer hangs on a deaf dongle.
-    7. [ ] **Deaf dongle after a warm host reboot**: cause found 2026-11-30 (hardware-tests.md
+    7. [x] **Deaf dongle after a warm host reboot**: cause found 2026-11-30 (hardware-tests.md
        "Test machine" row 15): a brownout during the host's reboot, at the power-on reset
        GPIO9 (BOOT strap) reads low, the ROM picks USB download mode, which the eFuse
        disables, and restarts in a loop with the latched strap (only a power-on samples it
@@ -1420,11 +1420,13 @@ flowchart LR
        with KiCad and the devkit retrofit (a supervisor bodged onto 3V3/GND/EN) open.
        Software fix (row 19): the brownout interrupt puts the chip into deep sleep instead of
        restarting (PANICOR_BROWNOUT_SLEEP, detector at 2.94 V): 4/4 warm reboots passed, on
-       in release builds. Open: the same without the GPIO9 resistor (user removes it).
-    8. [ ] **Test machine reboot hung in the shutdown hook** (row 16, twice): it stopped between
+       in release builds. Without the GPIO9 resistor: 3/3 (row 20); release image 639344a: pass
+       (row 22). Done in software; the supervisor U5 stays in the design as the hardware
+       safety net (deeper or longer dips).
+    8. [x] **Test machine reboot hung in the shutdown hook** (row 16, twice): it stopped between
        "page cache dropped" and "keys wiped": the hook's own code pages, evicted by the cache
-       drop, were read back from the suspended root. Fixed: mlockall() first (HISTORY.md).
-       Open: deploy the package to the test machine, then repeated reboots.
+       drop, were read back from the suspended root. Fixed: mlockall() first (HISTORY.md);
+       3 reboots without a hang on the test machine (row 21).
   - Open: which distribution the test machine runs; SSH access for running the tests from
     here (optional).
 
