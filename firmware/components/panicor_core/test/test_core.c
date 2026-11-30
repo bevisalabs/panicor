@@ -338,6 +338,19 @@ static void test_update_mode_frozen(void)
     CHECK(pc_msg_update_ack(PC_UPDATE_STAGE_CONFIRM, PC_UPDATE_OK, 0, ack) == (size_t)n && memcmp(ack, v, (size_t)n) == 0);
 }
 
+static void test_log_message(void)
+{
+    uint8_t v[2 + PC_LOG_LEN + 8], out[2 + PC_LOG_LEN];
+    int n = load_vector("msg_log", v, sizeof(v));
+    const char *text = "W (1234) session: session failed: -0x7280";
+    pc_log_t l = {.seq = 17, .dropped = 2, .level = 'W', .len = (uint8_t)strlen(text)};
+    memcpy(l.text, text, l.len);
+    CHECK(n == 2 + PC_LOG_LEN && pc_msg_log(&l, out) == (size_t)n && memcmp(out, v, (size_t)n) == 0);
+    l.len = 200; /* clipped to PC_LOG_TEXT */
+    pc_msg_log(&l, out);
+    CHECK(out[2 + 7] == PC_LOG_TEXT);
+}
+
 static void test_update_messages(void)
 {
     uint8_t v[2 + PC_UPDATE_DATA_LEN + 8], enc[16];
@@ -845,6 +858,7 @@ int main(void)
     test_link_resync();
     test_messages();
     test_update_messages();
+    test_log_message();
     test_update_mode_frozen();
     test_config_validation();
     test_detect_quiet_and_debounce();

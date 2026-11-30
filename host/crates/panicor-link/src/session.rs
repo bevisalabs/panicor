@@ -12,11 +12,18 @@ use rustls::{ClientConfig, ClientConnection, Connection, ServerConfig, ServerCon
 use crate::framed::Framed;
 use crate::LinkError;
 
-#[derive(Debug)]
 pub struct Session<F> {
     conn: Connection,
     io: Framed<F>,
     plain: MessageDecoder,
+    /// Where the device's LOG lines go (PLAN.md C31); recv() never returns them.
+    log_sink: Option<Box<dyn FnMut(&panicor_proto::app::DeviceLog) + Send>>,
+}
+
+impl<F> std::fmt::Debug for Session<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Session")
+    }
 }
 
 impl<F: Read + Write + AsRawFd> Session<F> {
@@ -33,7 +40,7 @@ impl<F: Read + Write + AsRawFd> Session<F> {
     fn connect_mode(mut io: Framed<F>, mode: Mode, cfg: Arc<ClientConfig>, deadline: Instant) -> Result<Self, LinkError> {
         io.hello(mode, deadline)?;
         let conn = ClientConnection::new(cfg, crate::tls::device_server_name())?;
-        let mut s = Self { conn: conn.into(), io, plain: MessageDecoder::new() };
+        let mut s = Self { conn: conn.into(), io, plain: MessageDecoder::new(), log_sink: None };
         s.handshake(deadline)?;
         Ok(s)
     }
@@ -46,7 +53,7 @@ impl<F: Read + Write + AsRawFd> Session<F> {
             Ok(c) => c,
             Err(e) => return Err(Box::new((e.into(), io))),
         };
-        let mut s = Self { conn: conn.into(), io, plain: MessageDecoder::new() };
+        let mut s = Self { conn: conn.into(), io, plain: MessageDecoder::new(), log_sink: None };
         match s.handshake(deadline) {
             Ok(()) => Ok(s),
             Err(e) => Err(Box::new((e, s.io))),
@@ -124,11 +131,23 @@ impl<F: Read + Write + AsRawFd> Session<F> {
         self.flush_tls()
     }
 
-    /// Next application message, or `LinkError::Timeout` once `deadline` passes.
+    /// Send the device's LOG lines to `sink` (default: dropped).
+    pub fn set_log_sink(&mut self, sink: impl FnMut(&panicor_proto::app::DeviceLog) + Send + 'static) {
+        self.log_sink = Some(Box::new(sink));
+    }
+
+    /// Next application message, or `LinkError::Timeout` once `deadline` passes. LOG lines
+    /// are handed to the log sink, not returned.
     pub fn recv(&mut self, deadline: Instant) -> Result<Message, LinkError> {
         self.io.set_deadline(Some(deadline));
         loop {
             if let Some(m) = self.plain.next_message()? {
+                if let Message::Log(l) = &m {
+                    if let Some(sink) = self.log_sink.as_mut() {
+                        sink(l);
+                    }
+                    continue;
+                }
                 return Ok(m);
             }
             let mut buf = [0u8; 512];

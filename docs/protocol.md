@@ -24,7 +24,7 @@ provisioning is a trusted physical step.
 
 | Kind | Name | Direction | Payload |
 |---|---|---|---|
-| `0x01` | HELLO | host → device | `version u8` (=7; =1 in mode 3), `mode u8` (1 session, 2 provision, 3 update) |
+| `0x01` | HELLO | host → device | `version u8` (=8; =1 in mode 3), `mode u8` (1 session, 2 provision, 3 update) |
 | `0x02` | HELLO_ACK | device → host | `version u8`, `mode u8`, `status u8` |
 | `0x03` | TLS | both | opaque TLS bytes; any chunking |
 | `0x04` | PROV_REQ | host → device | `cmd u8`, data |
@@ -90,6 +90,7 @@ Every type has one fixed length; anything else is a protocol error.
 | `0x03` | RESPONSE | device → host | 73 |
 | `0x04` | UPDATE_ACK | device → host | 8 |
 | `0x05` | UPDATE_STATE | device → host | 128 (update mode) |
+| `0x06` | LOG | device → host | 136 (sessions only, protocol v8) |
 | `0x10` | CONFIG | host → device | 48 |
 | `0x11` | CHALLENGE | host → device | 32 |
 | `0x12` | UPDATE_BEGIN | host → device | 40 |
@@ -102,6 +103,22 @@ Every type has one fixed length; anything else is a protocol error.
 
 UPDATE_* messages are only valid in the update mode (HELLO mode 3, below); a session takes
 CONFIG first.
+
+#### LOG (`0x06`, 136 bytes, protocol v8, PLAN.md C31)
+
+One line of the device's log (panicor's and ESP-IDF's), sent only inside an established
+session, at most one per TELEMETRY, never in the update mode. The device keeps up to 32 lines
+in RAM (nothing in flash); release builds have no console at all, so this is the only way out.
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u32 | `seq`: per boot from 0 (a gap: lines from before this session or lost) |
+| 4 | u16 | `dropped`: lines lost to a full buffer just before this one |
+| 6 | u8 | level: `E`, `W`, `I`, `D`, `V` or `?` |
+| 7 | u8 | `len`: 1–128 |
+| 8 | 128 | text, zero-padded after `len` |
+
+The host shows the text (control characters removed) and never interprets it.
 
 #### CONFIG (`0x10`, 48 bytes)
 
@@ -311,7 +328,7 @@ the image's version; otherwise the update rolled back.
 sequenceDiagram
   participant H as Host (panicord)
   participant D as Device
-  H->>D: HELLO(version 7, session)
+  H->>D: HELLO(version 8, session)
   D->>H: HELLO_ACK(ok)
   H-->D: TLS 1.3 handshake, mutual auth, pins checked
   Note over H: nonce appended to the record's pending list, fsync

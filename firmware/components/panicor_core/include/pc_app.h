@@ -15,6 +15,7 @@ enum {
     PC_MSG_RESPONSE = 0x03,
     PC_MSG_UPDATE_ACK = 0x04,
     PC_MSG_UPDATE_STATE = 0x05, /* update mode (frozen) */
+    PC_MSG_LOG = 0x06,          /* session only (protocol v8, PLAN.md C31) */
     PC_MSG_CONFIG = 0x10,
     PC_MSG_CHALLENGE = 0x11,
     PC_MSG_UPDATE_BEGIN = 0x12,
@@ -44,6 +45,8 @@ enum {
 #define PC_UPDATE_QUERY_LEN 4
 #define PC_UPDATE_CONFIRM_LEN 4
 #define PC_UPDATE_STATE_LEN 128
+#define PC_LOG_TEXT 128
+#define PC_LOG_LEN (8 + PC_LOG_TEXT)
 #define PC_MSG_MAX (2 + PC_UPDATE_DATA_LEN) /* largest host -> device message */
 
 enum { PC_UPDATE_STAGE_BEGIN = 1, PC_UPDATE_STAGE_DATA = 2, PC_UPDATE_STAGE_END = 3, PC_UPDATE_STAGE_CONFIRM = 4 };
@@ -171,6 +174,16 @@ typedef struct {
     uint8_t chain[32];       /* current session chain (update sessions are not counted) */
 } pc_update_state_t;
 size_t pc_msg_update_state(const pc_update_state_t *s, uint8_t out[2 + PC_UPDATE_STATE_LEN]);
+
+/* LOG (device -> host, sessions only): one log line. */
+typedef struct {
+    uint32_t seq;      /* per boot, counting from 0 */
+    uint16_t dropped;  /* lines lost to a full buffer just before this one */
+    uint8_t level;     /* 'E', 'W', 'I', 'D', 'V' or '?' */
+    uint8_t len;       /* 1..PC_LOG_TEXT */
+    uint8_t text[PC_LOG_TEXT];
+} pc_log_t;
+size_t pc_msg_log(const pc_log_t *l, uint8_t out[2 + PC_LOG_LEN]);
 
 /* Strict stream decoder for host -> device messages (CONFIG, CHALLENGE, UPDATE_*). */
 typedef struct {

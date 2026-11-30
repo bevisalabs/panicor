@@ -208,6 +208,22 @@ size_t pc_msg_update_state(const pc_update_state_t *s, uint8_t out[2 + PC_UPDATE
     return 2 + PC_UPDATE_STATE_LEN;
 }
 
+size_t pc_msg_log(const pc_log_t *l, uint8_t out[2 + PC_LOG_LEN])
+{
+    uint8_t *b = out + 2;
+    memset(out, 0, 2 + PC_LOG_LEN);
+    size_t n = l->len > PC_LOG_TEXT ? PC_LOG_TEXT : l->len;
+    out[0] = PC_MSG_LOG;
+    out[1] = PC_LOG_LEN;
+    w32(b, l->seq);
+    b[4] = (uint8_t)l->dropped;
+    b[5] = (uint8_t)(l->dropped >> 8);
+    b[6] = l->level;
+    b[7] = (uint8_t)n;
+    memcpy(b + 8, l->text, n);
+    return 2 + PC_LOG_LEN;
+}
+
 static size_t host_msg_len(uint8_t type)
 {
     switch (type) {

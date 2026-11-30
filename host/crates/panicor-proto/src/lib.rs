@@ -9,7 +9,7 @@ pub mod prov;
 use std::fmt;
 
 /// Protocol version carried in HELLO / HELLO_ACK.
-pub const PROTOCOL_VERSION: u8 = 7;
+pub const PROTOCOL_VERSION: u8 = 8;
 /// Update mode (docs/protocol.md "Update mode"): FROZEN since firmware 1.0. HELLO in mode
 /// `Update` carries this version whatever `PROTOCOL_VERSION` is, so any host can update any
 /// dongle from 1.0 on. Never change it, nor the update messages.

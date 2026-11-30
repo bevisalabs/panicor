@@ -5,6 +5,7 @@
 
 #include "board.h"
 #include "esp_log.h"
+#include "hostlog.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -152,6 +153,7 @@ static void link_task(void *arg)
 
 void app_main(void)
 {
+    hostlog_init(); /* first: every later log line also goes to the host (PLAN.md C31) */
     ESP_LOGI(TAG, "starting");
     gpio_config_t io = {.pin_bit_mask = 1ULL << BOARD_LED, .mode = GPIO_MODE_OUTPUT};
     gpio_config(&io);

@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "challenge.h"
+#include "hostlog.h"
 #include "epoch.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -558,6 +559,16 @@ static int serve(tls_t *t, bool *updated)
                 return r;
             }
             latch_sent |= latch_now;
+            /* One log line per telemetry frame at most: the log never pushes telemetry aside
+             * (PLAN.md C31). Sessions only, never in the frozen update mode. */
+            pc_log_t lg;
+            if (hostlog_take(&lg)) {
+                uint8_t lm[2 + PC_LOG_LEN];
+                r = write_all(t, lm, pc_msg_log(&lg, lm));
+                if (r != 0) {
+                    return r;
+                }
+            }
             next += period;
             if ((int32_t)(next - xTaskGetTickCount()) <= 0) {
                 next = xTaskGetTickCount() + period; /* fell behind: do not burst */

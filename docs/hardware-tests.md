@@ -207,6 +207,10 @@ c819e69c... in `~/.panicor/backup/`). Each burn group confirmed separately.
 | 7 | panicord (dry run) with the release CA | armed without the development warning, clean disarm |
 | 8 | Release build (release config, devkit: no tamper marker) | first try: boot not counted (boot counter inside ESP_LOGI, compiled out at warning level - HISTORY.md); not confirmed, **rolled back by the 60 s timer** (first hardware test of that path). Fixed build: confirmed, boot +1, dry run armed |
 
+| 9 | Protocol v8 (C31): normal session host v8 / device v7 | refused (HELLO_ACK mismatch), as designed |
+| 10 | v8 release firmware from the v8 host over the frozen update mode | installed and confirmed: the first real cross-version update |
+| 11 | Logs to the host | the device's warnings arrive in panicord's log ("device: W (...) update: ..."), no console output |
+
 State afterwards: release firmware 1.0.0 (ESP-IDF 6.1.1), bootloader version 2, Secure Boot with
 the `~/.panicor` keys only, flash encryption release, JTAG and ROM download mode off, enrolled
 with the release CA. This board stays as it is (experiment); new boards will be ESP32-C5.

@@ -1200,16 +1200,26 @@ flowchart LR
          `BOOT_ROM_LOG_ALWAYS_OFF` (burns `UART_PRINT_CONTROL`) and
          `DIS_USB_SERIAL_JTAG_ROM_PRINT` - two more irreversible bits, listed in the first-boot
          burn list.
-  2. [ ] Firmware: `esp_log_set_vprintf` into a RAM ring buffer (also ESP-IDF's own messages),
+  2. [x] Firmware: `esp_log_set_vprintf` into a RAM ring buffer (also ESP-IDF's own messages),
          level from Kconfig; nothing written to flash. Reset reason and the last panic reason
          (RTC memory) kept for the next session.
-  3. [ ] Protocol v7: device -> host `LOG` message inside the TLS session (after STATUS, then
+  3. [x] Protocol v8 (was planned as v7): device -> host `LOG` message inside the TLS session (after STATUS, then
          when there is something new, rate-limited behind telemetry); the host writes it to its
          journal with the device id. Development builds keep the console in addition.
-  4. [ ] Tests: unit (ring buffer, truncation), simulator + interop (LOG reaches the journal,
+  4. [x] Tests: unit (ring buffer, truncation), simulator + interop (LOG reaches the journal,
          never before the handshake), devkit: a release board prints nothing on UART/USB.
-      Open question: should the host also be able to raise the log level of a release board
-      for one session (a CONFIG field), or is the build level fixed?
+      Done 2026-11-30: `hostlog.c` (ring of 32 lines, abnormal reset reason at boot), LOG 0x06
+      in sessions, one per telemetry frame; release: `ESP_CONSOLE_NONE`, warnings; panicord logs
+      them as "device: ..."; Session log sink (provisioning drops them). Tests: C core (vector),
+      simulator test, interop 49/49 (the Linux firmware's own lines in panicord's log). H2 (locked
+      down): v8 firmware installed from a v8 host over the frozen update mode while a normal
+      v7/v8 session was refused (first real cross-version update), the device's warnings arrive
+      in panicord's log, nothing on any console.
+      Step 1 still open: the ROM's boot messages (eFuses `UART_PRINT_CONTROL`,
+      `DIS_USB_SERIAL_JTAG_ROM_PRINT`) and the bootloader's log level (needs a bootloader
+      update) - irreversible, to be confirmed separately.
+      Open question kept: raising a release board's log level for one session (not done; the
+      build level is fixed).
 
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch

@@ -198,6 +198,16 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
         .map_err(|e| ArmError::Setup(format!("{}: {e}", cfg.device.display())))?;
     let deadline = Instant::now() + cfg.handshake_timeout();
     let mut session = Session::connect(Framed::new(port), tls, deadline)?;
+    // The device's log, over the authenticated session only (PLAN.md C31).
+    session.set_log_sink(|l| {
+        let lost = if l.dropped > 0 { format!(" ({} earlier line(s) lost on the device)", l.dropped) } else { String::new() };
+        let line = format!("device: {}{lost}", l.text);
+        if matches!(l.level, 'E' | 'W') {
+            log::warn(&line)
+        } else {
+            log::info(&line)
+        }
+    });
     log::info(&format!(
         "device authenticated (TLS 1.3, identity and epoch pinned{})",
         if cfg.pki.ca_cert.is_some() { ", project CA chain" } else { "" }

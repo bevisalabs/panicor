@@ -16,6 +16,10 @@ pub const TYPE_UPDATE_STATE: u8 = 0x05;
 pub const TYPE_UPDATE_QUERY: u8 = 0x15;
 pub const TYPE_UPDATE_CONFIRM: u8 = 0x16;
 pub const TYPE_UPDATE_BEGIN_BOOTLOADER: u8 = 0x17;
+/// Device -> host, sessions only (protocol v8, PLAN.md C31): one log line of the device.
+pub const TYPE_LOG: u8 = 0x06;
+pub const LOG_TEXT: usize = 128;
+pub const LOG_LEN: usize = 8 + LOG_TEXT;
 
 /// Firmware update over an authenticated session (docs/protocol.md, PLAN.md C29).
 pub mod update {
@@ -436,6 +440,20 @@ pub enum Message {
     UpdateConfirm,
     /// Update mode, device -> host.
     UpdateState(UpdateState),
+    /// Session, device -> host: a log line (PLAN.md C31).
+    Log(DeviceLog),
+}
+
+/// LOG: one line of the device's log, as the device wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceLog {
+    /// Per boot, from 0: a gap means lines lost on the way (or before this session).
+    pub seq: u32,
+    /// Lines the device dropped (full buffer) just before this one.
+    pub dropped: u16,
+    /// 'E', 'W', 'I', 'D', 'V' or '?'.
+    pub level: char,
+    pub text: String,
 }
 
 /// UPDATE_STATE (update mode, frozen since 1.0).
@@ -545,6 +563,17 @@ impl Message {
             Self::UpdateQuery => (TYPE_UPDATE_QUERY, vec![0u8; update::QUERY_LEN]),
             Self::UpdateConfirm => (TYPE_UPDATE_CONFIRM, vec![0u8; update::CONFIRM_LEN]),
             Self::UpdateState(s) => (TYPE_UPDATE_STATE, s.encode().to_vec()),
+            Self::Log(l) => {
+                let t = l.text.as_bytes();
+                let n = t.len().min(LOG_TEXT);
+                let mut b = vec![0u8; LOG_LEN];
+                b[0..4].copy_from_slice(&l.seq.to_le_bytes());
+                b[4..6].copy_from_slice(&l.dropped.to_le_bytes());
+                b[6] = l.level as u8;
+                b[7] = n as u8;
+                b[8..8 + n].copy_from_slice(&t[..n]);
+                (TYPE_LOG, b)
+            }
             Self::UpdateAck { stage, status, offset } => {
                 let mut b = vec![*stage, *status, 0, 0];
                 b.extend_from_slice(&offset.to_le_bytes());
@@ -580,6 +609,7 @@ fn expected_len(t: u8) -> Result<usize, ProtoError> {
         TYPE_UPDATE_QUERY => Ok(update::QUERY_LEN),
         TYPE_UPDATE_CONFIRM => Ok(update::CONFIRM_LEN),
         TYPE_UPDATE_STATE => Ok(update::STATE_LEN),
+        TYPE_LOG => Ok(LOG_LEN),
         other => Err(ProtoError::UnknownType(other)),
     }
 }
@@ -664,6 +694,19 @@ impl MessageDecoder {
                 if t == TYPE_UPDATE_QUERY { Message::UpdateQuery } else { Message::UpdateConfirm }
             }
             TYPE_UPDATE_STATE => Message::UpdateState(UpdateState::decode(&body)?),
+            TYPE_LOG => {
+                let n = body[7] as usize;
+                if n == 0 || n > LOG_TEXT || body[8 + n..].iter().any(|&b| b != 0) || !b"EWIDV?".contains(&body[6]) {
+                    return Err(ProtoError::BadValue("LOG length, padding or level"));
+                }
+                Message::Log(DeviceLog {
+                    seq: rd_u32(&body, 0),
+                    dropped: u16::from_le_bytes([body[4], body[5]]),
+                    level: body[6] as char,
+                    // the device's own text: shown, never interpreted; invalid UTF-8 replaced
+                    text: String::from_utf8_lossy(&body[8..8 + n]).chars().filter(|c| !c.is_control()).collect(),
+                })
+            }
             TYPE_UPDATE_ACK => {
                 if body[2..4] != [0, 0] {
                     return Err(ProtoError::BadValue("UPDATE_ACK padding"));

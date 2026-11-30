@@ -179,6 +179,9 @@ rm -f "$PANICOR_SIM_MOTION" "$PANICOR_SIM_STALL"
 if arm "$work/panicor.toml" "$work/d-motion.log"; then
     sleep 2.5
     if kill -0 "$daemon_pid" 2>/dev/null; then ok "armed and stable for 2.5 s (epoch key challenges answered)"; else bad "daemon died while armed"; tail -5 "$work/d-motion.log"; fi
+    # PLAN.md C31: the firmware's own log lines arrive over the session
+    grep -q "device: I (.*) session: session" "$work/d-motion.log" && ok "device log lines reach the host log (LOG, protocol v8)" \
+        || { bad "no device log lines in the host log"; grep -c "device:" "$work/d-motion.log"; }
     t0=$(date +%s%N)
     touch "$PANICOR_SIM_MOTION"
     wait_exit "$daemon_pid" 5

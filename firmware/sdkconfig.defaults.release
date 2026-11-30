@@ -42,7 +42,11 @@ CONFIG_BOOTLOADER_APP_SECURE_VERSION=1
 # Larger bootloader with Secure Boot and flash encryption.
 CONFIG_PARTITION_TABLE_OFFSET=0x10000
 
-# Fewer diagnostics on the UART pins (logs only to the host: open, PLAN.md C31).
+# Logs only to the host (PLAN.md C31): no console anywhere, the log lines go into the RAM ring
+# buffer and from there over the authenticated session. Warnings and errors only. The ROM's
+# own boot messages need eFuse bits (UART_PRINT_CONTROL, DIS_USB_SERIAL_JTAG_ROM_PRINT): a
+# separate, confirmed step.
+CONFIG_ESP_CONSOLE_NONE=y
 CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
 CONFIG_LOG_DEFAULT_LEVEL_WARN=y
 

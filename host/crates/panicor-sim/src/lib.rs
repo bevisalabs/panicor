@@ -112,6 +112,9 @@ pub struct Store {
     /// value plays a dongle of another firmware generation. The update mode (frozen, version
     /// 1) works whatever it is.
     pub protocol_version: u8,
+    /// Log lines the simulated firmware hands to the host in the next session (PLAN.md C31).
+    pub pending_logs: std::collections::VecDeque<(char, String)>,
+    pub log_seq: u32,
     /// The bootloader version (0 reads as 1, the first one) and the last installed image.
     pub bootloader_version: u32,
     pub bootloader_image: Option<Vec<u8>>,
@@ -877,6 +880,16 @@ impl Device {
                     rotation_q14: [0, 0, 0, 16384],
                 };
                 s.send(&Message::Telemetry(t))?;
+                // like the firmware: at most one log line per telemetry frame (PLAN.md C31)
+                let line = self.store.lock().unwrap().pending_logs.pop_front();
+                if let Some((level, text)) = line {
+                    let seq = {
+                        let mut st = self.store.lock().unwrap();
+                        st.log_seq += 1;
+                        st.log_seq - 1
+                    };
+                    s.send(&Message::Log(panicor_proto::app::DeviceLog { seq, dropped: 0, level, text }))?;
+                }
                 self.emit(Event::Telemetry(t.seq, t.state));
                 if override_seq.take().is_none() {
                     seq = seq.wrapping_add(1);

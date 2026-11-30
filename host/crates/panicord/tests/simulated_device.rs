@@ -683,3 +683,26 @@ fn configured_watchdog_that_cannot_be_opened_refuses() {
     assert!(e.contains("watchdog"), "{e}");
     assert!(!state_dir(name).join("armed").exists(), "no marker after a failed arming");
 }
+
+/// PLAN.md C31: the device's log lines reach panicord's log over the session, marked as the
+/// device's, one per telemetry frame.
+#[test]
+fn device_log_lines_reach_the_host_log() {
+    let name = "device-log";
+    let pki = TestPki::generate(&tmp(name));
+    let (tx, rx) = mpsc::channel();
+    panicord::log::capture(Some(tx));
+    let mut store = pki.device_store();
+    store.pending_logs.push_back(('W', "W (1234) session: something worth knowing".into()));
+    store.pending_logs.push_back(('I', "I (1240) sensor: BNO08x sw 3.2.13".into()));
+    let r = launch(name, &pki, store, Quirks::default(), None, "", None);
+    wait_armed(&r);
+    settle(&r);
+    r.stop.store(true, Ordering::SeqCst);
+    let (res, _) = outcome(r);
+    assert_eq!(res.unwrap(), Outcome::Stopped);
+    panicord::log::capture(None);
+    let lines: Vec<String> = rx.try_iter().collect();
+    let got = |s: &str| lines.iter().any(|l| l.contains("device: ") && l.contains(s));
+    assert!(got("something worth knowing") && got("BNO08x sw 3.2.13"), "{lines:#?}");
+}

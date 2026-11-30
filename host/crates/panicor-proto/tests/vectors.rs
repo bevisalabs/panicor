@@ -41,7 +41,7 @@ fn one_message(name: &str) -> Message {
 #[test]
 fn link_vectors() {
     let v = panicor_proto::PROTOCOL_VERSION;
-    assert_eq!(v, 7);
+    assert_eq!(v, 8);
     assert_eq!(one_frame("link_hello_session"), (Kind::Hello, vec![v, 1]));
     assert_eq!(one_frame("link_hello_provision"), (Kind::Hello, vec![v, 2]));
     assert_eq!(one_frame("link_hello_ack_ok"), (Kind::HelloAck, vec![v, 1, 0]));
@@ -189,4 +189,20 @@ fn update_mode_is_frozen() {
     assert_eq!(bl.encode(), vector("msg_update_begin_bootloader"));
     assert_eq!(Message::UpdateQuery.encode(), parse_hex(FROZEN[2].1).unwrap());
     assert_eq!(Message::UpdateConfirm.encode(), parse_hex(FROZEN[3].1).unwrap());
+}
+
+#[test]
+fn log_vector() {
+    use panicor_proto::app::DeviceLog;
+    let m = one_message("msg_log");
+    let want = DeviceLog { seq: 17, dropped: 2, level: 'W', text: "W (1234) session: session failed: -0x7280".into() };
+    assert_eq!(m, Message::Log(want.clone()));
+    assert_eq!(Message::Log(want).encode(), vector("msg_log"));
+    // strict: padding after the text, bad level
+    let mut b = vector("msg_log");
+    let last = b.len() - 1;
+    b[last] = 1;
+    let mut d = MessageDecoder::new();
+    d.push(&b);
+    assert!(d.next_message().is_err());
 }
