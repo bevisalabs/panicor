@@ -227,6 +227,10 @@ with the release CA. This board stays as it is (experiment); new boards will be 
 | 6 | Idle dry run, 10 min, devkit untouched on the desk | ~30 000 frames, all Quiet after the baseline: no false trigger, no sensor timeout, clean disarm |
 | 7 | Motion trigger (devkit moved by hand) | pass: MOTION latched (reasons gyro + accel: 740 mrad/s, 4951 mm/s²) in the first frame after the move, ~8 s after arming; trigger chain ran to "would power off" (dry run), exit code 3 |
 | 8 | Security flags from `pc_security.c` (C30 step 3), update d60e76f | confirmed, boot 5; STATUS flags: secure-boot, flash-encryption, jtag-disabled, secure-download, efuse-identity (all release flags under the stricter rules); armed on the release CA without a warning |
+| 9 | USB path and challenge round trip (C34 #8), first arming after the change | pinned: `0000:00:14.0/usb1[1d6b:0002]/1-6[303a:1001]` (no hub), round trip 66 ms; later armings: same path, no lag alarm |
+| 10 | Protocol v9 firmware 39d7b51 over the frozen update mode | confirmed, boot 6; dry run armed on the v9 host |
+| 11 | BNO085 FRS records (C34 #3 spike) | sw 3.2.13 part 10004148 build 6; serial record 0x4B4B **empty**, user record 0x74B4 **empty**: no per-unit factory ID |
+| 12 | Switch loop on, IO22 open (nothing wired) | MOTION (switch) in the baseline: arming failed, trigger fired (dry run, exit 3) |
 
 ## 5. Release hardening (irreversible: production device)
 

@@ -1325,35 +1325,35 @@ flowchart LR
     and link timing pinned at enrolment with a picture in control, an optional switch loop
     on one GPIO, a BNO085 fingerprint spike.
   - Steps:
-    1. [ ] Q13 failed arming: evidence failures trigger (TLS/identity, record checks, device
+    1. [x] Q13 failed arming: evidence failures trigger (TLS/identity, record checks, device
        refusals, motion or a fault in the baseline, a link error after the TLS handshake);
        "no dongle", no answer and configuration errors only refuse. Red mode
        (`system.red_mode`, switchable in control): every failed arming of the service
        triggers. Recovery hint: kernel parameter `systemd.mask=panicord.service`. Tuning and
        dry runs never fire for real.
-    2. [ ] #9 host-side check of the per-frame maxima against the host's thresholds
+    2. [x] #9 host-side check of the per-frame maxima against the host's thresholds
        (sustained over several frames: a zeroed threshold on the dongle no longer hides
        motion).
-    3. [ ] #4 magnetometer plausibility (on): |B| within `detection.mag_min_ut..mag_max_ut`
+    3. [x] #4 magnetometer plausibility (on): |B| within `detection.mag_min_ut..mag_max_ut`
        (default 15..150 uT) at the end of the baseline and while armed.
-    4. [ ] #11 frozen sensor: magnetometer or linear acceleration values unchanged for
+    4. [x] #11 frozen sensor: magnetometer or linear acceleration values unchanged for
        `detection.frozen_ms` (0 = off until trained). Environment measurement in the tuning
        (rest phase): longest unchanged runs and the |B| range of the real location, a
        proposal with tolerance.
-    5. [ ] #2 control: suspend state (setting, logind HandleLidSwitch /
+    5. [x] #2 control: suspend state (setting, logind HandleLidSwitch /
        LidSwitchIgnoreInhibited: a lid close ignores inhibitors by default), block it.
-    6. [ ] #6 checks in --check and control: IOMMU / Thunderbolt DMA protection, Thunderbolt
+    6. [x] #6 checks in --check and control: IOMMU / Thunderbolt DMA protection, Thunderbolt
        security level, SysRq; optional hotplug trigger (`trigger.on_hotplug`: a new USB,
        Thunderbolt or PCI device while armed).
-    7. [ ] #8 USB topology (sysfs port path, hubs) and challenge round trip pinned in the
+    7. [x] #8 USB topology (sysfs port path, hubs) and challenge round trip pinned in the
        record at enrolment; compared at arming (`link.topology = off|warn|refuse`, default
        warn); device clock against the host clock while armed (`link.max_lag_ms`); a picture
        of the chain in control. #8/#12 hints in control (enrol in presence, directly in the
        port).
-    8. [ ] #3 BNO085 fingerprint spike: read FRS 0x4B4B (serial) and 0x74B4 (user record) on
+    8. [x] #3 BNO085 fingerprint spike: read FRS 0x4B4B (serial) and 0x74B4 (user record) on
        the devkit (driver FRS read, logged once); if useful: write our own ID into the user
        record at enrolment (a label, not a secret: anyone with SPI access can read/write it).
-    9. [ ] #5 switch loop: NC switches in series from IO22 to GND, pull-up: high = open =
+    9. [x] #5 switch loop: NC switches in series from IO22 to GND, pull-up: high = open =
        motion (reason bit 9 SWITCH), enabled by a CONFIG flag (protocol v9); PCB pads or
        connector after the user's choice.
   - Notes:
@@ -1364,7 +1364,16 @@ flowchart LR
       list every write-protection group before burning.
     - #10 automated test with a rotation plate (slow rotation, gyro auto-calibration).
     - Tamper test on the locked devkit: later (user, 2026-11-30).
-  - Open: pads or connector for the switch loop (Q5).
+  - Results 2026-11-30: devkit on 39d7b51 (protocol v9), docs/hardware-tests.md rows 9-12.
+    #3: the devkit's BNO085 has an empty serial record and an empty user record (no factory
+    ID). #8: interop "foreign host" / "twin host" now trigger (an authentication failure is
+    evidence).
+  - Open:
+    - Q5 pads or connector for the switch loop (PCB: IO22 / MINI-1 pin 24, design.py not yet
+      changed); a closed-loop test on the devkit needs a wire IO22-GND.
+    - Q3b write our own label into the BNO085 user record at enrolment (detects a swap
+      with another genuine BNO085, not an emulator)?
+    - Frozen-sensor default: stays 0 until measured at the real location (tuning).
 
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
