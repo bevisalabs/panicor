@@ -273,6 +273,9 @@ watchdog, no IOMMU active, no Thunderbolt. Kit installed with `install-kit.sh` o
 | 28 | C36 package (suspend block default, logind drop-in, sleep hook, held-button trigger), power button held 2 s while armed (dry run) | classified **short**: coordinated power-off ("power button while armed: coordinated power-off", logind "Power key pressed short") |
 | 29 | Raw events of the power button (logind blocked), held 2-3 s | `KEY_POWER value=1` and `value=0` **15 us apart**: the ThinkPad's ACPI button reports one event, the hold is invisible to the OS (only the controller sees it and cuts the power after ~4 s). The held-button trigger works only on buttons that report the release for real |
 | 30 | Coordinated power-off held up by a service that stops in 90 s, armed for real, power button pressed, sensor moved after ~10 s | **powered off at once** on the movement: panicord stays armed through the coordinated shutdown (user's choice for the power button: coordinated, not an immediate trigger) |
+| 31 | Suspend while armed (dry run). `systemctl suspend -i` | refused by systemd 262 itself, also for root: ignoring inhibitors needs a polkit rule |
+| 32 | `systemctl start systemd-suspend.service` while armed (dry run; bypasses logind and the block) | the sleep hook reported it (18.581), **trigger at 18.588**, the hook returned at 18.599, `PM: suspend entry` at 18.600: the trigger runs before the suspend (for real the machine is off by then) |
+
 
 
 

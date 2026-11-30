@@ -264,6 +264,9 @@ fn sleep_hook() -> ExitCode {
     let mut k = OpenOptions::new().write(true).open("/dev/kmsg").ok();
     match ctl::request_within(&dir, "suspend", ctl::SUSPEND_WAIT + std::time::Duration::from_secs(2)).as_deref() {
         None | Some("disarmed") => {}
+        // panicord ended with the trigger before it could answer (a dry run; for real the
+        // machine is off by then)
+        Some("") => kmsg(&mut k, "suspend while armed: triggered (panicord ended)"),
         Some(r) => kmsg(&mut k, &format!("suspend while armed: {r}")),
     }
     ExitCode::SUCCESS

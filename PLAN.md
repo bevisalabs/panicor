@@ -1431,7 +1431,7 @@ flowchart LR
   - Open: which distribution the test machine runs; SSH access for running the tests from
     here (optional).
 
-- [ ] C36. **Suspend and the power button while armed** (requested 2026-11-30 after the
+- [x] C36. **Suspend and the power button while armed** (requested 2026-11-30 after the
   test-machine lid and power-button tests). Goal: an armed machine never sleeps with the keys in
   RAM, and holding the power button wipes the keys before the hardware cuts the power.
   - Steps:
@@ -1444,13 +1444,15 @@ flowchart LR
     4. [x] Power button: released within 1 s = coordinated power-off (as now); still held after
        1 s = trigger (reason "power button held"), before the controller cuts the power (~4 s).
     5. [x] Tests (press tracker, ctl suspend in the simulated-device tests), docs, runbook.
-    6. [ ] On the test machine (hardware-tests.md rows 28-30): the ThinkPad's ACPI power
+    6. [x] On the test machine (hardware-tests.md rows 28-32): the ThinkPad's ACPI power
        button reports press and release 15 us apart, so a hold is invisible to the OS; the
        held-button trigger only helps on buttons with a real release. Decided by the user: the
        power button stays a coordinated power-off; panicord stays armed through it (verified:
        motion during a 90 s shutdown powered off at once). Residual: holding the button until
-       the controller's cut (~4 s) during a slow shutdown leaves the keys in RAM. Open:
-       `systemctl suspend -i` while armed.
+       the controller's cut (~4 s) during a slow shutdown leaves the keys in RAM. Suspend
+       while armed: `systemctl suspend -i` is refused by systemd 262 (polkit); starting
+       systemd-suspend.service directly is caught by the sleep hook, the trigger runs 12 ms
+       before the suspend entry (rows 31-32).
 
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
