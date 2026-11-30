@@ -270,6 +270,10 @@ watchdog, no IOMMU active, no Thunderbolt. Kit installed with `install-kit.sh` o
 | 25 | Power button while armed (dry run), held for 5 s | coordinated power-off at once ("power button while armed: coordinated power-off", queued, disarmed, no trigger); the controller's hard cut after 4 s never came, the machine was already powering off |
 | 26 | Power cut (`sysrq o`) 1 s after ARMED, boot, arm again | arms **without reconfirm**: record session 56 / boot 54, device boot 55 session 57, accepted. The armed marker is in /run: no "ended while armed" trigger after a power cut (by design) |
 | 27 | Disk key gone from RAM after a trigger | not testable here (needs a cold-boot rig); covered by the VM RAM measurements (`ramdump-exp.sh`); on this hardware "wipe done" 2 ms after the trigger |
+| 28 | C36 package (suspend block default, logind drop-in, sleep hook, held-button trigger), power button held 2 s while armed (dry run) | classified **short**: coordinated power-off ("power button while armed: coordinated power-off", logind "Power key pressed short") |
+| 29 | Raw events of the power button (logind blocked), held 2-3 s | `KEY_POWER value=1` and `value=0` **15 us apart**: the ThinkPad's ACPI button reports one event, the hold is invisible to the OS (only the controller sees it and cuts the power after ~4 s). The held-button trigger works only on buttons that report the release for real |
+| 30 | Coordinated power-off held up by a service that stops in 90 s, armed for real, power button pressed, sensor moved after ~10 s | **powered off at once** on the movement: panicord stays armed through the coordinated shutdown (user's choice for the power button: coordinated, not an immediate trigger) |
+
 
 
 
