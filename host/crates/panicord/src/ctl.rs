@@ -217,8 +217,6 @@ pub fn request(dir: &Path, line: &str) -> Option<String> {
     Some(reply.trim().to_string())
 }
 
-
-
 #[cfg(test)]
 mod tests {
     use super::*;

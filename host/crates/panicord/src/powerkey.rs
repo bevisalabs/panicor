@@ -38,9 +38,11 @@ fn is_press(ev: &[u8; EVENT_LEN]) -> bool {
 /// Open the buttons now (arming) and call `on_press` for every press. Returns how many
 /// devices are watched.
 pub fn watch(on_press: impl Fn() + Send + Sync + Clone + 'static) -> io::Result<usize> {
+    // All devices open before the first watcher starts: a failure then leaves nothing running
+    // (the caller leaves the button to logind, and both would act on a press).
+    let files = find().iter().map(File::open).collect::<io::Result<Vec<_>>>()?;
     let mut n = 0;
-    for path in find() {
-        let mut f = File::open(&path)?;
+    for mut f in files {
         let cb = on_press.clone();
         thread::Builder::new().name("panicor-powerkey".into()).spawn(move || {
             let mut ev = [0u8; EVENT_LEN];

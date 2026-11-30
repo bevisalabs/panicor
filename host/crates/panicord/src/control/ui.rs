@@ -324,7 +324,9 @@ fn full_screen(env: &Env) -> io::Result<()> {
         let run = loop {
             let (w, h) = term::size().unwrap_or((80, 24));
             let frame = ui.render(w, h);
-            print!("\x1b[H{}", frame.join("\r\n"));
+            // each line cleared to its end, the rest of the screen below: a shorter frame leaves
+            // nothing of the previous one
+            print!("\x1b[H{}\x1b[J", frame.iter().map(|l| format!("{l}\x1b[K")).collect::<Vec<_>>().join("\r\n"));
             io::stdout().flush()?;
             match keys.read() {
                 Key::None => continue,
@@ -413,6 +415,13 @@ fn lines_on_stdin(env: &Env) -> io::Result<()> {
 
 /// `panicorctl control [--lines]`.
 pub fn control(env: &Env, line_mode: bool) -> io::Result<()> {
+    term::on_panic(|| {
+        term::restore();
+        if steps::PANICORD_STOPPED_FOR_TUNING.load(std::sync::atomic::Ordering::SeqCst) {
+            let ok = std::process::Command::new("systemctl").args(["start", "panicord"]).status().is_ok_and(|s| s.success());
+            eprintln!("\npanicorctl control failed while tuning; panicord {}", if ok { "started again" } else { "could NOT be started again: the machine is NOT protected" });
+        }
+    });
     let dumb = std::env::var("TERM").map(|t| t == "dumb").unwrap_or(true);
     let small = term::size().is_none_or(|(w, h)| w < 40 || h < 12);
     if line_mode {

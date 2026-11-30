@@ -1233,13 +1233,14 @@ flowchart LR
       stdin lock the menu holds (same class as the tuning-screen hang).
     - [x] D3. Tuning while panicord holds the dongle: stop the unit unless inactive/failed,
       the configured `state_dir` in `panicorctl tune`.
-    - [ ] D4. `panic = "abort"`: terminal and "start panicord again" not restored on a panic.
+    - [x] D4. `panic = "abort"`: terminal and "start panicord again" not restored on a panic.
     - [x] D5. WARNING `edit::write_atomic` as root: fixed temp name, follows symlinks, file
       becomes root-owned.
-    - [ ] D6. Facts gather runs children without timeout while the terminal is raw.
-    - [ ] D7. Orderly stop: `session.close()` can block before the armed marker is cleared.
-    - [ ] D8. Dry-run/tuning sessions took a logind shutdown inhibitor.
-    - [ ] D9. Log capture without a guard; smaller items (power key partial failure, Ctrl+C
+    - [x] D6. Facts gather runs children without timeout while the terminal is raw.
+    - [x] D7. Orderly stop: `session.close()` can block before the armed marker is cleared.
+      Done with L4: a tty write blocks at most 2 s, below the unit's TimeoutStopSec=5s.
+    - [x] D8. Dry-run/tuning sessions took a logind shutdown inhibitor.
+    - [x] D9. Log capture without a guard; smaller items (power key partial failure, Ctrl+C
       in the proposal view, `--lines` on a tty, redraw without clear-to-end, typos).
   - Link, protocol, provisioning, simulator:
     - [x] L1. WARNING `Record::store`/`log` as root followed a planted `.rec.tmp`/`.log`

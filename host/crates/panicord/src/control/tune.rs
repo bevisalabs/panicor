@@ -656,7 +656,8 @@ pub struct Driver {
 }
 
 /// The configuration a tuning session runs with: the file as it is now, forced into dry run,
-/// with its own state directory (armed marker, control socket), no watchdog, no suspend block.
+/// with its own state directory (armed marker, control socket), no watchdog, no suspend block;
+/// no power button and so no reboot block either (`Deps::power_key` false, daemon.rs).
 pub fn session_config(path: &Path, state_dir: &Path) -> Result<Config, String> {
     let mut cfg = Config::load(path)?;
     cfg.dry_run = true;
@@ -903,7 +904,7 @@ fn screen_loop(config: &Path, drv: &Driver, logs: &Receiver<String>, det: &mut D
                     rec.set_phase(Phase::Rest, now_ms);
                     proposal = None;
                 }
-                Key::Esc | Key::Char('q') => proposal = None,
+                Key::Esc | Key::Char('q') | Key::Ctrl('c') => proposal = None,
                 _ => {}
             }
             continue;

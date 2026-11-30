@@ -93,10 +93,50 @@ impl Env {
         if !self.live {
             return None;
         }
-        let out = Command::new(args[0]).args(&args[1..]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        run_bounded(args, CMD_LIMIT)
     }
 }
+
+/// A probe that hangs (D-Bus, a big journal, a stuck block device) must not freeze `control`:
+/// its screen is in raw mode, Ctrl+C is only a key there.
+const CMD_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// stdout of `args`, None when it cannot run or takes longer than `limit` (then killed).
+fn run_bounded(args: &[&str], limit: std::time::Duration) -> Option<String> {
+    use std::io::Read;
+    let mut child = Command::new(args[0]).args(&args[1..]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    // read meanwhile: a full pipe would stop the child before it can exit
+    let reader = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = stdout.read_to_end(&mut v);
+        v
+    });
+    let end = std::time::Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let out = reader.join().ok()?;
+    Some(String::from_utf8_lossy(&out).trim().to_string())
+}
+
+#[cfg(test)]
+#[test]
+fn a_hanging_probe_is_killed_at_its_limit() {
+    let t = std::time::Instant::now();
+    assert_eq!(run_bounded(&["sleep", "30"], std::time::Duration::from_millis(200)), None);
+    assert!(t.elapsed() < std::time::Duration::from_secs(2));
+    assert_eq!(run_bounded(&["echo", "hi"], CMD_LIMIT).as_deref(), Some("hi"));
+}
+
 
 fn item(key: &str, label: &str, level: Level, value: impl Into<String>, detail: impl Into<String>) -> Item {
     Item { key: key.into(), label: label.into(), level, value: value.into(), detail: detail.into() }

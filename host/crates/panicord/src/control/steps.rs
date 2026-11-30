@@ -412,11 +412,15 @@ pub fn run(s: &Step, env: &Env, f: &Facts, io: &mut Io) -> Result<String, String
 }
 
 /// Where tuning sessions keep their armed marker and control socket: never panicord's own, so a
-/// tuning run can neither leave a marker that makes the real daemon trigner nor answer its
+/// tuning run can neither leave a marker that makes the real daemon trigger nor answer its
 /// socket.
 pub const TUNE_STATE_DIR: &str = "/run/panicor-tune";
 
 /// Stop panicord while tuning (it holds the dongle), start it again afterwards.
+/// Set while the tuning step has panicord stopped: a panic (release builds abort) must not
+/// leave the machine silently unprotected; the hook in `ui::control` starts it again.
+pub static PANICORD_STOPPED_FOR_TUNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn tune(env: &Env, io: &mut Io) -> Result<String, String> {
     // Anything but stopped: "activating" is the restart back-off after a missing dongle, and
     // systemd would start panicord in the middle of the tuning run.
@@ -427,6 +431,7 @@ fn tune(env: &Env, io: &mut Io) -> Result<String, String> {
             return Ok("not started".into());
         }
         run_cmd(io, &["systemctl".into(), "stop".into(), "panicord".into()])?;
+        PANICORD_STOPPED_FOR_TUNING.store(true, std::sync::atomic::Ordering::SeqCst);
     }
     let dir = env.path(TUNE_STATE_DIR);
     let r = fs::create_dir_all(&dir)
@@ -441,6 +446,7 @@ fn tune(env: &Env, io: &mut Io) -> Result<String, String> {
         });
     if active {
         let again = run_cmd(io, &["systemctl".into(), "start".into(), "panicord".into()]);
+        PANICORD_STOPPED_FOR_TUNING.store(false, std::sync::atomic::Ordering::SeqCst);
         if let Err(e) = again {
             return Err(format!("{}; starting panicord again failed: {e} — the machine is NOT protected", r.unwrap_or_else(|e| e)));
         }

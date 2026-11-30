@@ -6,6 +6,35 @@ use std::io::{self, Write};
 
 pub struct Raw {
     orig: libc::termios,
+    /// The outermost Raw: its saved state is what the panic hook restores.
+    outer: bool,
+}
+
+/// The terminal state before the outermost Raw, for the panic hook: release builds abort on a
+/// panic (`panic = "abort"`), no Drop runs, and the terminal would stay raw, in the alternate
+/// screen, with Ctrl+C off.
+static SAVED: std::sync::Mutex<Option<libc::termios>> = std::sync::Mutex::new(None);
+
+/// Put the terminal back as it was before raw mode (panic hook; also safe when not raw).
+pub fn restore() {
+    // try_lock: a panic while the lock is held must not hang the hook
+    if let Ok(mut g) = SAVED.try_lock() {
+        if let Some(t) = g.take() {
+            print!("\x1b[0m\x1b[?25h\x1b[?1049l\r\n");
+            let _ = io::stdout().flush();
+            // SAFETY: restore the saved termios.
+            unsafe { libc::tcsetattr(0, libc::TCSAFLUSH, &t) };
+        }
+    }
+}
+
+/// Run `f` from the panic hook, before the earlier hooks and the default report.
+pub fn on_panic(f: fn()) {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        f();
+        prev(info);
+    }));
 }
 
 impl Raw {
@@ -25,9 +54,19 @@ impl Raw {
             if libc::tcsetattr(0, libc::TCSAFLUSH, &t) != 0 {
                 return Err(io::Error::last_os_error());
             }
+            let outer = {
+                let mut g = SAVED.lock().unwrap_or_else(|e| e.into_inner());
+                let outer = g.is_none();
+                if outer {
+                    *g = Some(orig);
+                }
+                outer
+            };
+            static HOOK: std::sync::Once = std::sync::Once::new();
+            HOOK.call_once(|| on_panic(restore));
             print!("\x1b[?1049h\x1b[?25l");
             io::stdout().flush()?;
-            Ok(Self { orig })
+            Ok(Self { orig, outer })
         }
     }
 }
@@ -38,6 +77,9 @@ impl Drop for Raw {
         let _ = io::stdout().flush();
         // SAFETY: restore the saved termios.
         unsafe { libc::tcsetattr(0, libc::TCSAFLUSH, &self.orig) };
+        if self.outer {
+            *SAVED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
     }
 }
 

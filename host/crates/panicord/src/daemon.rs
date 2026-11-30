@@ -350,12 +350,19 @@ pub fn run(cfg: &Config, mut deps: Deps) -> Result<Outcome, ArmError> {
                 false
             }
         };
-    let _shutdown_inhibitor = match inhibit::Inhibitor::acquire_shutdown(power_key) {
-        Ok(i) => Some(i),
-        Err(e) => {
-            log::warn(&format!("could not block reboot/power-off through logind: {e}"));
-            None
+    // Armed for real: reboot/power-off go through panicorctl. A dry run keeps the block too
+    // while it watches the power button (else logind would act on a test press), but a tuning
+    // session (no power button) must not tell logind "panicor is armed".
+    let _shutdown_inhibitor = if !cfg.dry_run || deps.power_key {
+        match inhibit::Inhibitor::acquire_shutdown(power_key) {
+            Ok(i) => Some(i),
+            Err(e) => {
+                log::warn(&format!("could not block reboot/power-off through logind: {e}"));
+                None
+            }
         }
+    } else {
+        None
     };
     armed.store(true, Ordering::SeqCst);
     let cap = Duration::from_secs(cfg.system.shutdown_cap_s.into());
