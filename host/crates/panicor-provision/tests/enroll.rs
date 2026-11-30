@@ -18,10 +18,18 @@ fn tmp(name: &str) -> PathBuf {
     d
 }
 
-fn open(path: &Path) -> Result<Framed<std::fs::File>, String> {
-    // The simulator clears the pty's exclusive flag within 50 ms of a client leaving.
-    std::thread::sleep(Duration::from_millis(150));
-    Ok(Framed::new(panicor_link::serial::open_tty(path).map_err(|e| e.to_string())?))
+fn open(path: &Path) -> Result<Framed<panicor_link::serial::Tty>, String> {
+    // The simulator clears the pty's exclusive flag when it notices the client has left (its
+    // own slave fd keeps the tty alive): a quick reopen can still find it set. Busy only.
+    let end = std::time::Instant::now() + Duration::from_secs(12);
+    loop {
+        std::thread::sleep(Duration::from_millis(150));
+        match panicor_link::serial::open_tty(path) {
+            Ok(f) => return Ok(Framed::new(f)),
+            Err(e) if e.raw_os_error() == Some(libc::EBUSY) && std::time::Instant::now() < end => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
 }
 
 fn enroll(dir: &Path, rec: &Path, sim: &SimHandle, opts: &EnrollOptions) -> Result<Enrolled, String> {

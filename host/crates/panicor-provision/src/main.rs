@@ -128,7 +128,7 @@ fn parse() -> Result<Args, String> {
     Ok(a)
 }
 
-fn open(port: &Path) -> Result<Framed<std::fs::File>, String> {
+fn open(port: &Path) -> Result<Framed<panicor_link::serial::Tty>, String> {
     let f = panicor_link::serial::open_tty(port).map_err(|e| format!("{}: {e}", port.display()))?;
     Ok(Framed::new(f))
 }

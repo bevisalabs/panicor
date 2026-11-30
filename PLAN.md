@@ -1401,10 +1401,15 @@ flowchart LR
     4. [x] Trial: kit built, installed into a directory with `ROOT=`, config valid.
        (2026-11-30: 4.9 MB, both packages, modes root-only, a second install refuses to
        overwrite, `panicord --check` accepts the config, the udev serial matches the dongle.)
-    5. [ ] On the test machine: install, dry run, setup (done 2026-11-30, hardware-tests.md
-       "Test machine"), the tests of docs/test-machine.md (open: need the user to power the
-       machine on after each trigger; netconsole to the development machine needs UDP 6666
-       open in its nftables input chain).
+    5. [ ] On the test machine: install, dry run, setup, real triggers (motion, pull, link
+       loss, kill -9, coordinated reboot) passed 2026-11-30 (hardware-tests.md "Test
+       machine"). Open: lid, power cut after arming, RAM check after a trigger.
+    6. [x] Fixes from the tests: RestartSec=100ms with back-off (kill -9 left 5 s unprotected);
+       the tty close no longer hangs on a deaf dongle.
+    7. [ ] **Deaf dongle after a warm host reboot** (USB stays powered): find the cause (UART
+       console of the devkit: ROM download-mode halt or a hung app?), then fix: avoid the
+       trigger, or a "hard" restart of the dongle (deep sleep resets the USB block) commanded
+       over the authenticated session before the host reboots (user's idea, 2026-11-30).
   - Open: which distribution the test machine runs; SSH access for running the tests from
     here (optional).
 

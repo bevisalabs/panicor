@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// A file descriptor plus an optional read deadline. A read past the deadline takes what is
 /// already there and fails with `ErrorKind::TimedOut` only when nothing is (a deadline of
@@ -105,11 +105,72 @@ impl<F: Read + Write + AsRawFd> Write for Port<F> {
     }
 }
 
+/// The dongle's tty. On close the kernel waits until all output was taken
+/// (`tty_wait_until_sent`, up to 30 s for cdc_acm): a deaf dongle would hold every tool's
+/// exit and panicord's orderly stop beyond systemd's stop timeout (seen on the test machine,
+/// 2026-11-30). So the close waits while the device takes the output (the last frames, a TLS
+/// close, still go out) and discards it only when nothing moved for `CLOSE_STALL` (a deaf
+/// device), at the latest after `CLOSE_DRAIN_MAX`.
+#[derive(Debug)]
+pub struct Tty(File);
+
+const CLOSE_STALL: Duration = Duration::from_millis(1000);
+const CLOSE_DRAIN_MAX: Duration = Duration::from_millis(5000);
+
+impl Read for Tty {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl Write for Tty {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl AsRawFd for Tty {
+    fn as_raw_fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+}
+
+impl Drop for Tty {
+    fn drop(&mut self) {
+        let fd = self.0.as_raw_fd();
+        let queued = || {
+            let mut n: libc::c_int = 0;
+            // SAFETY: TIOCOUTQ writes one int.
+            if unsafe { libc::ioctl(fd, libc::TIOCOUTQ, &mut n) } < 0 { 0 } else { n }
+        };
+        let start = Instant::now();
+        let (mut last, mut moved) = (queued(), Instant::now());
+        // Wait while the device takes the output; a device that takes nothing for
+        // CLOSE_STALL is deaf: what it did not take is discarded.
+        while last > 0 && moved.elapsed() < CLOSE_STALL && start.elapsed() < CLOSE_DRAIN_MAX {
+            std::thread::sleep(Duration::from_millis(5));
+            let now = queued();
+            if now < last {
+                moved = Instant::now();
+            }
+            last = now;
+        }
+        if last > 0 {
+            // SAFETY: plain syscall on the fd this Tty owns; the File closes it afterwards.
+            unsafe { libc::tcflush(fd, libc::TCOFLUSH) };
+        }
+    }
+}
+
 /// Open a tty in raw mode, exclusively, blocking I/O. Two locks: TIOCEXCL keeps other
 /// programs out, but not a second process with CAP_SYS_ADMIN; an flock keeps out every other
 /// panicor process, root included (2026-11-30: a tuning run and a root panicord could share
 /// the dongle and corrupt each other's session). A held lock is `WouldBlock`.
-pub fn open_tty(path: &Path) -> io::Result<Port<File>> {
+pub fn open_tty(path: &Path) -> io::Result<Port<Tty>> {
     let c = CString::new(path.as_os_str().as_encoded_bytes())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))?;
     // SAFETY: c is a valid NUL-terminated string.
@@ -134,7 +195,7 @@ pub fn open_tty(path: &Path) -> io::Result<Port<File>> {
         return Err(io::Error::last_os_error());
     }
     flush_input(fd)?;
-    Ok(Port::new(file))
+    Ok(Port::new(Tty(file)))
 }
 
 /// Put a tty into raw 8N1 mode.

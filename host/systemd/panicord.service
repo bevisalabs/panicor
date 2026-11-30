@@ -16,7 +16,12 @@ Type=exec
 ExecStart=/usr/bin/panicord --config /etc/panicor/panicor.toml
 # Exit code 2 = arming failed (machine not protected): retry instead of staying unarmed.
 Restart=on-failure
-RestartSec=5s
+# A killed or crashed panicord must restart at once: the restart finds the armed marker and
+# triggers (measured 2026-11-30: with RestartSec=5s the machine was unprotected for 5.1 s).
+# Repeated failures (no dongle) back off to 5 s (systemd 254+).
+RestartSec=100ms
+RestartSteps=10
+RestartMaxDelaySec=5s
 RestartPreventExitStatus=1 3
 # A stop (SIGTERM) disarms cleanly, except while systemd is shutting down or rebooting: then
 # it triggers, unless root announced that shutdown with panicorctl reboot|poweroff.

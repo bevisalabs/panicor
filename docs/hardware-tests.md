@@ -248,6 +248,15 @@ watchdog, no IOMMU active, no Thunderbolt. Kit installed with `install-kit.sh` o
 | 4 | Dry run | armed, ~48 frames/s, quiet |
 | 5 | Setup: `init_on_free=1` (UKI rebuilt, the old one kept as `arch-linux-before-panicor.efi`), lid respects the suspend block, `inhibit_suspend`, watchdog `/dev/watchdog0`, reboot | all checks green except memory encryption (none), UEFI MOR, IOMMU (firmware setting); after the reboot the dongle answered at once (boot +1) |
 | 6 | Environment measurement (rest, 75 s, laptop on a desk) | magnetometer unchanged at most 60 ms, acceleration 120 ms: `frozen_ms` 600 proposed; field 54-58 uT; not adopted (no allowed-disturbance phase yet) |
+| 7 | Power-off route alone: `poweroff-probe.sh --yes sysrq` (idle) | power off; "Stopping disk" 188 ms after the go (kernel log streamed over SSH: the development machine's firewall drops the netconsole) |
+| 8 | Real trigger: laptop moved | `panicor: TRIGGER` (motion) -> wipe done 2 ms -> page cache dropped 29 ms -> `sysrq: Power Off` 32 ms -> disk stopped 116 ms; power off |
+| 9 | Real trigger: dongle pulled out | triggered by **motion** (pulling moves the sensor) before the USB disconnect; power off 39 ms after TRIGGER |
+| 10 | Real trigger: USB unbind in software, dongle at rest | "device disconnected or I/O error"; power off 42 ms after TRIGGER |
+| 11 | `kill -9 panicord` while armed | restart triggered "previous panicord ended while armed" **5.1 s** after the kill (RestartSec=5s): fixed, RestartSec=100ms with back-off to 5 s |
+| 12 | `panicorctl reboot` while armed | announced, queued, disarmed, no trigger; MOR set; the shutdown hook runs after journald (not in the journal) |
+| 13 | **After a warm reboot the dongle is deaf** (it stays powered) | enumerates, takes no data (the host's close waits in `tty_wait_until_sent`); an RTS reset (chip restarts: boot counter rises) and a USB port disable/enable do not help, only a replug. A fresh dongle survives open/close cycles, driver rebind, deauthorize, port reset and 20 s runtime suspend. Reproduced once more on purpose. `usbmon` is blocked by the kernel lockdown. Open: UART console of the devkit for the ROM/app output |
+| 14 | Host tools with the deaf dongle | close() hung up to 30 s: fixed (`serial::Tty`: wait while the device takes output, discard after 1 s without progress) |
+
 
 ## 5. Release hardening (irreversible: production device)
 

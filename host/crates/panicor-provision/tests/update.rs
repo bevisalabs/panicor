@@ -17,7 +17,7 @@ fn tmp(name: &str) -> PathBuf {
 
 /// The simulator keeps a refused session until it notices the host is gone (as the
 /// firmware does), so the tty can stay locked for a few seconds: retry.
-fn open(path: &Path) -> Framed<std::fs::File> {
+fn open(path: &Path) -> Framed<panicor_link::serial::Tty> {
     let end = std::time::Instant::now() + Duration::from_secs(10);
     loop {
         std::thread::sleep(Duration::from_millis(150));
