@@ -1276,19 +1276,31 @@ flowchart LR
     - [x] F4. Self-issued identity: a failed COMMIT leaves the device stuck in WRONG_STATE.
     - [x] F5. `CONFIG_MBEDTLS_THREADING_C` not pinned (signer and link task share PSA);
       stale build directories from ESP-IDF 5.5.6.
-    - [ ] F6. App update accepted while the running image is still pending verify; failed
-      rollback ignored. Host side done with L9 (no update over a pending one). **Decision for
-      the user**: refusing BEGIN while pending changes the
-      frozen update mode's behaviour (not its wire format).
+    - [x] F6. App update accepted while the running image is still pending verify; failed
+      rollback ignored. Host side done with L9 (no update over a pending one). Decided by the
+      user 2026-11-30: the firmware keeps accepting it (the pending image is simply replaced,
+      frozen update mode unchanged); the failed rollback is logged. **Open point:** the
+      correctness of an update has to be ensured another way (see "Open questions" below).
     - [x] F7. `usb_link_reset`: `xStreamBufferReset` fails while the RX task is blocked.
     - [x] F8. The boot self-check proves nothing (keystore, sensor).
     - [x] F9. A failed boot counter increment goes unnoticed.
     - [x] F10. UPDATE_* messages inside a session are dropped silently (comment says "ends").
     - [x] F11. Dead code and stale comments (empty keystore component, ATECC backend id,
       TinyUSB, NRST, unused parameters).
-    - [ ] F12. Linux simulation: an asynchronous sensor start for F2/F3. Not done: the linux
-      target replaces sensor.c by a stub, so a simulation there would test the stub. The
-      right test is sensor.c host-built against a fake bno08x driver (open).
+    - [x] F12. `firmware/main/sensor.c` built for the host (`make -C
+      firmware/components/panicor_core/test`, `test_sensor`): FreeRTOS on pthreads and a
+      scripted fake bno08x driver (`test/sensor_host/`). Covers the boot stop, motion latch,
+      sensor reset / read error / stale reports, a failed configure, F3 (a late START
+      completion does not answer the next STOP) and F2 (tamper during configure latches at
+      start, later starts refused). Both fixes verified by reverting them (the test fails).
+  - [ ] C33 devkit: signed release update of the locked devkit to the C33 firmware
+    (`secure.sh build/sign/update release`), then the hardware checks (dry runs only).
+  - Open questions (C33):
+    - Q1. Update correctness (F6 follow-up): how is a correct update ensured beyond signature,
+      secure version and the confirm-after-session rule? Candidates: the host refuses to
+      confirm unless a full armed dry-run session with telemetry passed; an image hash
+      reported in INFO and compared with the signed image; a staged update test in CI
+      (linux-device) before signing.
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
       (check-in within an interval while armed, warning, grace period, then coordinated

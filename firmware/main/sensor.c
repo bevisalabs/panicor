@@ -236,8 +236,10 @@ esp_err_t sensor_init(void (*on_latch)(void))
 
 /* Worst case of START: draining the old reports (64 x 20 ms), the reset command (0.2 s), the
  * reset itself (1.5 s + 0.3 s), the product ID (0.6 s) and six Set Feature writes (0.2 s
- * each): about 5.1 s. */
+ * each): about 5.1 s. The host test (test_sensor.c) shortens it. */
+#ifndef COMMAND_TIMEOUT_MS
 #define COMMAND_TIMEOUT_MS 6000
+#endif
 
 static esp_err_t command(int cmd, const pc_config_t *cfg)
 {
