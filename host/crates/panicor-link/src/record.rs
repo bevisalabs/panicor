@@ -235,6 +235,7 @@ impl Record {
             .open(&tmp)
             .map_err(|e| format!("{}: {e}", tmp.display()))?;
         f.write_all(self.text().as_bytes()).and_then(|_| f.sync_all()).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        keep_owner(&f, &path, dir).map_err(|e| format!("{}: {e}", tmp.display()))?;
         fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
         File::open(dir).and_then(|d| d.sync_all()).map_err(|e| format!("{}: {e}", dir.display()))
     }
@@ -486,4 +487,21 @@ mod tests {
         r.log(&dir, "test");
         fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+/// A record written by root keeps the owner of the record it replaces (or, for a new one, of
+/// its directory): a root `panicorctl control` or `panicord` must not lock an ordinary user's
+/// records away (2026-11-30: `~/.panicor/records` became root-owned, the user's dry runs
+/// could no longer arm). Without root nothing changes (and nothing could).
+fn keep_owner(new: &File, path: &Path, dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: plain call.
+    if unsafe { libc::geteuid() } != 0 {
+        return Ok(());
+    }
+    let owner = fs::metadata(path).or_else(|_| fs::metadata(dir))?;
+    if owner.uid() == 0 {
+        return Ok(());
+    }
+    std::os::unix::fs::fchown(new, Some(owner.uid()), Some(owner.gid()))
 }

@@ -2,7 +2,7 @@
 //! size; everything restored on every way out (Drop, also while unwinding). std + libc only,
 //! like kira's go-tui-slim.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 
 pub struct Raw {
     orig: libc::termios,
@@ -129,10 +129,16 @@ impl Keys {
     pub fn read(&mut self) -> Key {
         if self.buf.is_empty() {
             let mut b = [0u8; 64];
-            match io::stdin().read(&mut b) {
-                Ok(n) if n > 0 => self.buf.extend_from_slice(&b[..n]),
-                _ => return Key::None,
+            // Straight from fd 0, not io::stdin(): a caller may hold the (non-reentrant) stdin
+            // lock - `control` does while a step such as the tuning screen runs - and
+            // io::stdin().read() would wait for it forever (2026-11-30: control hung at the
+            // first key in the tuning screen, Ctrl+C included).
+            // SAFETY: read into a local buffer of its own length.
+            let n = unsafe { libc::read(0, b.as_mut_ptr().cast(), b.len()) };
+            if n <= 0 {
+                return Key::None;
             }
+            self.buf.extend_from_slice(&b[..n as usize]);
         }
         let (k, n) = decode(&self.buf);
         self.buf.drain(..n.max(1).min(self.buf.len()));
@@ -186,6 +192,23 @@ pub fn wrap(s: &str, w: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A held stdin lock must not block reading keys (the deadlock of 2026-11-30).
+    #[test]
+    fn keys_read_while_stdin_is_locked() {
+        // fd 0 = /dev/null: a read returns at once, so only the lock could make it wait
+        let null = std::fs::File::open("/dev/null").unwrap();
+        // SAFETY: duplicating a valid descriptor onto 0 (no other test reads stdin).
+        assert!(unsafe { libc::dup2(std::os::fd::AsRawFd::as_raw_fd(&null), 0) } == 0);
+        let lock = io::stdin().lock();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut k = Keys::new();
+            tx.send(k.read()).unwrap();
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(), "Keys::read waited for the stdin lock");
+        drop(lock);
+    }
 
     #[test]
     fn keys_and_layout() {

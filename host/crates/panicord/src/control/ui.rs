@@ -463,6 +463,45 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    /// Every step of every section can be selected and drawn (2026-11-30: control hung when
+    /// moving from gyro to accel in the Detection section).
+    #[test]
+    fn every_step_of_every_section_renders() {
+        let (root, env) = fake("ui-all");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let env2 = Env { root: env.root.clone(), config: env.config.clone(), live: env.live };
+        std::thread::spawn(move || {
+            let mut ui = Ui::new(&env2);
+            ui.color = false;
+            for sec in 0..SECTIONS.len() {
+                while ui.sec > 0 {
+                    ui.key(Key::Left).unwrap();
+                    ui.key(Key::Up).unwrap();
+                }
+                for _ in 0..sec {
+                    ui.key(Key::Down).unwrap();
+                }
+                ui.key(Key::Right).unwrap();
+                for n in 0..40 {
+                    let _ = ui.render(120, 40);
+                    tx.send(format!("{} step {n}", SECTIONS[sec])).unwrap();
+                    ui.key(Key::Down).unwrap();
+                }
+                ui.key(Key::Left).unwrap();
+            }
+            tx.send("done".into()).unwrap();
+        });
+        let mut last = String::new();
+        loop {
+            match rx.recv_timeout(std::time::Duration::from_secs(10)) {
+                Ok(m) if m == "done" => break,
+                Ok(m) => last = m,
+                Err(_) => panic!("control hangs after: {last}"),
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn line_menus_run_a_step_by_key() {
         let (root, env) = fake("lines");
