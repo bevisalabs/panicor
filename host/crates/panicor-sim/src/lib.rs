@@ -307,7 +307,7 @@ impl Drop for SimHandle {
 
 /// Start a simulated device. Returns once the pty exists.
 /// Update slot size, as in `firmware/partitions.csv`.
-pub const SLOT_SIZE: u32 = 0x1C_0000;
+pub use panicor_proto::app::update::SLOT_SIZE;
 
 pub fn spawn(store: Store, quirks: Quirks) -> std::io::Result<SimHandle> {
     let pty = pty::open()?;
@@ -377,6 +377,11 @@ impl Device {
                     if self.disconnect_requested() {
                         return;
                     }
+                    continue;
+                }
+                // garbage between sessions: resynchronise, as the firmware does
+                Err(LinkError::Proto(_)) => {
+                    self.io().resync();
                     continue;
                 }
                 Err(_) => return,

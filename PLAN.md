@@ -1252,21 +1252,21 @@ flowchart LR
       TELEMETRY stall).
     - [x] L4. Tty writes without a deadline.
     - [x] L5. A late HELLO_ACK (second HELLO answered) fails the following TLS session.
-    - [ ] L6. Simulator: TIOCNXCL never cleared while serving; exits on any link error.
-    - [ ] L7. Enrolment: committed device without a record when the first session fails;
+    - [x] L6. Simulator: TIOCNXCL never cleared while serving; exits on any link error.
+    - [x] L7. Enrolment: committed device without a record when the first session fails;
       simulator sleep in production code.
     - [x] L8. A lost UPDATE_CONFIRM ack makes the retry report "rolled back" for a confirmed
       update.
     - [x] L9. `send_update` does not refuse while an update is pending.
-    - [ ] L10. Decoders accept non-zero padding (STATUS, TELEMETRY, RESPONSE); LOG accepted
+    - [x] L10. Decoders accept non-zero padding (STATUS, TELEMETRY, RESPONSE); LOG accepted
       in update mode.
     - [x] L11. Overflow on device-supplied counters (debug builds), simulator image slice.
-    - [ ] L12. `prepare`: children without timeout; signing key world-readable until chmod.
-    - [ ] L13. `set_pubkey` candidates: an I/O error is "not adopted"; error matching by
+    - [x] L12. `prepare`: children without timeout; signing key world-readable until chmod.
+    - [x] L13. `set_pubkey` candidates: an I/O error is "not adopted"; error matching by
       strings.
-    - [ ] L14. Dead code and leftovers (version 5 comments, ATECC backend name, test hooks,
+    - [x] L14. Dead code and leftovers (version 5 comments, ATECC backend name, test hooks,
       duplicated update-session code, hand-parsed records, slot size twice).
-    - [ ] L15. Lenient record parse (booleans, duplicate keys); no lock between writers.
+    - [x] L15. Lenient record parse (booleans, duplicate keys); no lock between writers.
   - Firmware:
     - [ ] F1. Tamper latch (NVS, eFuse, logging, sensor lock) runs in the esp_timer task.
     - [ ] F2. A tamper event while the sensor is configured is lost.

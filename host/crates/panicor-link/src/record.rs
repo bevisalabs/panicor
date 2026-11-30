@@ -148,12 +148,29 @@ impl Record {
         Ok(r)
     }
 
+    /// Every record in `dir` (`*.rec`), each parsed or with its error.
+    pub fn load_all(dir: &Path) -> Result<Vec<Result<Self, String>>, String> {
+        let rd = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let mut out = vec![];
+        for e in rd {
+            let p = e.map_err(|e| e.to_string())?.path();
+            if p.extension().is_some_and(|x| x == "rec") {
+                out.push(fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| Self::parse(&t)).map_err(|e| format!("{}: {e}", p.display())));
+            }
+        }
+        Ok(out)
+    }
+
     fn parse(text: &str) -> Result<Self, String> {
         let mut r = Self::new([0; 32], [0; 32], 0, false);
         let mut seen = 0u8;
+        let mut keys = std::collections::HashSet::new();
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
             let (k, v) = line.split_once('=').ok_or("expected key = value")?;
             let (k, v) = (k.trim(), v.trim());
+            if !keys.insert(k) {
+                return Err(format!("{k}: given twice"));
+            }
             let num = || v.parse::<u32>().map_err(|_| format!("{k}: not a number"));
             let hex = || crate::parse_fingerprint(v).ok_or(format!("{k}: expected 64 hex digits"));
             match k {
@@ -171,7 +188,13 @@ impl Record {
                     }
                     r.ik_public = Some(b);
                 }
-                "tamper_marker_accepted" => r.tamper_marker_accepted = v == "true",
+                "tamper_marker_accepted" => {
+                    r.tamper_marker_accepted = match v {
+                        "true" => true,
+                        "false" => false,
+                        _ => return Err("tamper_marker_accepted: true or false".into()),
+                    }
+                }
                 "chain" => r.chain = hex()?,
                 "pending" => {
                     r.pending = v
@@ -345,6 +368,18 @@ fn subsequences(n: usize, k: usize) -> Vec<Vec<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// C33 L15: a record is read strictly, a hand-edited or damaged one is refused.
+    #[test]
+    fn records_are_parsed_strictly() {
+        let good = Record::new([1; 32], [2; 32], 0, false).text();
+        assert!(Record::parse(&good).is_ok());
+        let twice = format!("{good}boot_count = 9\n");
+        assert!(Record::parse(&twice).unwrap_err().contains("twice"));
+        let yes = good.replace("tamper_marker_accepted = false", "tamper_marker_accepted = yes");
+        assert_ne!(yes, good, "the record writes the flag");
+        assert!(Record::parse(&yes).is_err());
+    }
     use panicor_proto::app::Config;
 
     /// A device as the firmware behaves: counts at CONFIG, chain, recent boots.

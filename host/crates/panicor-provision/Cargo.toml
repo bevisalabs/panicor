@@ -12,6 +12,7 @@ panicor-proto.workspace = true
 panicor-link.workspace = true
 panicor-pki.workspace = true
 rustls-pki-types.workspace = true
+libc.workspace = true
 
 [dev-dependencies]
 panicor-sim.workspace = true

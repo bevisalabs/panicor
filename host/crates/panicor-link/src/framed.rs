@@ -44,6 +44,11 @@ impl<F: Read + Write + AsRawFd> Framed<F> {
         self.port.set_deadline(deadline);
     }
 
+    /// Skip to the next frame start after a protocol error (garbage, a truncated frame).
+    pub fn resync(&mut self) {
+        self.decoder.resync();
+    }
+
     pub fn send(&mut self, kind: Kind, payload: &[u8]) -> Result<(), LinkError> {
         let mut out = Vec::with_capacity(link::HEADER_LEN + payload.len());
         link::encode(kind, payload, &mut out)?;

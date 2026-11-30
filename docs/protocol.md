@@ -1,4 +1,4 @@
-# panicor wire protocol, version 5
+# panicor wire protocol, version 8
 
 All integers are little-endian. Both implementations (`host/crates/panicor-proto`,
 `firmware/components/panicor_core`) are tested against the vectors in
@@ -392,7 +392,7 @@ Commands (PROV_REQ `cmd`):
 
 | Cmd | Name | Request data | Response data |
 |---|---|---|---|
-| `0x01` | INFO | — | `fw u8×3`, `state u8` (0 empty, 1 key, 2 committed), `backend u8` (1 software, 2 ATECC608B, 3 eFuse ECDSA), `serial u8×6`, security report (32 bytes, below) |
+| `0x01` | INFO | — | `fw u8×3`, `state u8` (0 empty, 1 key, 2 committed), `backend u8` (1 software, 3 eFuse ECDSA; 2 reserved, the ATECC608B of the dropped ESP32-S3 design), `serial u8×6`, security report (32 bytes, below) |
 | `0x02` | GENKEY | `flags u8`: bit 0 burn confirmed, other bits 0 | public key, 65 bytes uncompressed SEC1 |
 | `0x03` | SET_CERT | IK certificate DER (≤ 1000 bytes), only with a project CA | — |
 | `0x04` | SET_CA | project CA certificate DER (≤ 1000 bytes), optional | — |
@@ -446,8 +446,6 @@ restricted or off and the eFuse identity key.
   admin re-enrols it.
 - GENKEY always carries the one flag byte; a missing byte or an unknown bit is a bad request.
 - GENKEY with the software backend creates a new key and discards a stored certificate.
-- With the ATECC608B Trust&Go backend, the key in slot 0 was generated inside the chip at the
-  factory and cannot be replaced, so GENKEY returns that public key.
 - With the eFuse ECDSA backend (ESP32-H2), creating the key burns it into an eFuse key block,
   which cannot be undone:
   - On a device without a key, GENKEY needs the "burn confirmed" bit; without it the device

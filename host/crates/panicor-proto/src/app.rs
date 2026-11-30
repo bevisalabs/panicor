@@ -23,6 +23,8 @@ pub const LOG_LEN: usize = 8 + LOG_TEXT;
 
 /// Firmware update over an authenticated session (docs/protocol.md, PLAN.md C29).
 pub mod update {
+    /// The firmware's app update slot (firmware/partitions.csv): the largest image.
+    pub const SLOT_SIZE: u32 = 0x1C_0000;
     /// Image bytes per UPDATE_DATA.
     pub const CHUNK: usize = 240;
     pub const BEGIN_LEN: usize = 40;
@@ -272,6 +274,9 @@ impl Status {
 
     pub fn decode(b: &[u8]) -> Result<Self, ProtoError> {
         check_len("STATUS", Self::LEN, b)?;
+        if rd_u16(b, 4 + Config::LEN + 14) != 0 {
+            return Err(ProtoError::BadValue("STATUS padding"));
+        }
         let mut config_echo = [0u8; Config::LEN];
         config_echo.copy_from_slice(&b[4..4 + Config::LEN]);
         let o = 4 + Config::LEN;
@@ -395,6 +400,9 @@ impl Telemetry {
 
     pub fn decode(b: &[u8]) -> Result<Self, ProtoError> {
         check_len("TELEMETRY", Self::LEN, b)?;
+        if b[9] != 0 || rd_u16(b, 14) != 0 {
+            return Err(ProtoError::BadValue("TELEMETRY padding"));
+        }
         let v3 = |o: usize| [rd_i32(b, o), rd_i32(b, o + 4), rd_i32(b, o + 8)];
         Ok(Self {
             seq: rd_u32(b, 0),
@@ -662,6 +670,9 @@ impl MessageDecoder {
                 if n == 0 || n > RESPONSE_LEN - 1 {
                     return Err(ProtoError::BadValue("RESPONSE signature length"));
                 }
+                if body[1 + n..].iter().any(|&x| x != 0) {
+                    return Err(ProtoError::BadValue("RESPONSE padding"));
+                }
                 Message::Response(body[1..1 + n].to_vec())
             }
             TYPE_UPDATE_BEGIN => Message::UpdateBegin {
@@ -750,6 +761,34 @@ mod tests {
         assert!(Config { mag_delta_cut: 50_001, ..c }.validate().is_err());
         assert!(Config { tilt_mdeg: 180_001, ..c }.validate().is_err());
         assert!(Config { sensor_timeout_ms: 5, ..c }.validate().is_err());
+    }
+
+    #[test]
+    /// C33 L10: padding must be 0 (protocol.md), as the firmware writes it.
+    fn decoder_rejects_non_zero_padding() {
+        let check = |ty: u8, len: usize, fill: &dyn Fn(&mut [u8]), pad: &[usize], what: &str| {
+            let mut ok = vec![0u8; 2 + len];
+            ok[0] = ty;
+            ok[1] = len as u8;
+            fill(&mut ok[2..]);
+            let mut d = MessageDecoder::new();
+            d.push(&ok);
+            assert!(d.next_message().is_ok(), "{what}: the zero-padded message");
+            for &at in pad {
+                let mut b = ok.clone();
+                b[2 + at] = 1;
+                let mut d = MessageDecoder::new();
+                d.push(&b);
+                assert!(d.next_message().is_err(), "{what}: padding byte {at}");
+            }
+        };
+        check(TYPE_TELEMETRY, Telemetry::LEN, &|b| b[8] = DeviceState::Quiet as u8, &[9, 14, 15], "TELEMETRY");
+        let st = 4 + Config::LEN + 14;
+        check(TYPE_STATUS, Status::LEN, &|_| {}, &[st, st + 1], "STATUS");
+        check(TYPE_RESPONSE, RESPONSE_LEN, &|b| {
+            b[0] = 70;
+            b[1..71].fill(0x30);
+        }, &[71, RESPONSE_LEN - 1], "RESPONSE");
     }
 
     #[test]

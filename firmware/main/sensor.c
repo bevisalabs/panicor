@@ -26,9 +26,14 @@ static SemaphoreHandle_t s_lock;    /* protects everything below */
 static SemaphoreHandle_t s_done;    /* sensor task -> caller: command finished */
 static void (*s_on_latch)(void);
 
-static volatile int s_cmd;
+/* Commands to the sensor task. Each carries a sequence number: a command that timed out
+ * for its caller can still finish late, and that completion must not answer the next one. */
+static atomic_int s_cmd;
+static uint32_t s_cmd_seq;     /* the latest command posted */
+static uint32_t s_done_seq;    /* the latest command finished, with s_cmd_result */
 static esp_err_t s_cmd_result;
-static pc_config_t s_cfg;
+static pc_config_t s_cfg_next; /* START's configuration, copied under s_lock */
+static pc_config_t s_cfg;      /* the running configuration (stale check, snapshot) */
 static bool s_running;
 static pc_detect_t s_det;
 static sh2_values_t s_vals;
@@ -98,43 +103,60 @@ static esp_err_t configure(const pc_config_t *cfg)
     return ESP_OK;
 }
 
-static void standby(void)
+static esp_err_t standby(void)
 {
     esp_err_t err = bno08x_standby(s_bno);
     if (err != ESP_OK) {
-        /* Harmless: the next run resets the sensor anyway. */
+        /* For a session harmless (the next run resets the sensor anyway); at boot it is the
+         * sign that the sensor does not answer. */
         ESP_LOGW(TAG, "standby: %s", esp_err_to_name(err));
     }
+    return err;
 }
 
 static void handle_command(void)
 {
-    int cmd = s_cmd;
-    s_cmd = 0;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    int cmd = atomic_exchange(&s_cmd, 0);
+    uint32_t seq = s_cmd_seq;
+    pc_config_t cfg = s_cfg_next;
+    s_running = false;
+    xSemaphoreGive(s_lock);
+
+    esp_err_t err = ESP_OK;
+    bool latched = false;
     if (cmd == CMD_START) {
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        s_running = false;
-        xSemaphoreGive(s_lock);
-        esp_err_t err = configure(&s_cfg);
-        xSemaphoreTake(s_lock, portMAX_DELAY);
+        /* Configured without the lock: it takes seconds, and fault() (tamper) needs the lock. */
+        err = configure(&cfg);
         if (err == ESP_OK) {
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            s_cfg = cfg;
             memset(&s_vals, 0, sizeof(s_vals));
             pc_detect_init(&s_det, &s_cfg);
             s_last_sample_us = esp_timer_get_time();
             s_running = true;
-        } else {
-            standby();
+            /* A tamper event during configure() found the sensor not running and could not
+             * latch: apply it now, before the first sample counts. */
+            if (atomic_load(&s_tampered)) {
+                pc_detect_fault(&s_det, PC_REASON_TAMPER);
+                latched = true;
+            }
+            xSemaphoreGive(s_lock);
         }
-        xSemaphoreGive(s_lock);
-        s_cmd_result = err;
-    } else if (cmd == CMD_STOP) {
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        s_running = false;
-        xSemaphoreGive(s_lock);
-        standby();
-        s_cmd_result = ESP_OK;
     }
+    if (cmd == CMD_STOP) {
+        err = standby();
+    } else if (err != ESP_OK) {
+        standby();
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_done_seq = seq;
+    s_cmd_result = err;
+    xSemaphoreGive(s_lock);
     xSemaphoreGive(s_done);
+    if (latched) {
+        s_on_latch();
+    }
 }
 
 static void sensor_task(void *arg)
@@ -142,7 +164,7 @@ static void sensor_task(void *arg)
     (void)arg;
     static uint8_t cargo[SHTP_MAX_CARGO];
     for (;;) {
-        if (s_cmd) {
+        if (atomic_load(&s_cmd)) {
             handle_command();
             continue;
         }
@@ -154,7 +176,7 @@ static void sensor_task(void *arg)
         size_t len;
         /* Short slices keep commands responsive; the timeout itself is the stale check below. */
         esp_err_t err = bno08x_read(s_bno, pdMS_TO_TICKS(READ_SLICE_MS), &hdr, cargo, sizeof(cargo), &len);
-        if (s_cmd) {
+        if (atomic_load(&s_cmd)) {
             continue;
         }
         if (err == ESP_ERR_TIMEOUT) {
@@ -207,21 +229,41 @@ esp_err_t sensor_init(void (*on_latch)(void))
     ESP_RETURN_ON_ERROR(bno08x_create(&pins, &s_bno), TAG, "bno08x");
     BaseType_t ok = xTaskCreate(sensor_task, "sensor", 4096, NULL, 6, &s_task);
     ESP_RETURN_ON_FALSE(ok == pdPASS, ESP_ERR_NO_MEM, TAG, "task");
-    /* Without NRST the sensor runs from power-up on: put it to sleep until a session. */
-    sensor_stop();
-    return ESP_OK;
+    /* Without NRST the sensor runs from power-up on: put it to sleep until a session. The
+     * first contact with the BNO08x, so its result is the boot self-check's sensor check. */
+    return sensor_stop();
 }
 
-static esp_err_t command(int cmd)
+/* Worst case of START: draining the old reports (64 x 20 ms), the reset command (0.2 s), the
+ * reset itself (1.5 s + 0.3 s), the product ID (0.6 s) and six Set Feature writes (0.2 s
+ * each): about 5.1 s. */
+#define COMMAND_TIMEOUT_MS 6000
+
+static esp_err_t command(int cmd, const pc_config_t *cfg)
 {
-    xSemaphoreTake(s_done, 0);
-    s_cmd = cmd;
-    xTaskNotifyGive(s_task);
-    /* Reset (<= 1.5 s), product ID (<= 0.5 s) and five Set Feature writes. */
-    if (xSemaphoreTake(s_done, pdMS_TO_TICKS(3000)) != pdTRUE) {
-        return ESP_ERR_TIMEOUT;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    uint32_t seq = ++s_cmd_seq;
+    if (cfg) {
+        s_cfg_next = *cfg;
     }
-    return s_cmd_result;
+    atomic_store(&s_cmd, cmd);
+    xSemaphoreGive(s_lock);
+    xTaskNotifyGive(s_task);
+    TickType_t end = xTaskGetTickCount() + pdMS_TO_TICKS(COMMAND_TIMEOUT_MS);
+    for (;;) {
+        TickType_t now = xTaskGetTickCount();
+        if ((int32_t)(end - now) <= 0 || xSemaphoreTake(s_done, end - now) != pdTRUE) {
+            return ESP_ERR_TIMEOUT;
+        }
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        bool mine = s_done_seq == seq;
+        esp_err_t r = s_cmd_result;
+        xSemaphoreGive(s_lock);
+        if (mine) {
+            return r;
+        }
+        /* a late completion of an earlier command: keep waiting for this one */
+    }
 }
 
 esp_err_t sensor_start(const pc_config_t *cfg)
@@ -229,13 +271,12 @@ esp_err_t sensor_start(const pc_config_t *cfg)
     if (atomic_load(&s_tampered)) {
         return ESP_ERR_INVALID_STATE;
     }
-    s_cfg = *cfg;
-    return command(CMD_START);
+    return command(CMD_START, cfg);
 }
 
-void sensor_stop(void)
+esp_err_t sensor_stop(void)
 {
-    command(CMD_STOP);
+    return command(CMD_STOP, NULL);
 }
 
 void sensor_tamper(void)

@@ -28,28 +28,73 @@ pub fn tool(name: &str) -> Option<PathBuf> {
         return Some(PathBuf::from(p));
     }
     let path = std::env::var_os("PATH")?;
-    for n in [name.to_string()] {
-        for d in std::env::split_paths(&path) {
-            let p = d.join(&n);
-            if p.metadata().map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false) {
-                return Some(p);
-            }
-        }
-    }
-    None
+    std::env::split_paths(&path)
+        .map(|d| d.join(name))
+        .find(|p| p.metadata().map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false))
 }
 
 fn need_tool(name: &str) -> Result<PathBuf, String> {
     tool(name).ok_or_else(|| format!("{name} not found: install the esptool package (it provides esptool, espefuse, espsecure)"))
 }
 
+/// Longest a tool may run: flashing a full image set takes well under a minute; a tool waiting
+/// on a dead port must not hang `prepare` with nothing shown.
+const TOOL_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
+
 fn run(tool: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new(tool).args(args).output().map_err(|e| format!("{}: {e}", tool.display()))?;
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    if out.status.success() {
+    run_with(tool, args, false)
+}
+
+/// `private`: files the tool creates are readable by the owner only from the start (umask
+/// 077; a signing key must never be world-readable, not even until a chmod).
+fn run_with(tool: &Path, args: &[&str], private: bool) -> Result<String, String> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    let mut cmd = Command::new(tool);
+    cmd.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    if private {
+        // SAFETY: umask is async-signal-safe and only affects the child.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::umask(0o077);
+                Ok(())
+            });
+        }
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", tool.display()))?;
+    // both pipes read meanwhile: a full one would stop the tool before it can exit
+    let drain = |r: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut v = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut v);
+            }
+            v
+        })
+    };
+    let out = drain(child.stdout.take().map(|o| Box::new(o) as Box<dyn Read + Send>));
+    let err = drain(child.stderr.take().map(|e| Box::new(e) as Box<dyn Read + Send>));
+    let end = std::time::Instant::now() + TOOL_LIMIT;
+    let status = loop {
+        match child.try_wait().map_err(|e| format!("{}: {e}", tool.display()))? {
+            Some(st) => break st,
+            None if std::time::Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(50)),
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{} {} did not finish within {} s: stopped", tool.display(), args.join(" "), TOOL_LIMIT.as_secs()));
+            }
+        }
+    };
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.join().unwrap_or_default()),
+        String::from_utf8_lossy(&err.join().unwrap_or_default())
+    );
+    if status.success() {
         Ok(text)
     } else {
-        Err(format!("{} {} failed ({}):\n{}", tool.display(), args.join(" "), out.status, text.trim_end()))
+        Err(format!("{} {} failed ({status}):\n{}", tool.display(), args.join(" "), text.trim_end()))
     }
 }
 
@@ -77,7 +122,7 @@ pub fn create_signing_keys(dir: &Path, backup: &Path) -> Result<(String, String)
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut digests = vec![];
     for p in [&key, &backup.to_path_buf()] {
-        run(&espsecure, &["generate-signing-key", "--version", "2", "--scheme", "rsa3072", &p.display().to_string()])?;
+        run_with(&espsecure, &["generate-signing-key", "--version", "2", "--scheme", "rsa3072", &p.display().to_string()], true)?;
         fs::set_permissions(p, fs::Permissions::from_mode(0o600)).map_err(|e| format!("{}: {e}", p.display()))?;
         digests.push(digest_of(&espsecure, p, &dir.join(".digest.tmp"))?);
     }

@@ -71,8 +71,6 @@ pub enum DeviceProvState {
 pub enum KeyBackend {
     /// Key in flash (development only).
     Software,
-    /// ATECC608B secure element (ESP32-S3 firmware; dropped with the ESP32-H2 port).
-    Atecc608b,
     /// P-256 key in an eFuse key block, used by the ECDSA peripheral (ESP32-H2).
     EfuseEcdsa,
 }
@@ -288,7 +286,6 @@ impl Info {
         };
         let backend = match b[4] {
             1 => KeyBackend::Software,
-            2 => KeyBackend::Atecc608b,
             3 => KeyBackend::EfuseEcdsa,
             _ => return Err(ProtoError::BadValue("key backend")),
         };
@@ -308,7 +305,6 @@ impl Info {
         };
         b[4] = match self.backend {
             KeyBackend::Software => 1,
-            KeyBackend::Atecc608b => 2,
             KeyBackend::EfuseEcdsa => 3,
         };
         b[5..11].copy_from_slice(&self.serial);
@@ -348,7 +344,7 @@ mod tests {
 
     #[test]
     fn info_backend_codes() {
-        for (backend, code) in [(KeyBackend::Software, 1), (KeyBackend::Atecc608b, 2), (KeyBackend::EfuseEcdsa, 3)] {
+        for (backend, code) in [(KeyBackend::Software, 1), (KeyBackend::EfuseEcdsa, 3)] {
             let i = Info { firmware: [1, 2, 3], state: DeviceProvState::Empty, backend, serial: [0; 6], security: SecurityReport::default() };
             let b = i.encode();
             assert_eq!(b[4], code);
@@ -356,6 +352,10 @@ mod tests {
         }
         assert!(KeyBackend::EfuseEcdsa.generation_is_irreversible());
         assert!(!KeyBackend::Software.generation_is_irreversible());
+        // 2 was the ATECC608B of the ESP32-S3 design: reserved, never sent
+        let mut b = Info { firmware: [1, 2, 3], state: DeviceProvState::Empty, backend: KeyBackend::Software, serial: [0; 6], security: SecurityReport::default() }.encode();
+        b[4] = 2;
+        assert!(Info::decode(&b).is_err());
     }
 
     #[test]

@@ -18,6 +18,8 @@ pub struct Session<F> {
     plain: MessageDecoder,
     /// Where the device's LOG lines go (PLAN.md C31); recv() never returns them.
     log_sink: Option<Box<dyn FnMut(&panicor_proto::app::DeviceLog) + Send>>,
+    /// Host side of the update mode: no LOG there (protocol.md, "sessions only").
+    update_mode: bool,
 }
 
 impl<F> std::fmt::Debug for Session<F> {
@@ -40,7 +42,7 @@ impl<F: Read + Write + AsRawFd> Session<F> {
     fn connect_mode(mut io: Framed<F>, mode: Mode, cfg: Arc<ClientConfig>, deadline: Instant) -> Result<Self, LinkError> {
         io.hello(mode, deadline)?;
         let conn = ClientConnection::new(cfg, crate::tls::device_server_name())?;
-        let mut s = Self { conn: conn.into(), io, plain: MessageDecoder::new(), log_sink: None };
+        let mut s = Self { conn: conn.into(), io, plain: MessageDecoder::new(), log_sink: None, update_mode: mode == Mode::Update };
         s.handshake(deadline)?;
         Ok(s)
     }
@@ -53,7 +55,7 @@ impl<F: Read + Write + AsRawFd> Session<F> {
             Ok(c) => c,
             Err(e) => return Err(Box::new((e.into(), io))),
         };
-        let mut s = Self { conn: conn.into(), io, plain: MessageDecoder::new(), log_sink: None };
+        let mut s = Self { conn: conn.into(), io, plain: MessageDecoder::new(), log_sink: None, update_mode: false };
         match s.handshake(deadline) {
             Ok(()) => Ok(s),
             Err(e) => Err(Box::new((e, s.io))),
@@ -143,6 +145,9 @@ impl<F: Read + Write + AsRawFd> Session<F> {
         loop {
             if let Some(m) = self.plain.next_message()? {
                 if let Message::Log(l) = &m {
+                    if self.update_mode {
+                        return Err(LinkError::Unexpected("LOG in the update mode"));
+                    }
                     if let Some(sink) = self.log_sink.as_mut() {
                         sink(l);
                     }

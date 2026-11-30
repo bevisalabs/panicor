@@ -1,4 +1,5 @@
-//! panicor wire protocol, version 5. See `docs/protocol.md`.
+//! panicor wire protocol (`PROTOCOL_VERSION`; the update mode: `UPDATE_PROTOCOL_VERSION`, frozen).
+//! See `docs/protocol.md`.
 //!
 //! Pure data handling without I/O, so it can be tested against the shared test vectors.
 

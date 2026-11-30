@@ -259,3 +259,28 @@ fn a_dev_ca_arms_a_development_board() {
     let e = enroll(&dir, &rec, &sim, &EnrollOptions { burn_confirmed: true, ..Default::default() }).unwrap();
     arm(&dir, &rec, &e, &sim).expect("dev CA arms a development board (with a warning)");
 }
+
+/// C33 L7: the first session after COMMIT fails (port busy, unplugged): the dongle is
+/// committed but has no record. The next `enroll` finishes the enrolment from the marker
+/// written before COMMIT, instead of needing an erase.
+#[test]
+fn an_interrupted_enrolment_is_finished_by_the_next_one() {
+    let dir = tmp("enroll-interrupted");
+    let rec = dir.join("records");
+    panicor_provision::init(&dir, "test", true, "", panicor_link::role::CaRole::Dev).unwrap();
+    let sim = panicor_sim::spawn(Store::default(), Quirks::default()).unwrap();
+    let mut calls = 0;
+    // the provisioning connection works, every first-session attempt fails
+    let flaky = || {
+        calls += 1;
+        if calls == 1 { open(&sim.path) } else { Err("port went away".to_string()) }
+    };
+    let err = panicor_provision::enroll(&dir, &rec, flaky, &EnrollOptions::default()).unwrap_err();
+    assert!(err.contains("enroll` again"), "{err}");
+    assert!(panicor_provision::single_identity(&rec).is_err(), "no record yet");
+    let e = enroll(&dir, &rec, &sim, &EnrollOptions::default()).unwrap();
+    assert_eq!(panicor_provision::single_identity(&rec).unwrap(), e.record.identity);
+    assert!(!std::fs::read_dir(&rec).unwrap().flatten().any(|f| f.path().extension().is_some_and(|x| x == "enrolling")), "marker removed");
+    // and it is a working enrolment: a normal session explains everything
+    panicor_provision::reconfirm(&dir, &rec, &e.record.identity, open(&sim.path).unwrap(), false).unwrap();
+}

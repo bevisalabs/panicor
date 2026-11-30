@@ -1,8 +1,9 @@
 /* Sensor task: drives the BNO085 and feeds motion detection while a session is active.
  *
- * Between sessions the sensor is held in reset. sensor_start() resets it, enables the
- * reports at the configured rate and starts detection; sensor_stop() holds it in reset
- * again. Each gyro report is one detection sample. */
+ * Between sessions the sensor sleeps (SHTP sleep command; the PCB has no NRST line).
+ * sensor_start() resets it (soft reset), enables the reports at the configured rate and
+ * starts detection; sensor_stop() puts it to sleep again. Each gyro report is one detection
+ * sample. */
 #pragma once
 
 #include <stdbool.h>
@@ -10,15 +11,17 @@
 #include "esp_err.h"
 #include "pc_app.h"
 
-/* Create the task. `on_latch` is called (from the sensor task) when detection latches
- * MOTION or SENSOR_FAULT. */
+/* Create the task and put the sensor to sleep; the result is that of sensor_stop(), the
+ * first exchange with the sensor. `on_latch` is called (from the sensor task) when
+ * detection latches MOTION or SENSOR_FAULT. */
 esp_err_t sensor_init(void (*on_latch)(void));
 
 /* Start a detection run with `cfg` (already validated). Blocks until the sensor is
  * configured; ESP_OK when reports are enabled. */
 esp_err_t sensor_start(const pc_config_t *cfg);
 
-void sensor_stop(void);
+/* ESP_OK when the sensor acknowledged the sleep command (at boot: the sensor answers). */
+esp_err_t sensor_stop(void);
 
 /* The tamper mesh failed (tamper.c), now or at an earlier boot. Latches SENSOR_FAULT with
  * PC_REASON_TAMPER in a running session; every later sensor_start() returns

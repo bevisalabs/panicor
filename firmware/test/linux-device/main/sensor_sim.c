@@ -101,9 +101,10 @@ esp_err_t sensor_start(const pc_config_t *cfg)
     return ESP_OK;
 }
 
-void sensor_stop(void)
+esp_err_t sensor_stop(void)
 {
     atomic_store(&s_running, false);
+    return ESP_OK;
 }
 
 void sensor_tamper(void)

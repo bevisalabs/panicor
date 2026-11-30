@@ -46,10 +46,8 @@ pub(crate) fn write_new(path: &Path, data: &str, mode: u32) -> Result<(), String
     f.write_all(data.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Create the host identity in `dir`, under a new project CA (`with_ca`) or self-signed.
-/// Refuses to overwrite existing files.
 /// Create the host identity in `dir`, with a CA named `ca_name` (CN "panicor CA <name>"; empty:
-/// "panicor CA") unless `with_ca` is false.
+/// "panicor CA") unless `with_ca` is false (self-signed). Refuses to overwrite existing files.
 pub fn init(dir: &Path, host_name: &str, with_ca: bool, ca_name: &str, role: CaRole) -> Result<(), String> {
     if ca_name.chars().any(|c| c.is_control()) || ca_name.len() > 48 {
         return Err("CA name: at most 48 characters, no control characters".into());
@@ -88,14 +86,7 @@ pub fn ca_name(dir: &Path) -> Result<String, String> {
 
 /// IK public keys from this host's device records (option B candidates, PLAN.md C32).
 fn known_ik_publics(record_dir: &Path) -> Vec<Vec<u8>> {
-    let Ok(rd) = fs::read_dir(record_dir) else { return vec![] };
-    rd.flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "rec"))
-        .filter_map(|e| fs::read_to_string(e.path()).ok())
-        .filter_map(|t| {
-            t.lines().find_map(|l| l.strip_prefix("ik_public = ").and_then(|h| panicor_proto::parse_hex(h.trim())))
-        })
-        .collect()
+    Record::load_all(record_dir).unwrap_or_default().into_iter().flatten().filter_map(|r| r.ik_public).collect()
 }
 
 /// The INFO security report, one line per item, then the release verdict.
@@ -146,27 +137,50 @@ pub fn probe<F: Read + Write + AsRawFd>(mut io: Framed<F>) -> Result<Probe, Stri
     }
 }
 
+/// A provisioning call that failed: the device answered with a status, or the link failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProvError {
+    Device(u8),
+    Link(String),
+}
+
+impl std::fmt::Display for ProvError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Device(s) => write!(f, "device: {}", prov::status::describe(*s)),
+            Self::Link(e) => f.write_str(e),
+        }
+    }
+}
+
+impl From<ProvError> for String {
+    fn from(e: ProvError) -> Self {
+        e.to_string()
+    }
+}
+
 impl<F: Read + Write + AsRawFd> Client<F> {
     pub fn connect(mut io: Framed<F>) -> Result<Self, String> {
         io.hello(Mode::Provision, Instant::now() + TIMEOUT).map_err(|e| e.to_string())?;
         Ok(Self { io })
     }
 
-    fn call(&mut self, cmd: u8, data: &[u8]) -> Result<Vec<u8>, String> {
+    fn call(&mut self, cmd: u8, data: &[u8]) -> Result<Vec<u8>, ProvError> {
+        let link = |e: String| ProvError::Link(e);
         let mut req = vec![cmd];
         req.extend_from_slice(data);
-        self.io.send(Kind::ProvReq, &req).map_err(|e| e.to_string())?;
+        self.io.send(Kind::ProvReq, &req).map_err(|e| link(e.to_string()))?;
         self.io.set_deadline(Some(Instant::now() + TIMEOUT));
-        let f = self.io.recv().map_err(|e: LinkError| e.to_string())?;
+        let f = self.io.recv().map_err(|e: LinkError| link(e.to_string()))?;
         if f.kind != Kind::ProvRsp {
-            return Err("expected PROV_RSP".into());
+            return Err(link("expected PROV_RSP".into()));
         }
-        let (rcmd, status, rest) = prov::split_response(&f.payload).map_err(|e| e.to_string())?;
+        let (rcmd, status, rest) = prov::split_response(&f.payload).map_err(|e| link(e.to_string()))?;
         if rcmd != cmd {
-            return Err("response for a different command".into());
+            return Err(link("response for a different command".into()));
         }
         if status != prov::status::OK {
-            return Err(format!("device: {}", prov::status::describe(status)));
+            return Err(ProvError::Device(status));
         }
         Ok(rest.to_vec())
     }
@@ -175,36 +189,46 @@ impl<F: Read + Write + AsRawFd> Client<F> {
         Info::decode(&self.call(prov::CMD_INFO, &[])?).map_err(|e| e.to_string())
     }
 
-    /// `burn_confirmed`: the user agreed that a device without a key may burn one
-    /// irreversibly (eFuse backend). Devices that already have a key return it unchanged.
-    pub fn genkey(&mut self, burn_confirmed: bool) -> Result<Vec<u8>, String> {
+    /// GENKEY with the device's status kept apart from link failures.
+    pub fn genkey_typed(&mut self, burn_confirmed: bool) -> Result<Vec<u8>, ProvError> {
         let k = self.call(prov::CMD_GENKEY, &prov::genkey::request(burn_confirmed))?;
         if k.len() != prov::PUBKEY_LEN || k[0] != 0x04 {
-            return Err("device returned a malformed public key".into());
+            return Err(ProvError::Link("device returned a malformed public key".into()));
         }
         Ok(k)
     }
 
+    /// `burn_confirmed`: the user agreed that a device without a key may burn one
+    /// irreversibly (eFuse backend). Devices that already have a key return it unchanged.
+    pub fn genkey(&mut self, burn_confirmed: bool) -> Result<Vec<u8>, String> {
+        Ok(self.genkey_typed(burn_confirmed)?)
+    }
+
     pub fn set_cert(&mut self, der: &[u8]) -> Result<(), String> {
-        self.call(prov::CMD_SET_CERT, der).map(drop)
+        Ok(self.call(prov::CMD_SET_CERT, der).map(drop)?)
     }
 
     pub fn set_ca(&mut self, der: &[u8]) -> Result<(), String> {
-        self.call(prov::CMD_SET_CA, der).map(drop)
+        Ok(self.call(prov::CMD_SET_CA, der).map(drop)?)
     }
 
     pub fn set_host_pin(&mut self, pin: &[u8; 32]) -> Result<(), String> {
-        self.call(prov::CMD_SET_HOST_PIN, pin).map(drop)
+        Ok(self.call(prov::CMD_SET_HOST_PIN, pin).map(drop)?)
     }
 
     /// Hand the device the public key of its burnt eFuse key (ESP32-H2 after an NVS erase);
     /// the device keeps it only if a fresh signature verifies with it.
-    pub fn set_pubkey(&mut self, pubkey: &[u8]) -> Result<(), String> {
-        self.call(prov::CMD_SET_PUBKEY, pubkey).map(drop)
+    /// Ok(false): the device refused this key (not the one its eFuse key signs for).
+    pub fn set_pubkey(&mut self, pubkey: &[u8]) -> Result<bool, String> {
+        match self.call(prov::CMD_SET_PUBKEY, pubkey) {
+            Ok(_) => Ok(true),
+            Err(ProvError::Device(_)) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
 
     pub fn commit(&mut self) -> Result<(), String> {
-        self.call(prov::CMD_COMMIT, &[]).map(drop)
+        Ok(self.call(prov::CMD_COMMIT, &[]).map(drop)?)
     }
 }
 
@@ -268,16 +292,6 @@ fn session_state<F: Read + Write + AsRawFd>(
     device: [u8; 32],
     epoch: EpochPin,
 ) -> Result<(DeviceCounters, [u8; 32]), String> {
-    session_state_full(io, host, device, epoch).map(|(st, after, _)| (st, after))
-}
-
-/// As `session_state`, plus the chain before this session.
-fn session_state_full<F: Read + Write + AsRawFd>(
-    io: Framed<F>,
-    host: &Identity,
-    device: [u8; 32],
-    epoch: EpochPin,
-) -> Result<(DeviceCounters, [u8; 32], [u8; 32]), String> {
     let tls = client_config(host, device, epoch).map_err(|e| e.to_string())?;
     let deadline = Instant::now() + TIMEOUT;
     let mut s = Session::connect(io, tls, deadline).map_err(|e| e.to_string())?;
@@ -288,7 +302,7 @@ fn session_state_full<F: Read + Write + AsRawFd>(
             Err("device reports tampering (tamper flag set); do not trust it".to_string())
         }
         Message::Status(st) if st.result == status_result::OK => {
-            Ok((st.state, chain_step(&st.chain_before, &nonce, st.state.boot_count), st.chain_before))
+            Ok((st.state, chain_step(&st.chain_before, &nonce, st.state.boot_count)))
         }
         Message::Status(st) => Err(format!("device: {}", status_result::describe(st.result))),
         _ => Err("expected STATUS".into()),
@@ -322,7 +336,16 @@ pub fn enroll<F: Read + Write + AsRawFd>(
         None
     };
 
-    let mut c = Client::connect(open()?)?;
+    let mut io = open()?;
+    match io.hello(Mode::Provision, Instant::now() + TIMEOUT) {
+        Ok(()) => {}
+        Err(LinkError::Refused(s)) if s == panicor_proto::link::ack::LOCKED => {
+            drop(io);
+            return resume_enrolment(&host, record_dir, open, opts);
+        }
+        Err(e) => return Err(e.to_string()),
+    }
+    let mut c = Client { io };
     let info = c.info()?;
     if info.state == DeviceProvState::Committed {
         return Err("device is already provisioned (committed); erase it to re-enrol".into());
@@ -344,21 +367,25 @@ pub fn enroll<F: Read + Write + AsRawFd>(
         }
     }
     let serial = info.serial_hex();
-    let refused = |e: String| {
-        if e.ends_with(prov::status::describe(prov::status::CONFIRM_REQUIRED)) {
-            BURN_REFUSED.to_string()
-        } else {
-            e
-        }
+    let refused = |e: ProvError| match e {
+        ProvError::Device(prov::status::CONFIRM_REQUIRED) => BURN_REFUSED.to_string(),
+        e => e.to_string(),
     };
-    let pubkey = match c.genkey(opts.burn_confirmed) {
+    let pubkey = match c.genkey_typed(opts.burn_confirmed) {
         Ok(k) => k,
-        Err(e) if e.ends_with(prov::status::describe(prov::status::PUBKEY_UNKNOWN)) => {
+        Err(ProvError::Device(prov::status::PUBKEY_UNKNOWN)) => {
             // PLAN.md C32 option B (ESP32-H2): offer the public keys this host knows; the
             // device adopts only the one its eFuse key signs for.
             let mut candidates: Vec<Vec<u8>> = opts.ik_public.iter().cloned().collect();
             candidates.extend(known_ik_publics(record_dir));
-            let adopted = candidates.iter().any(|k| c.set_pubkey(k).is_ok());
+            // a link failure ends the search; only the device's "not this key" moves on
+            let mut adopted = false;
+            for k in &candidates {
+                if c.set_pubkey(k)? {
+                    adopted = true;
+                    break;
+                }
+            }
             if !adopted {
                 return Err(format!(
                     "the dongle's eFuse key is burnt but its public key was lost (NVS erased), and none of the {} \
@@ -367,7 +394,7 @@ pub fn enroll<F: Read + Write + AsRawFd>(
                     candidates.len()
                 ));
             }
-            c.genkey(opts.burn_confirmed).map_err(refused)?
+            c.genkey_typed(opts.burn_confirmed).map_err(refused)?
         }
         Err(e) => return Err(refused(e)),
     };
@@ -381,21 +408,115 @@ pub fn enroll<F: Read + Write + AsRawFd>(
         c.set_ca(ca_der)?;
     }
     c.set_host_pin(&panicor_link::fingerprint(&host_der))?;
+    // From COMMIT on the dongle refuses provisioning: if the first session fails, the marker
+    // lets the next `enroll` finish the enrolment instead of needing an erase.
+    let pending = PendingEnrolment { identity, ik_public: pubkey.clone(), serial: serial.clone() };
+    pending.store(record_dir)?;
     c.commit()?;
     drop(c);
+    finish_enrolment(&host, record_dir, open, opts, &pending)
+}
 
-    // First session: learn the epoch key (issued by the pinned identity key) and the counters.
-    let seen = Arc::new(Mutex::new(None));
-    std::thread::sleep(Duration::from_millis(150)); // let the device's tty lock drop
-    let (state, chain) = session_state(open()?, &host, identity, EpochPin::Learn(seen.clone()))?;
-    let epoch = (*seen.lock().unwrap()).ok_or("device did not present an epoch key")?;
+/// Written before COMMIT, removed with the first record of the enrolment (`<id>.enrolling`).
+struct PendingEnrolment {
+    identity: [u8; 32],
+    ik_public: Vec<u8>,
+    serial: String,
+}
+
+impl PendingEnrolment {
+    fn path(record_dir: &Path, identity: &[u8; 32]) -> std::path::PathBuf {
+        record_dir.join(format!("{}.enrolling", short_id(identity)))
+    }
+
+    fn store(&self, record_dir: &Path) -> Result<(), String> {
+        fs::create_dir_all(record_dir).map_err(|e| format!("{}: {e}", record_dir.display()))?;
+        let text = format!(
+            "identity = {}\nik_public = {}\nserial = {}\n",
+            panicor_proto::to_hex(&self.identity),
+            panicor_proto::to_hex(&self.ik_public),
+            self.serial
+        );
+        let p = Self::path(record_dir, &self.identity);
+        panicor_link::fsutil::write_atomic(&p, text.as_bytes(), 0o600).map_err(|e| format!("{}: {e}", p.display()))
+    }
+
+    fn load_all(record_dir: &Path) -> Vec<Self> {
+        let Ok(rd) = fs::read_dir(record_dir) else { return vec![] };
+        rd.flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "enrolling"))
+            .filter_map(|e| fs::read_to_string(e.path()).ok())
+            .filter_map(|t| {
+                let get = |k: &str| t.lines().find_map(|l| l.strip_prefix(k).map(|v| v.trim().to_string()));
+                Some(Self {
+                    identity: panicor_link::parse_fingerprint(&get("identity = ")?)?,
+                    ik_public: panicor_proto::parse_hex(&get("ik_public = ")?)?,
+                    serial: get("serial = ")?,
+                })
+            })
+            .collect()
+    }
+
+    fn remove(&self, record_dir: &Path) {
+        let _ = fs::remove_file(Self::path(record_dir, &self.identity));
+    }
+}
+
+/// A committed dongle whose enrolment did not get to its first session: finish it with the
+/// marker of the enrolment that committed it (the TLS session proves it is that dongle).
+fn resume_enrolment<F: Read + Write + AsRawFd>(
+    host: &Identity,
+    record_dir: &Path,
+    mut open: impl FnMut() -> Result<Framed<F>, String>,
+    opts: &EnrollOptions,
+) -> Result<Enrolled, String> {
+    let pending = PendingEnrolment::load_all(record_dir);
+    if pending.is_empty() {
+        return Err("device is already provisioned (committed); erase it to re-enrol".into());
+    }
+    let mut last = String::new();
+    for p in &pending {
+        match finish_enrolment(host, record_dir, &mut open, opts, p) {
+            Ok(e) => return Ok(e),
+            Err(e) => last = e,
+        }
+    }
+    Err(format!("device is committed; finishing its interrupted enrolment failed: {last}"))
+}
+
+/// First session: learn the epoch key (issued by the pinned identity key) and the counters;
+/// write the record. Tried a few times: the dongle restarts after COMMIT, its port may still
+/// be busy or slow to answer.
+fn finish_enrolment<F: Read + Write + AsRawFd>(
+    host: &Identity,
+    record_dir: &Path,
+    mut open: impl FnMut() -> Result<Framed<F>, String>,
+    opts: &EnrollOptions,
+    pending: &PendingEnrolment,
+) -> Result<Enrolled, String> {
+    let identity = pending.identity;
+    let mut attempt = 0;
+    let (state, chain, epoch) = loop {
+        attempt += 1;
+        let seen = Arc::new(Mutex::new(None));
+        let r = open().and_then(|io| session_state(io, host, identity, EpochPin::Learn(seen.clone())));
+        match r {
+            Ok((state, chain)) => {
+                let epoch = (*seen.lock().unwrap_or_else(|e| e.into_inner())).ok_or("device did not present an epoch key")?;
+                break (state, chain, epoch);
+            }
+            Err(e) if attempt >= 4 => {
+                return Err(format!("{e} (the dongle is committed: run `panicor-provision enroll` again to finish)"))
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(500)),
+        }
+    };
     if state.flags & state_flag::TAMPER_MARKER != 0 && !opts.accept_tampered {
         return Err("device carries the eFuse tamper marker (it was tampered with before); \
                     enrol it only after inspection, with --accept-tampered"
             .into());
     }
     let previous = Record::load(record_dir, &identity).ok();
-    let ik_public = Some(pubkey.clone());
     let mut record = Record::new(
         identity,
         epoch,
@@ -403,9 +524,11 @@ pub fn enroll<F: Read + Write + AsRawFd>(
         opts.accept_tampered,
     );
     record.accept(&state, chain);
-    record.ik_public = ik_public;
+    record.ik_public = Some(pending.ik_public.clone());
     record.bootloader_version = previous.as_ref().map(|r| r.bootloader_version).unwrap_or(0);
     record.store(record_dir)?;
+    pending.remove(record_dir);
+    let serial = pending.serial.clone();
     record.log(
         record_dir,
         &format!(
@@ -455,16 +578,7 @@ pub fn reconfirm<F: Read + Write + AsRawFd>(
 
 /// The only record in `record_dir`, for commands run without `--identity`.
 pub fn single_identity(record_dir: &Path) -> Result<[u8; 32], String> {
-    let mut ids = vec![];
-    for e in fs::read_dir(record_dir).map_err(|e| format!("{}: {e}", record_dir.display()))? {
-        let p = e.map_err(|e| e.to_string())?.path();
-        if p.extension().is_some_and(|x| x == "rec") {
-            let text = read(&p)?;
-            if let Some(v) = text.lines().find_map(|l| l.strip_prefix("identity = ")) {
-                ids.push(panicor_link::parse_fingerprint(v.trim()).ok_or("bad identity in record")?);
-            }
-        }
-    }
+    let ids = Record::load_all(record_dir)?.into_iter().map(|r| r.map(|r| r.identity)).collect::<Result<Vec<_>, _>>()?;
     match ids.as_slice() {
         [one] => Ok(*one),
         [] => Err(format!("no device record in {}", record_dir.display())),
@@ -538,7 +652,7 @@ pub fn image_info(img: &[u8]) -> Result<ImageInfo, String> {
         return Err("no app description in the image (not an app image?)".into());
     }
     let size = u32::try_from(img.len()).map_err(|_| "image too large")?;
-    if size > update_slot_size() {
+    if size > panicor_proto::app::update::SLOT_SIZE {
         return Err(format!("image of {size} bytes does not fit the update slot"));
     }
     let digest = ring::digest::digest(&ring::digest::SHA256, img);
@@ -551,9 +665,31 @@ pub fn image_info(img: &[u8]) -> Result<ImageInfo, String> {
     })
 }
 
-/// The firmware's update slot (firmware/partitions.csv).
-fn update_slot_size() -> u32 {
-    0x1C_0000
+/// After an update: exactly one boot more, no tamper event, no session this host did not
+/// record. Returns the dongle's counters to accept.
+fn explained_by_one_boot(record: &Record, st: &panicor_proto::app::UpdateState, what: &str) -> Result<DeviceCounters, String> {
+    let expected_boot = record.boot_count.saturating_add(1);
+    if st.boot_count != expected_boot || st.tamper_count != record.tamper_count || st.chain != record.chain {
+        return Err(format!(
+            "device state after {what} is not explained by it (boot {} expected {expected_boot}, tamper {} recorded {}{}): \
+             check the device, then `panicor-provision reconfirm`",
+            st.boot_count,
+            st.tamper_count,
+            record.tamper_count,
+            if st.chain != record.chain { ", sessions this host did not record" } else { "" }
+        ));
+    }
+    Ok(DeviceCounters { boot_count: st.boot_count, session_count: st.session_count, tamper_count: st.tamper_count, flags: st.flags })
+}
+
+/// The dongle's record and an update-mode session to it (frozen since 1.0: works whatever
+/// main protocol version the dongle speaks).
+fn open_update<F: Read + Write + AsRawFd>(dir: &Path, record_dir: &Path, identity: &[u8; 32], io: Framed<F>) -> Result<(Record, Session<F>), String> {
+    let host = host_identity(dir)?;
+    let record = Record::load(record_dir, identity)?;
+    let tls = client_config(&host, *identity, EpochPin::Expect(record.epoch)).map_err(|e| e.to_string())?;
+    let s = Session::connect_update(io, tls, Instant::now() + TIMEOUT).map_err(|e| e.to_string())?;
+    Ok((record, s))
 }
 
 /// Send `img` in an update session. Returns once the device accepted it (it reboots).
@@ -569,11 +705,7 @@ pub fn send_update<F: Read + Write + AsRawFd>(
     if info.project != "panicor" {
         return Err(format!("image is for project {:?}, not panicor", info.project));
     }
-    let host = host_identity(dir)?;
-    let record = Record::load(record_dir, identity)?;
-    let tls = client_config(&host, *identity, EpochPin::Expect(record.epoch)).map_err(|e| e.to_string())?;
-    // the update mode (frozen since 1.0): works whatever main protocol version the dongle has
-    let mut s = Session::connect_update(io, tls, Instant::now() + TIMEOUT).map_err(|e| e.to_string())?;
+    let (_, mut s) = open_update(dir, record_dir, identity, io)?;
     let state = query_state(&mut s)?;
     if state.project != "panicor" {
         s.close();
@@ -734,21 +866,10 @@ pub fn confirm_bootloader<F: Read + Write + AsRawFd>(
     io: Framed<F>,
     version: u32,
 ) -> Result<Record, String> {
-    let host = host_identity(dir)?;
-    let mut record = Record::load(record_dir, identity)?;
-    let tls = client_config(&host, *identity, EpochPin::Expect(record.epoch)).map_err(|e| e.to_string())?;
-    let mut s = Session::connect_update(io, tls, Instant::now() + TIMEOUT).map_err(|e| e.to_string())?;
+    let (mut record, mut s) = open_update(dir, record_dir, identity, io)?;
     let st = query_state(&mut s)?;
     s.close();
-    let expected_boot = record.boot_count.saturating_add(1);
-    if st.boot_count != expected_boot || st.tamper_count != record.tamper_count || st.chain != record.chain {
-        return Err(format!(
-            "device state after the bootloader update is not explained by it (boot {} expected {}, tamper {} recorded {}): \
-             check the device, then `panicor-provision reconfirm`",
-            st.boot_count, expected_boot, st.tamper_count, record.tamper_count
-        ));
-    }
-    let counters = DeviceCounters { boot_count: st.boot_count, session_count: st.session_count, tamper_count: st.tamper_count, flags: st.flags };
+    let counters = explained_by_one_boot(&record, &st, "the bootloader update")?;
     let chain = record.chain;
     record.accept(&counters, chain);
     if st.bootloader_version != version {
@@ -779,10 +900,7 @@ pub fn query<F: Read + Write + AsRawFd>(
     identity: &[u8; 32],
     io: Framed<F>,
 ) -> Result<panicor_proto::app::UpdateState, String> {
-    let host = host_identity(dir)?;
-    let record = Record::load(record_dir, identity)?;
-    let tls = client_config(&host, *identity, EpochPin::Expect(record.epoch)).map_err(|e| e.to_string())?;
-    let mut s = Session::connect_update(io, tls, Instant::now() + TIMEOUT).map_err(|e| e.to_string())?;
+    let (_, mut s) = open_update(dir, record_dir, identity, io)?;
     let st = query_state(&mut s);
     s.close();
     st
@@ -801,30 +919,10 @@ pub fn confirm_update<F: Read + Write + AsRawFd>(
     version: &str,
 ) -> Result<Record, String> {
     use panicor_proto::app::update as u;
-    let host = host_identity(dir)?;
-    let mut record = Record::load(record_dir, identity)?;
-    let tls = client_config(&host, *identity, EpochPin::Expect(record.epoch)).map_err(|e| e.to_string())?;
-    let mut s = Session::connect_update(io, tls, Instant::now() + TIMEOUT).map_err(|e| e.to_string())?;
+    let (mut record, mut s) = open_update(dir, record_dir, identity, io)?;
     let st = query_state(&mut s)?;
-    let expected_boot = record.boot_count.saturating_add(1);
-    if st.boot_count != expected_boot || st.tamper_count != record.tamper_count || st.chain != record.chain {
-        return Err(format!(
-            "device state after the update is not explained by it (boot {} expected {}, tamper {} recorded {}{}): \
-             check the device, then `panicor-provision reconfirm`",
-            st.boot_count,
-            expected_boot,
-            st.tamper_count,
-            record.tamper_count,
-            if st.chain != record.chain { ", sessions this host did not record" } else { "" }
-        ));
-    }
+    let counters = explained_by_one_boot(&record, &st, "the update")?;
     let before = record.boot_count;
-    let counters = DeviceCounters {
-        boot_count: st.boot_count,
-        session_count: st.session_count,
-        tamper_count: st.tamper_count,
-        flags: st.flags,
-    };
     let chain = record.chain;
     // Confirmed already, only the answer was lost (a retry after a broken UPDATE_ACK): the
     // dongle runs `version` without a pending image and no boot since.
