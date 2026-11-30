@@ -1379,9 +1379,31 @@ flowchart LR
         device writes it once into the BNO085's empty user record (FRS 0x74B4) and reports it
         at every start; enrolment writes a random one, panicord pins one for older records,
         reconfirm accepts a changed one; another value = refusal (evidence: triggers).
-  - Open:
-    - Frozen-sensor default: stays 0 until measured at the real location (tuning).
-    - Devkit switch-loop test: needs a free GPIO the devkit brings out (user).
+  - Postponed by the user (2026-11-30): J2 placement/routing (step 11), the frozen-sensor
+    default (measure at the real location), the devkit switch-loop test (a free GPIO), the
+    tamper test.
+
+- [ ] C35. **Move panicor to a separate test machine for the real trigger** (requested
+  2026-11-30). The locked devkit can never be enrolled again (NVS erase needs esptool, its
+  download mode is off): it trusts only the `~/.panicor` host identity, so that identity and
+  the device record move with it, and from then on the test machine is the dongle's only host
+  (two hosts with their own records would refuse each other's sessions).
+  - Steps:
+    1. [x] `host/hwtest/make-kit.sh`: packages (.deb + Arch), the host identity without
+       `ca.key` and the Secure Boot keys, the device record, a panicor.toml for /etc/panicor
+       (dry run), the udev rule for this dongle's serial, the hwtest tools and the runbook, as
+       one tar (0600, it holds `host.key`); `--retire` parks the local record afterwards.
+    2. [x] `host/hwtest/install-kit.sh` for the test machine: package, files with root-only
+       modes, udev rule, `panicord --check`; `ROOT=` for a trial into a directory.
+    3. [x] `docs/test-machine.md`: prerequisites (LUKS test install, a second machine for
+       listen.py), transfer, dry run, tuning at the real place, `dry_run = false`, the test
+       list (hardware-tests 1.5, 1.7, C34 checks), recovery, firmware updates from there.
+    4. [x] Trial: kit built, installed into a directory with `ROOT=`, config valid.
+       (2026-11-30: 4.9 MB, both packages, modes root-only, a second install refuses to
+       overwrite, `panicord --check` accepts the config, the udev serial matches the dongle.)
+    5. [ ] On the test machine: install, dry run, setup, the tests of docs/test-machine.md.
+  - Open: which distribution the test machine runs; SSH access for running the tests from
+    here (optional).
 
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
