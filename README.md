@@ -29,7 +29,7 @@ in its configuration. Test in dry run first.
 | [docs/protocol.md](docs/protocol.md) | wire protocol (link frames, TLS session, provisioning) + test vectors |
 | [docs/sensor-wiring.md](docs/sensor-wiring.md) | BNO085 binding (PCB and devkit) |
 | [docs/hardening.md](docs/hardening.md) | Secure Boot, flash encryption, release procedure (irreversible steps) |
-| `host/` | Rust workspace: `panicord` (daemon), `panicorctl` (coordinated reboot/power-off, shutdown hook), `panicor-provision` (CA, enrolment), simulator, tests; `pkg/` Debian and Arch packages, `vmtest/` VM tests |
+| `host/` | Rust workspace: `panicord` (daemon), `panicorctl` (setup wizard and control, coordinated reboot/power-off, shutdown hook), the provisioning library (`panicor-provision`, also a developer tool, not packaged), simulator, tests; `pkg/` Debian and Arch packages, `vmtest/` VM tests |
 | `firmware/` | ESP-IDF 5.5 firmware (C) |
 | `hardware/` | KiCad project, generators, BOM ([hardware/README.md](hardware/README.md)) |
 
@@ -71,58 +71,61 @@ cd host && ./dist.sh          # dist/panicor_VERSION-1_amd64.deb, dist/panicor-V
 sudo dpkg -i panicor_*.deb                       # Debian
 sudo pacman -U panicor-*.pkg.tar.zst             # Arch
 ```
-They install `/usr/bin/{panicord,panicorctl,panicor-provision}`, the unit, the shutdown hook
-(`/usr/lib/systemd/system-shutdown/panicor`), the Ctrl-Alt-Del redirection and the
-configuration template `/etc/panicor/panicor.toml.example`. Nothing is enabled. Removal
-(`dpkg -r` / `pacman -R`) disarms cleanly and restores systemd's Ctrl-Alt-Del; it keeps the
-keys in `/etc/panicor` and the device records in `/var/lib/panicor` (`dpkg -P` removes the
-records, never key files).
+They install `/usr/bin/{panicord,panicorctl}`, the unit, the shutdown hook
+(`/usr/lib/systemd/system-shutdown/panicor`), the Ctrl-Alt-Del redirection, the suspend hook
+and the reference configuration `/etc/panicor/panicor.toml.example` (every value with its
+default). Nothing is enabled. Removal (`dpkg -r` / `pacman -R`, or `panicorctl` → Maintenance)
+disarms cleanly and restores systemd's Ctrl-Alt-Del; it keeps the keys in `/etc/panicor` and
+the device records in `/var/lib/panicor` (`dpkg -P` removes the records, never key files).
 
-## First use
-
-1. Create the PKI (keep `ca.key` offline afterwards):
-   ```
-   panicor-provision init --dir /etc/panicor
-   ```
-2. Plug in a freshly flashed dongle and enrol it (final; the device locks provisioning):
-   ```
-   panicor-provision enroll --dir /etc/panicor --port /dev/ttyACM0
-   ```
-   A device with the eFuse ECDSA key backend that has no key yet also needs
-   `--burn-ecdsa-key`: creating its key burns an eFuse block, which is irreversible.
-3. Copy `/etc/panicor/panicor.toml.example` to `/etc/panicor/panicor.toml`, insert the printed
-   snippet (device path, fingerprint), keep `dry_run = true`.
-4. Check the system and watch the telemetry to tune thresholds:
-   ```
-   panicord --config /etc/panicor/panicor.toml --check
-   panicord --config /etc/panicor/panicor.toml --dry-run --telemetry
-   ```
-   or tune interactively (live graph, calibration with rest / allowed disturbances / must
-   trigger, threshold proposals; dry run, stops a running panicord first):
-   ```
-   panicorctl control        # section Detection → Tune thresholds
-   panicorctl tune --config /etc/panicor/panicor.toml
-   ```
-5. Install the udev rule (the one `enroll` printed: the ESP32-H2 shares VID/PID `303a:1001`
-   with every Espressif dev board, so the rule matches the device's serial number), use
-   `device = "/dev/panicor"`, set `dry_run = false`, then `systemctl enable --now panicord`.
-
-## Overview and configuration: `panicorctl status` / `panicorctl control`
+## First use: `sudo panicorctl`
 
 ```
-panicorctl status            # what this machine is configured for (read-only, also as a user)
-panicorctl status --json     # the same for scripts
-sudo panicorctl control      # overview and adopting the configuration
-sudo panicorctl control --lines   # numbered menus (small or dumb terminals, scripts)
+sudo panicorctl
 ```
-`control` shows, per section (Device, Configuration, Trigger, Page cache, Hardening, Service,
-Reference), what is in place, what is open and the recommended next step, and runs the step
-you pick: host identity and enrolment (the eFuse burn only after typing `burn`), every value of
-panicor.toml (timings, thresholds, trigger, watchdog; validated with panicord's own parser),
-`init_on_free=1` on the kernel command line, `kernel.sysrq = 16`, the page-cache calibration,
-starting and stopping panicord. Every file change is shown as it is and as it will read, asked
-for, and written atomically. Keys: ↑↓/jk, →/Enter into a section, Enter runs, ← back, `/`
-search, `r` look again, PgUp/PgDn scroll, `q` quit.
+On a machine that is not set up yet it starts the **setup wizard** (twelve steps, concept:
+[docs/control-concept.md](docs/control-concept.md)):
+
+```mermaid
+flowchart LR
+  A[System check] --> B[Level] --> C[Machine profile] --> D[Host identity] --> E[Enrol the dongle] --> F[USB path]
+  F --> G[Tune the detection] --> H[Trigger] --> I[Physical access, hardening] --> J[Policies] --> K[Dry run] --> L[Protect for real]
+```
+
+Every step explains itself and preselects the recommendation for this machine (laptop, desktop
+or server): **Enter** accepts it, **s** skips (the default stays, the step stays open), **b**
+back, **q** leaves; the wizard resumes at the first open step. Irreversible steps (an eFuse
+burn at enrolment) need a typed confirmation. Before protecting for real, use the machine
+normally in the dry run for at least 5 minutes: the Events section lists every trigger that
+would have fired.
+
+No paths are needed: the configuration is `/etc/panicor/panicor.toml` (created with only
+`dry_run = true`; every value left out has its default), the identity is in `/etc/panicor`, the
+device records in `/var/lib/panicor`, the dongle is `/dev/panicor` (the udev rule the
+enrolment installs; the ESP32-H2 shares VID/PID `303a:1001` with every Espressif board, so the
+rule matches its serial number).
+
+Unattended (test machines, VM tests, fleets): `sudo panicorctl setup --answers FILE`, the
+wizard's steps from a TOML file (format: `host/crates/panicord/src/control/setup.rs`).
+
+## Afterwards: `panicorctl`
+
+```
+sudo panicorctl              # the dashboard (the wizard while the setup is incomplete)
+panicorctl                   # read-only overview without root
+panicorctl status [--json]   # the same for scripts
+sudo panicorctl control --lines   # numbered menus (small or dumb terminals)
+```
+Sections: Overview (what needs attention, the recommended next step), Device (enrol,
+reconfirm, firmware update, USB path; Expert: prepare, signing keys, bootloader, the dongle's
+counters), Configuration, Detection (live graph and tuning), Trigger, Page cache, Physical
+access, Hardening, Service, Events, Maintenance (move to another machine with a kit, remove),
+Reference. Every value of panicor.toml is shown with what it does, what it protects against,
+what it costs, the recommendation for this machine and its default; a change that lowers the
+protection needs a typed `yes`. **x** switches between Standard (the owner's decisions) and
+Expert (also every timing, path and key). Every file change is shown and asked for, then
+written atomically. Keys: ↑↓/jk, →/Enter into a section, Enter runs, ← back, `/` search, `r`
+look again, PgUp/PgDn scroll, `q` quit.
 
 ## Reboot and power-off while armed
 

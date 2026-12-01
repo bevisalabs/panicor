@@ -132,7 +132,7 @@ Sections, left to right; *Overview* first.
 | Hardening | Kernel and firmware findings, watchdog, SysRq, init_on_free, MOR, IOMMU, Thunderbolt |
 | Service | Start/stop/restart, enable at boot, coordinated reboot/power-off, red mode, dry run ↔ protect |
 | Events | History of triggers (also dry run), refusals, reconfirms, updates; from the journal and the device record |
-| Maintenance | Move to another machine (today's `make-kit.sh`), retire a dongle, remove panicor (what stays, what goes), backup of identity and records |
+| Maintenance | Move to another machine (replaced `make-kit.sh`), retire a dongle, remove panicor (what stays, what goes), backup of identity and records |
 | Reference | SysRq bits, what stays in RAM, the threat model per setting |
 
 **Every setting** is shown the same way:

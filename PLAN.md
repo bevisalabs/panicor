@@ -1530,7 +1530,10 @@ flowchart LR
        now goes through the system root (`Env::identity`); `detection.frozen_ms` is no longer
        recommended blindly (2000 ms triggered on the quiet simulated sensor): off until the
        tuning measured the place.
-    7. [ ] Docs: First use = `panicorctl`.
+    7. [x] Docs: README (install, First use = `sudo panicorctl` with the wizard, the
+       dashboard, `setup --answers`), hardening.md (release procedure in panicorctl, Expert),
+       test-machine.md (kit export/import in Maintenance, reconfirm and firmware update in
+       panicorctl); host/hwtest/make-kit.sh and install-kit.sh removed.
   - Decided (concept section 10): name `panicorctl`, `setup --answers`, dry run recommended
     (5 min), removal keeps identity and records.
 

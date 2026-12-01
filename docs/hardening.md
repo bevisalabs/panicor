@@ -53,7 +53,7 @@ Remaining risks:
   machine; without the hardware watchdog the trigger comes only with the restart. A watchdog
   reset is a reset, not the dm-crypt key wipe.
 - **The host is the trust anchor.** `panicord` runs as root; `/etc/panicor/host.key` must be
-  readable by root only. Keep `ca.key` offline after enrolling (panicor-provision prints this
+  readable by root only. Keep `ca.key` offline after enrolling (panicorctl prints this
   reminder).
 
 ## eFuse key blocks (ESP32-H2: KEY0–KEY5)
@@ -109,7 +109,7 @@ the eFuse key (`PLAN.md` C0b) before re-enrolment.
 
 After the release image is flashed and booted once, the firmware can no longer be replaced
 with plaintext images. Updates go over the authenticated panicor link instead
-(`panicor-provision update`, PLAN.md C29): the image must be signed with the project key
+(`panicorctl` → Device → Update, PLAN.md C29): the image must be signed with the project key
 (checked by `esp_ota_end` against the burnt digest), its secure version must not be below the
 running one or the eFuse (anti-rollback), and it is written through the flash encryption by
 the device itself. A new image boots "pending verify" and stays only after an accepted
@@ -149,13 +149,11 @@ flowchart TD
   G --> H["panicord arms only while STATUS shows the release flags"]
 ```
 
-```
-panicor-provision init        --dir /etc/panicor                 # CA named after the host, role release
-panicor-provision signing-key --dir /etc/panicor --backup /media/STICK/panicor-backup-key.pem
-panicor-provision prepare     --dir /etc/panicor --port /dev/ttyACM0 --backup /media/STICK/panicor-backup-key.pem \
-                              --images /usr/share/panicor/firmware
-panicor-provision enroll      --dir /etc/panicor --port /dev/ttyACM0 --burn-ecdsa-key
-```
+In `sudo panicorctl`, level Expert (**x**), section Device, in this order:
+1. *Create the host identity* (CA named after the host, role release);
+2. *Create the firmware signing keys* (the backup key goes to another medium, e.g. a stick);
+3. *Prepare a fresh dongle* (the release image set from `/usr/share/panicor/firmware`);
+4. *Enrol the dongle* (burns the device key after a typed `burn`).
 
 Needs on the host: the esptool package (`esptool`, `espefuse`, `espsecure`) for `prepare` only;
 no ESP-IDF. Key blocks afterwards: KEY0 host digest, KEY1 backup digest, KEY2 flash encryption,
@@ -168,8 +166,7 @@ esptool/espefuse, JTAG, plaintext or manually encrypted flashing, a third signin
 ## Bootloader update (PLAN.md C30c)
 
 The bootloader can be replaced over the link (update mode, `UPDATE_BEGIN_BOOTLOADER`), from
-`panicorctl control` (Device -> "Update the dongle's bootloader") or
-`panicor-provision update-bootloader`. What protects it:
+`panicorctl` (Expert, Device -> "Update the dongle's bootloader"). What protects it:
 
 - only a bootloader signed with a key whose digest is burnt runs (the ROM checks it at every
   boot; the dongle checks it before copying);
