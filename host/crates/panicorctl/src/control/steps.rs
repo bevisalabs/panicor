@@ -640,7 +640,7 @@ fn tune(env: &Env, io: &mut Io) -> Result<String, String> {
             match io.lines {
                 // --lines: the commands come over the menu's own line channel
                 Some(rx) => super::tune::lines(&env.config, &dir, 60, super::tune::DEFAULT_MARGIN, true, rx, io.out),
-                None => super::tune::screen(&env.config, &dir, super::tune::DEFAULT_MARGIN),
+                None => super::tune::screen(&env.config, &dir, super::tune::DEFAULT_MARGIN, &[]),
             }
         });
     if active {

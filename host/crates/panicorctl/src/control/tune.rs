@@ -510,6 +510,10 @@ pub struct View<'a> {
     pub proposal: Option<(&'a [Proposal], &'a [bool], usize)>,
     pub color: bool,
     pub now_ms: u64,
+    /// The live chart (the braille dots) instead of the threshold table (key g).
+    pub graph: bool,
+    /// The setup wizard's progress rail when the tuning runs as its Detection page.
+    pub rail: &'a [super::frame::RailItem],
 }
 
 impl View<'_> {
@@ -542,26 +546,6 @@ pub fn bar(pct: f64, w: usize) -> String {
         s[mid] = '│';
     }
     s.into_iter().collect()
-}
-
-fn row(v: &View, i: usize, w: usize) -> String {
-    let c = Check::ALL[i];
-    let cur = v.rec.history.back().map(|s| s.v[i]).unwrap_or(0);
-    let thr = v.threshold(i);
-    let edited = if v.pending[i].is_some() { "*" } else { " " };
-    let head = format!("{} {:<6} {:>6} {:<7} peak {:>6} ", if i == v.sel { '▸' } else { ' ' }, c.name(), cur, c.unit(), v.rec.peak[i]);
-    let tail = if thr == 0 { "   off".to_string() } else { format!(" {:>4}%  thr {thr}{edited}", (cur as u64 * 100 / thr as u64).min(9999)) };
-    let room = w.saturating_sub(term::width(&head) + term::width(&tail));
-    if room < 4 {
-        // too narrow for a bar: plain text, cut to the width
-        return term::fit(&format!("{head}{tail}"), w);
-    }
-    let bw = room.min(40);
-    let pct = if thr == 0 { 0.0 } else { cur as f64 * 100.0 / thr as f64 };
-    let style = if pct >= 100.0 { "31" } else if pct >= 50.0 { "33" } else { "32" };
-    let pad = " ".repeat(room - bw);
-    let line = format!("{head}{}{tail}{pad}", v.paint(style, bar(pct, bw)));
-    if i == v.sel { v.paint("1", line) } else { line }
 }
 
 /// Braille cell bits for dot column `dx` (0..2) and dot row `dy` (0..4, from the top).
@@ -656,73 +640,189 @@ pub fn chart(v: &View, w: usize, h: usize) -> Vec<String> {
     out
 }
 
-fn proposal_lines(v: &View, p: &[Proposal], chosen: &[bool], cur: usize, w: usize, h: usize) -> Vec<String> {
-    let mut out = vec![term::fit("┌ proposal (dry run measurements) ", w)];
-    for (k, pr) in p.iter().enumerate() {
-        let mark = if pr.new == pr.old { " = " } else if chosen[k] { "[x]" } else { "[ ]" };
-        let line = format!(
-            "{}{mark} {:<6} {:>6} -> {:<6} {}",
-            if k == cur { '▸' } else { ' ' },
-            pr.name,
-            pr.old,
-            pr.new,
-            pr.basis
-        );
-        out.push(if k == cur { v.paint("1", term::fit(&line, w)) } else { term::fit(&line, w) });
-        if let Some(wr) = &pr.warn {
-            for l in term::wrap(&format!("! {wr}"), w.saturating_sub(8)) {
-                out.push(v.paint("33", term::fit(&format!("        {l}"), w)));
-            }
-        }
+use super::frame::{self, sp, style, Line};
+
+/// "Rotation" for gyro_mrad_s: the setting's title without " threshold".
+pub fn title(c: Check) -> String {
+    super::settings::find(&format!("detection.{}", c.key())).map(|s| s.title.trim_end_matches(" threshold").to_string()).unwrap_or_else(|| c.name().into())
+}
+
+/// m:ss
+fn clock(secs: u64) -> String {
+    format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+const SPARK: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+
+/// The selected check's last `n` samples as a sparkline, scaled to its threshold.
+fn sparkline(v: &View, n: usize) -> String {
+    let i = v.sel;
+    let thr = v.threshold(i).max(1) as f64;
+    let vals: Vec<u32> = v.rec.history.iter().rev().take(n * 4).map(|s| s.v[i]).collect();
+    let mut out: Vec<char> = vals.chunks(4).take(n).map(|c| {
+        let m = *c.iter().max().unwrap_or(&0) as f64;
+        SPARK[((m / thr).min(1.0) * 7.0).round() as usize]
+    }).collect();
+    out.reverse();
+    let s: String = out.into_iter().collect();
+    format!("{s:▁<n$}")
+}
+
+/// One phase card: (title line, hint, value, last line) inside a box of `cw` columns.
+fn card(v: &View, ph: Phase, cw: usize) -> Vec<Line> {
+    let k = ph.idx();
+    let current = v.rec.phase == ph;
+    let recorded = v.rec.phase_frames[k] > 0;
+    let rate = v.rec.rate().max(1.0);
+    let secs = (v.rec.phase_frames[k] as f64 / rate) as u64;
+    let (g, gs) = if current { ("●", style::ACCENT) } else if recorded { ("✓", style::OK) } else { ("○", style::FAINT) };
+    let (name, hint, key) = match ph {
+        Phase::Rest => ("1 Rest", "hands off, at least 1 min", "r"),
+        Phase::Allowed => ("2 Allowed", "type, close the lid, a phone", "d"),
+        Phase::Must => ("3 Must trigger", "lift it, slide it, turn it", "t"),
+    };
+    let c = Check::ALL[v.sel];
+    let value: Line = match ph {
+        Phase::Rest if v.rec.env.field_min.is_some() => vec![sp(style::PLAIN, format!("field {:.0} µT", v.rec.env.field_max.unwrap_or(0.0)))],
+        Phase::Must if recorded => vec![sp(style::PLAIN, format!("hits {}", v.rec.must_hits()))],
+        _ => match v.rec.phase_peak[k][v.sel] {
+            Some(p) => vec![sp(style::PLAIN, format!("peak {} {p} {}", title(c).to_lowercase(), c.unit()))],
+            None => vec![sp(style::FAINT, "nothing recorded")],
+        },
+    };
+    let last: Line = if current {
+        vec![sp(style::ACCENT, sparkline(v, cw.saturating_sub(4).min(24)))]
+    } else if recorded {
+        vec![sp(style::OK, "recorded")]
+    } else {
+        vec![sp(style::FAINT, "next: "), sp(style::KEY, format!(" {key} ")), sp(style::FAINT, " start")]
+    };
+    let border = if current { style::ACCENT } else { style::FAINT };
+    let inner = cw.saturating_sub(4);
+    let wrap = |l: Line| -> Line {
+        let mut o = vec![sp(border, "│ ")];
+        o.extend(frame::fit(&l, inner));
+        o.push(sp(border, " │"));
+        o
+    };
+    let mut out = vec![vec![sp(border, format!("┌{}┐", "─".repeat(cw.saturating_sub(2))))]];
+    let mut head = vec![sp(gs, g), sp(style::PLAIN, " "), sp(style::TITLE, name)];
+    if recorded || current {
+        head.push(sp(style::DIM, format!("  {}", clock(secs))));
     }
-    for n in notes(v.rec) {
-        out.push(v.paint("33", term::fit(&format!("  note: {n}"), w)));
-    }
-    out.truncate(h);
-    while out.len() < h {
-        out.push(" ".repeat(w));
-    }
+    out.push(wrap(head));
+    out.push(wrap(vec![sp(style::DIM, hint)]));
+    out.push(wrap(value));
+    out.push(wrap(last));
+    out.push(vec![sp(border, format!("└{}┘", "─".repeat(cw.saturating_sub(2))))]);
     out
 }
 
-/// The whole screen, exactly `h` lines of `w` columns (layout C).
+/// The safety margin of a proposed threshold over what the allowed (else the rest) phase saw.
+fn margin_of(v: &View, i: usize, new: u32) -> Option<f64> {
+    let seen = v.rec.phase_peak[1][i].or(v.rec.phase_peak[0][i])?;
+    (seen > 0 && new > 0).then(|| new as f64 / seen as f64)
+}
+
+/// The whole tuning screen in the frame of the setup pages (PLAN.md C39): the three phases as
+/// cards, the thresholds (or the proposal) as rows, the details of the selected check, the live
+/// chart on g.
 pub fn render(v: &View, w: usize, h: usize) -> Vec<String> {
-    let mut out = vec![];
-    let ph = v.rec.phase.name().to_uppercase();
-    out.push(v.paint(
-        "7",
-        term::fit(
-            &format!(
-                " Detection tuning (dry run)  {}  {:.1} Hz  phase {ph}  false alarms {}  must hits {}",
-                v.status,
-                v.rec.rate(),
-                v.rec.false_alarms(),
-                v.rec.must_hits()
-            ),
-            w,
-        ),
-    ));
-    for i in 0..Check::ALL.len() {
-        out.push(row(v, i, w));
+    let inner = if w >= 90 && !v.rail.is_empty() { w - 29 - 4 } else { w.saturating_sub(4) };
+    let mut content: Vec<frame::Row> = Vec::new();
+    // the three phase cards side by side
+    let cw = (inner.saturating_sub(4) / 3).max(16);
+    let cards: Vec<Vec<Line>> = [Phase::Rest, Phase::Allowed, Phase::Must].iter().map(|&p| card(v, p, cw)).collect();
+    for r in 0..cards[0].len() {
+        let mut l: Line = Vec::new();
+        for (k, c) in cards.iter().enumerate() {
+            if k > 0 {
+                l.push(sp(style::PLAIN, "  "));
+            }
+            l.extend(frame::fit(&c[r], cw));
+        }
+        content.push(frame::row(l));
     }
-    // fixed: header 1 + rows 5 + chart frame 2 + messages 2 + footer 1
-    let body = h.saturating_sub(11).max(1);
-    match v.proposal {
-        Some((p, chosen, cur)) => out.extend(proposal_lines(v, p, chosen, cur, w, body + 2)),
-        None => out.extend(chart(v, w, body)),
-    }
-    for k in 0..2 {
-        let m = v.messages.len().checked_sub(2 - k).and_then(|j| v.messages.get(j)).cloned().unwrap_or_default();
-        out.push(term::fit(&format!(" {m}"), w));
-    }
-    let keys = if v.proposal.is_some() {
-        " ↑↓ line  space select  Enter write selected  Esc back"
+    content.push(frame::row(frame::plain("")));
+    if v.graph {
+        content.push(frame::row(frame::heading(&format!("Live: {}", title(Check::ALL[v.sel])))));
+        let ch = h.saturating_sub(24).clamp(4, 14);
+        for l in chart(v, inner.min(100), ch) {
+            content.push(frame::row(frame::plain(l)));
+        }
     } else {
-        " ↑↓ check  +/- threshold  r rest  d allowed  t must-trigger  0 peaks  l log  a propose  q quit"
+        let live = propose(v.rec, v.det, DEFAULT_MARGIN);
+        let env = environment(v.rec, v.det);
+        let (props, chosen, cur): (Vec<Proposal>, Option<&[bool]>, usize) = match v.proposal {
+            Some((p, c, k)) => (p.to_vec(), Some(c), k),
+            None => (live.into_iter().chain(env).collect(), None, v.sel),
+        };
+        let any_new = props.iter().any(|p| p.new != p.old);
+        content.push(frame::row(frame::heading(if chosen.is_some() { "Proposal: Space selects, Enter writes" } else if any_new { "Thresholds and proposal" } else { "Thresholds" })));
+        for (k, p) in props.iter().enumerate() {
+            let i = Check::ALL.iter().position(|c| c.key() == p.key);
+            let name = i.map(|i| title(Check::ALL[i])).unwrap_or_else(|| super::settings::find(&format!("detection.{}", p.key)).map(|s| s.title.to_string()).unwrap_or_else(|| p.name.into()));
+            let unit = i.map(|i| Check::ALL[i].unit()).unwrap_or("");
+            let shown_old = i.map(|i| v.threshold(i)).unwrap_or(p.old);
+            let edited = i.is_some_and(|i| v.pending[i].is_some());
+            let off = |x: u32| if x == 0 { "off".to_string() } else { format!("{x}") };
+            let value: Line = if p.new != p.old {
+                vec![sp(style::DIM, format!("{} → ", off(shown_old))), sp(style::PLAIN, format!("{} {unit}", off(p.new)))]
+            } else {
+                vec![sp(style::PLAIN, format!("{}{} {unit}", off(shown_old), if edited { "*" } else { "" }))]
+            };
+            let mark = match (&p.warn, i.and_then(|i| margin_of(v, i, p.new))) {
+                (Some(_), _) => sp(style::WARN, "! close call"),
+                (None, Some(m)) if p.new != 0 => sp(if m >= 1.5 { style::OK } else { style::WARN }, format!("margin {m:.1}×")),
+                _ => sp(style::DIM, ""),
+            };
+            let glyph = chosen.map(|c| if p.new == p.old { sp(style::FAINT, "[=]") } else if c[k] { sp(style::ACCENT, "[x]") } else { sp(style::PLAIN, "[ ]") });
+            let line = frame::leader(glyph, &name, value, Some(mark), inner, 16);
+            content.push(frame::Row { line, focus: k == cur });
+        }
+    }
+    // details of the selected check
+    let i = v.sel;
+    let c = Check::ALL[i];
+    let cur = v.rec.history.back().map(|s| s.v[i]).unwrap_or(0);
+    let thr = v.threshold(i);
+    let pct = if thr == 0 { 0.0 } else { cur as f64 * 100.0 / thr as f64 };
+    let bs = if pct >= 100.0 { style::BAD } else if pct >= 50.0 { style::WARN } else { style::OK };
+    let mut details: Vec<Line> = vec![frame::plain(title(c))];
+    details.push(vec![
+        sp(style::DIM, "Now       "),
+        sp(style::PLAIN, format!("{cur:>6} {:<7}", c.unit())),
+        sp(bs, bar(pct, 30)),
+        sp(style::DIM, if thr == 0 { "  off".to_string() } else { format!("  {:.0} % of {thr}", pct) }),
+    ]);
+    details.push(vec![sp(style::DIM, "Peak      "), sp(style::PLAIN, format!("{:>6} {}", v.rec.peak[i], c.unit())), sp(style::DIM, "   (0 resets)")]);
+    if let Some(p) = propose(v.rec, v.det, DEFAULT_MARGIN).into_iter().find(|p| p.key == c.key()) {
+        details.push(vec![sp(style::DIM, "Basis     "), sp(style::PLAIN, p.basis.clone())]);
+        if let Some(wr) = p.warn {
+            details.push(vec![sp(style::DIM, "Close     "), sp(style::WARN, wr)]);
+        }
+    }
+    let message = v.messages.last().map(|m| vec![sp(if m.starts_with("would trigger") { style::WARN } else { style::DIM }, m.clone())]).unwrap_or_default();
+    let keys: Vec<(&str, &str)> = if v.proposal.is_some() {
+        vec![("↑↓", "move"), ("Space", "select"), ("Enter", "write"), ("Esc", "back")]
+    } else {
+        vec![("↑↓", "check"), ("r d t", "phase"), ("+ -", "threshold"), ("a", "adopt"), ("q", "leave")]
     };
-    out.push(v.paint("2", term::fit(keys, w)));
-    out.truncate(h);
-    out
+    let f = frame::Frame {
+        title: "panicor tuning",
+        host: "dry run",
+        right: format!("{} · {:.0} Hz · phase {} · would-be triggers {} · hits {}", v.status, v.rec.rate(), v.rec.phase.name(), v.rec.false_alarms(), v.rec.must_hits()),
+        rail: v.rail.to_vec(),
+        rail_note: "Do this where the machine will stand, not on the desk you set it up at.".into(),
+        heading: "Detection".into(),
+        subtitle: "Three short measurements, then panicor proposes the thresholds.".into(),
+        content,
+        details,
+        message,
+        keys,
+        keys_right: vec![("g", if v.graph { "table" } else { "live graph" }), ("l", if v.log_scale { "linear" } else { "log" })],
+    };
+    frame::render(&f, w, h, v.color)
 }
 
 // --- the dry-run session driver ------------------------------------------------------------
@@ -859,18 +959,18 @@ pub fn write_threshold(config: &Path, key: &str, v: u32) -> Result<String, Strin
 // --- the full screen -----------------------------------------------------------------------
 
 /// Run the tuning screen. The caller makes sure panicord does not hold the dongle.
-pub fn screen(config: &Path, state_dir: &Path, margin: f64) -> Result<String, String> {
+pub fn screen(config: &Path, state_dir: &Path, margin: f64, rail: &[super::frame::RailItem]) -> Result<String, String> {
     let mut det = Config::load(config)?.detection;
     let (ltx, lrx) = mpsc::channel();
     panicord::log::capture(Some(ltx));
     let drv = Driver::start(config.to_path_buf(), state_dir.to_path_buf());
-    let r = screen_loop(config, &drv, &lrx, &mut det, margin);
+    let r = screen_loop(config, &drv, &lrx, &mut det, margin, rail);
     drv.stop();
     panicord::log::capture(None);
     r
 }
 
-fn screen_loop(config: &Path, drv: &Driver, logs: &Receiver<String>, det: &mut Detection, margin: f64) -> Result<String, String> {
+fn screen_loop(config: &Path, drv: &Driver, logs: &Receiver<String>, det: &mut Detection, margin: f64, rail: &[super::frame::RailItem]) -> Result<String, String> {
     let raw = Raw::enter().map_err(|e| format!("terminal: {e}"))?;
     let mut keys = Keys::new();
     let t0 = Instant::now();
@@ -885,6 +985,7 @@ fn screen_loop(config: &Path, drv: &Driver, logs: &Receiver<String>, det: &mut D
     let mut last_edit = Instant::now();
     let mut sel = 0usize;
     let mut log_scale = false;
+    let mut graph = false;
     let mut proposal: Option<(Vec<Proposal>, Vec<bool>, usize)> = None;
     let color = std::env::var_os("NO_COLOR").is_none();
     loop {
@@ -952,6 +1053,8 @@ fn screen_loop(config: &Path, drv: &Driver, logs: &Receiver<String>, det: &mut D
             proposal: proposal.as_ref().map(|(p, c, k)| (p.as_slice(), c.as_slice(), *k)),
             color,
             now_ms,
+            graph,
+            rail,
         };
         let frame = render(&view, w, h);
         let mut s = String::from("\x1b[H");
@@ -1025,6 +1128,7 @@ fn screen_loop(config: &Path, drv: &Driver, logs: &Receiver<String>, det: &mut D
             }
             Key::Char('0') => rec.reset_peaks(),
             Key::Char('l') => log_scale = !log_scale,
+            Key::Char('g') => graph = !graph,
             Key::Char('a') => {
                 let mut p = propose(&rec, det, margin);
                 p.extend(environment(&rec, det));
@@ -1360,29 +1464,43 @@ mod tests {
         r.set_phase(Phase::Allowed, t);
         feed(&mut r, &d, &mut t, 100, 400, 100);
         let pending = [None, Some(450), None, None, None];
-        for (w, h) in [(80, 24), (120, 40), (60, 16)] {
-            let v = View {
-                rec: &r,
-                det: &d,
-                pending: &pending,
-                sel: 0,
-                status: "ARMED",
-                messages: &["one".into(), "two".into()],
-                log_scale: false,
-                proposal: None,
-                color: false,
-                now_ms: t,
-            };
-            let s = render(&v, w, h);
-            assert_eq!(s.len(), h, "{w}x{h}");
-            for l in &s {
-                assert_eq!(term::width(l), w, "{w}x{h}: {l:?}");
+        let rail = [crate::control::frame::RailItem { title: "3 Detection".into(), done: false, current: true }];
+        for graph in [true, false] {
+            for (w, h) in [(80, 24), (120, 40), (60, 16)] {
+                let v = View {
+                    rec: &r,
+                    det: &d,
+                    pending: &pending,
+                    sel: if graph { 0 } else { 1 },
+                    status: "ARMED",
+                    messages: &["one".into(), "two".into()],
+                    log_scale: false,
+                    proposal: None,
+                    color: false,
+                    now_ms: t,
+                    graph,
+                    rail: &rail,
+                };
+                let s = render(&v, w, h);
+                assert_eq!(s.len(), h, "{w}x{h}");
+                for l in &s {
+                    assert_eq!(term::width(l), w, "{w}x{h}: {l:?}");
+                }
+                let all = s.join("\n");
+                if h >= 24 {
+                    assert!(all.contains("1 Rest") && all.contains("2 Allowed"), "phase cards\n{all}");
+                }
+                if h >= 40 {
+                    if graph {
+                        assert!(all.contains('┄'), "threshold line\n{all}");
+                        assert!(all.contains("▲allowed"), "phase mark\n{all}");
+                        assert!(s.iter().any(|l| l.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c))), "braille\n{all}");
+                    } else {
+                        assert!(all.contains("450*") || all.contains("→"), "pending edit\n{all}");
+                        assert!(all.contains("Rotation ·"), "dot leaders\n{all}");
+                    }
+                }
             }
-            let all = s.join("\n");
-            assert!(all.contains('┄'), "threshold line\n{all}");
-            assert!(all.contains("▲allowed"), "phase mark\n{all}");
-            assert!(all.contains("thr 450*"), "pending edit\n{all}");
-            assert!(s.iter().any(|l| l.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c))), "braille\n{all}");
         }
         let p = propose(&r, &d, 3.0);
         let chosen: Vec<bool> = p.iter().map(|x| x.new != x.old).collect();
@@ -1397,9 +1515,11 @@ mod tests {
             proposal: Some((&p, &chosen, 1)),
             color: false,
             now_ms: t,
+            graph: false,
+            rail: &[],
         };
         let s = render(&v, 80, 24);
         assert_eq!(s.len(), 24);
-        assert!(s.join("\n").contains("-> "), "{}", s.join("\n"));
+        assert!(s.join("\n").contains("→ "), "{}", s.join("\n"));
     }
 }

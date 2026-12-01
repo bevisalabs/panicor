@@ -171,7 +171,7 @@ fn tune(args: &[&str]) -> ExitCode {
         return ExitCode::from(1);
     }
     let r = if panicorctl::control::term::is_tty() && !args.contains(&"--lines") {
-        tune::screen(&config, &state_dir, margin)
+        tune::screen(&config, &state_dir, margin, &[])
     } else {
         let rx = tune::input_lines(std::io::BufReader::new(std::io::stdin()));
         tune::lines(&config, &state_dir, seconds, margin, args.contains(&"--adopt"), &rx, &mut std::io::stdout())

@@ -4,6 +4,7 @@ pub mod edit;
 pub mod estimate;
 pub mod events;
 pub mod facts;
+pub mod frame;
 pub mod machine;
 pub mod maint;
 pub mod prefs;
