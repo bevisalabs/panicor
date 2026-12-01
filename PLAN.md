@@ -1540,7 +1540,7 @@ flowchart LR
   - Decided (concept section 10): name `panicorctl`, `setup --answers`, dry run recommended
     (5 min), removal keeps identity and records.
 
-- [ ] C39. **Full-screen wizard as designed; panicorctl in its own crate** (requested
+- [x] C39. **Full-screen wizard as designed; panicorctl in its own crate** (requested
   2026-12-01; design: https://claude.ai/artifact/GEzJ7vwsj8Q5JAm6d7LKCa, seven pages)
   - Goal: the setup wizard as full-screen pages in the overview's frame (header, progress rail,
     grouped rows with dot leaders and the recommendation mark, a details box for the row under
@@ -1569,7 +1569,7 @@ flowchart LR
        box for the row under the cursor, key footer; the line mode stays.
     7. [x] Build identity visible: the header shows version + git commit (`build.rs` reads it
        from git; `PANICOR_COMMIT` overrides it), so an installed build can be told apart from an older 0.1.0.
-  - Then: the same TUI design for kira's control (~/safespace/tpm2-trust/kira).
+  - Then: the same TUI design for kira's control: done 2026-12-01 in go-tui-slim `feat/panicor-design` (panel frame) and kira `feat/control-design` (kira PLAN.md).
 
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
