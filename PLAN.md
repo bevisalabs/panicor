@@ -1477,7 +1477,7 @@ flowchart LR
        and the motion trigger fires first, rows 34).
   - USB identity: none of the options for now (user 2026-11-30).
 
-- [ ] C38. **panicorctl as the guided application: wizard, Standard/Expert, standard locations**
+- [x] C38. **panicorctl as the guided application: wizard, Standard/Expert, standard locations**
   (requested 2026-11-30). Concept: [docs/control-concept.md](docs/control-concept.md) — goals,
   standard locations, the 12 wizard steps, Standard/Expert, dashboard sections, the setting
   presentation (effect / protects / costs / recommendation), the remaining commands, rules,
@@ -1533,7 +1533,10 @@ flowchart LR
     7. [x] Docs: README (install, First use = `sudo panicorctl` with the wizard, the
        dashboard, `setup --answers`), hardening.md (release procedure in panicorctl, Expert),
        test-machine.md (kit export/import in Maintenance, reconfirm and firmware update in
-       panicorctl); host/hwtest/make-kit.sh and install-kit.sh removed.
+       panicorctl); host/hwtest/make-kit.sh and install-kit.sh removed. VM tests (setup with
+       --answers): Arch and Debian --coord 42/42 each. Installed on the test machine
+       (2026-12-01): identity and the enrolled dongle recognised as done, no re-enrolment
+       offered.
   - Decided (concept section 10): name `panicorctl`, `setup --answers`, dry run recommended
     (5 min), removal keeps identity and records.
 

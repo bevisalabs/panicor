@@ -176,7 +176,9 @@ pub fn build(f: &Facts, env: &Env) -> Vec<Step> {
             let value = (s.get)(c);
             let changed = s.level == settings::Level::Expert && value != s.default_value();
             let rec = s.recommendation(&f.machine);
-            let mark = if value == rec.value { "" } else { " · recommended: " };
+            // only a real recommendation (a rule for this machine) is named; without one it is
+            // the default, and "changed (expert)" already says the value differs from it
+            let mark = if value == rec.value || s.recommend.is_none() { "" } else { " · recommended: " };
             let title = format!(
                 "{}: {}{}{}{}",
                 s.title,

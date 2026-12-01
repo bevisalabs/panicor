@@ -234,7 +234,9 @@ fn step(id: Id, env: &Env, f: &Facts, io: &mut Io, done: bool) -> Result<Nav, St
                 for it in s.items.iter().filter(|i| matches!(i.level, FactLevel::Bad | FactLevel::Warn)) {
                     any = true;
                     let m = if it.level == FactLevel::Bad { "!!" } else { " !" };
-                    writeln!(io.out, "  {m} {}: {} — {}", it.label, it.value, it.detail).ok();
+                    let value = if it.value.is_empty() { String::new() } else { format!(" {}", it.value) };
+                    let detail = if it.detail.is_empty() { String::new() } else { format!(" — {}", it.detail) };
+                    writeln!(io.out, "  {m} {}:{value}{detail}", it.label).ok();
                 }
             }
             if !any {
