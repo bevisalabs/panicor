@@ -2,6 +2,7 @@
 //! device over USB (identity certificate, host pin, COMMIT = new epoch), the host's device
 //! record, and re-confirmation of a device's counters.
 
+pub mod cli;
 pub mod prepare;
 
 use std::fs::{self, OpenOptions};

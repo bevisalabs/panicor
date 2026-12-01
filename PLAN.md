@@ -1501,9 +1501,16 @@ flowchart LR
        control.toml); `panicorctl` without arguments = control (read-only without root), an
        incomplete setup opens the wizard first; Overview step "Setup wizard (n open)"; a new
        panicor.toml holds only `dry_run = true`.
-    4. [ ] Device operations in panicorctl; panicor-provision binary removed.
+    4. [x] Device operations in panicorctl, in-process: the provisioning commands moved into
+       the library (`panicor-provision/src/cli.rs`, output and questions on the given
+       streams); panicorctl calls them (identity, enrol + udev rule, reconfirm, firmware
+       update and the dongle's state with panicord stopped meanwhile, Expert: signing keys,
+       prepare, bootloader). Enrolment no longer copies values into panicor.toml (defaults).
+       Expert steps are never the recommendation. The panicor-provision binary stays until
+       phase 6: the VM test, run-interop.sh, secure.sh and the runbook still call it.
     5. [ ] Events, Maintenance (kit export/import, removal).
-    6. [ ] `panicorctl setup --answers`; VM tests and the kit use it.
+    6. [ ] `panicorctl setup --answers`; VM tests, the kit, run-interop.sh and secure.sh use it;
+       then the panicor-provision binary goes.
     7. [ ] Docs: First use = `panicorctl`.
   - Decided (concept section 10): name `panicorctl`, `setup --answers`, dry run recommended
     (5 min), removal keeps identity and records.

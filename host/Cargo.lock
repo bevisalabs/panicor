@@ -304,6 +304,7 @@ dependencies = [
  "panicor-link",
  "panicor-pki",
  "panicor-proto",
+ "panicor-provision",
  "panicor-sim",
  "rustls",
  "serde",

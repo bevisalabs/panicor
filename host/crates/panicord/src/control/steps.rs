@@ -43,6 +43,10 @@ pub enum Action {
     Calibrate,
     Tune,
     Text,
+    /// Send a signed firmware image (panicord stopped meanwhile).
+    Update,
+    /// The dongle's firmware, bootloader and counters (read-only; panicord stopped meanwhile).
+    DeviceState,
     /// The setup wizard (docs/control-concept.md §4).
     Wizard,
 }
@@ -94,33 +98,35 @@ pub fn build(f: &Facts, env: &Env) -> Vec<Step> {
     // Device
     v.push(step("init", "Device", "Create the host identity", if ok("pki") { State::Done } else { State::Open },
         "The host's TLS identity and, unless --no-ca, a project CA that issues the dongles' identity certificates, named after this host (asked; \"panicor CA <name>\"). A CA that enrols development boards (JTAG or download mode open) must not be trusted by a production host. Keep ca.key offline once the dongles are enrolled.",
-        format!("panicor-provision init --dir {dir}"), Action::Init));
+        "Device → Create the host identity", Action::Init));
     let enrolled = ok("enrolment");
     let have_key = env.path(&format!("{dir}/secure_boot_key.pem")).exists();
-    v.push(step("signing_key", "Device", "Create the firmware signing keys (Secure Boot)",
+    v.push(Step { expert: true, ..step("signing_key", "Device", "Create the firmware signing keys (Secure Boot)",
         if have_key { State::Done } else if ok("pki") { State::Open } else { State::Blocked("host identity first".into()) },
         "This host's own RSA-3072 key for Secure Boot, plus a backup key on another medium (a USB stick) that is then kept offline. Every dongle this host prepares trusts exactly these two keys: it can only be updated by this host. Lose both and its dongles can never be updated again.",
-        format!("panicor-provision signing-key --dir {dir} --backup /media/STICK/panicor-backup-key.pem"), Action::SigningKey));
+        "Device → signing keys", Action::SigningKey) });
     let esptool = which(&["esptool", "esptool.py"]);
     v.push(Step {
+        expert: true,
         danger: Some("Irreversible: the first boot locks the chip down for good (Secure Boot with this host's keys, flash encryption release, JTAG and the ROM download mode off).".into()),
         ..step("prepare", "Device", "Prepare a fresh dongle (flash and lock down)",
             if enrolled { State::Done } else if !have_key { State::Blocked("signing keys first".into()) } else if !esptool { State::Blocked("esptool is not installed".into()) } else { State::Open },
             "A blank ESP32-H2: checks its eFuses read-only, signs the release image set with this host's keys, flashes it, and reads the security report after the first boot. Needs the esptool package (esptool, espefuse, espsecure) and the backup key's medium.",
-            format!("panicor-provision prepare --dir {dir} --port PORT --backup /media/STICK/panicor-backup-key.pem"), Action::Prepare)
+            "Device → Prepare", Action::Prepare)
     });
     v.push(Step {
         danger: Some("Enrolment is final: the dongle locks its provisioning (only an NVS erase resets it, which every host then notices). A dongle with the eFuse key backend burns an eFuse block on its first key: irreversible.".into()),
         ..step("enroll", "Device", "Enrol the dongle", if enrolled { State::Done } else if ok("pki") { State::Open } else { State::Blocked("host identity first".into()) },
-            "Pins the dongle (identity and epoch), writes the device record, takes the printed configuration into panicor.toml and installs the printed udev rule (/dev/panicor).\nThe enrolment is the root of trust: do it in a trusted place, with you present, the dongle directly in the machine's own port (no hub, extender or adapter). It also pins the dongle's USB path and link timing: an extender or relay put in later is invisible to TLS (it forwards the encrypted bytes unchanged), only the changed path (link.topology) and a growing delay (link.max_lag_ms) show it.",
-            format!("panicor-provision enroll --dir {dir} --port PORT"), Action::Enroll)
+            "Pins the dongle (identity and epoch), writes the device record and installs the udev rule (/dev/panicor); panicor.toml needs no values from it.\nThe enrolment is the root of trust: do it in a trusted place, with you present, the dongle directly in the machine's own port (no hub, extender or adapter). It also pins the dongle's USB path and link timing: an extender or relay put in later is invisible to TLS (it forwards the encrypted bytes unchanged), only the changed path (link.topology) and a growing delay (link.max_lag_ms) show it.",
+            "Device → Enrol", Action::Enroll)
     });
     v.push(Step {
+        expert: true,
         danger: Some("A power loss while the dongle copies the new bootloader (about half a second) leaves it unbootable FOR GOOD: the ESP32-H2 has no recovery bootloader. Keep the machine on mains power and the dongle plugged in.".into()),
         ..step("update_bootloader", "Device", "Update the dongle's bootloader (risky)",
             if enrolled && have_key { State::Info } else { State::Blocked("enrolled dongle and signing keys first".into()) },
             "Only when a release fixes the bootloader: signed with this host's key and the backup key (both trusted by the dongle), sent in the update mode, checked as a bootloader by the dongle, then copied over its old one. Never older than the one this host installed.",
-            format!("panicor-provision update-bootloader --dir {dir} --port PORT --image /usr/share/panicor/firmware/bootloader.bin --backup /media/STICK/panicor-backup-key.pem"), Action::UpdateBootloader)
+            "Device → Update the bootloader", Action::UpdateBootloader)
     });
     let refused = f.config.as_ref().and_then(|c| {
         let id = c.device_identity().ok()?;
@@ -135,7 +141,16 @@ pub fn build(f: &Facts, env: &Env) -> Vec<Step> {
     v.push(step("reconfirm", "Device", "Accept the dongle's current state (reconfirm)",
         match refused { Some(true) => State::Open, _ if enrolled => State::Info, _ => State::Blocked("not enrolled".into()) },
         "After a refusal (powered up elsewhere, a session this host did not start): check the dongle, then accept its counters. A reset dongle needs a new enrolment instead.",
-        format!("panicor-provision reconfirm --dir {dir} --port PORT"), Action::Reconfirm));
+        "Device → Reconfirm", Action::Reconfirm));
+    v.push(step("update", "Device", "Update the dongle's firmware (signed image)", if enrolled { State::Info } else { State::Blocked("enrol the dongle first".into()) },
+        "Sends a signed firmware image over an authenticated session; the dongle checks the signature, reboots into it and keeps it only after the confirming session that follows (otherwise it rolls back). panicord is stopped meanwhile.",
+        "Device → Update", Action::Update));
+    v.push(Step {
+        expert: true,
+        ..step("device_state", "Device", "The dongle's firmware, bootloader and counters", if enrolled { State::Info } else { State::Blocked("enrol the dongle first".into()) },
+            "Read-only: firmware and bootloader versions, a pending update, the boot/session/tamper counters and flags. panicord is stopped meanwhile.",
+            "Device → state", Action::DeviceState)
+    });
 
     // Configuration
     let have_cfg = f.config_text.is_some();
@@ -296,7 +311,8 @@ pub fn build(f: &Facts, env: &Env) -> Vec<Step> {
 
 /// The first open or dirty step, in the order of `build` (most important first).
 pub fn recommended(steps: &[Step]) -> Option<&Step> {
-    steps.iter().find(|s| s.state == State::Open && s.key != "sysrq_off").or_else(|| steps.iter().find(|s| s.state == State::Dirty))
+    // Expert steps (signing keys, prepare, …) are optional: never the recommendation
+    steps.iter().find(|s| s.state == State::Open && !s.expert && s.key != "sysrq_off").or_else(|| steps.iter().find(|s| s.state == State::Dirty))
 }
 
 // --- running -----------------------------------------------------------------------------
@@ -348,11 +364,31 @@ fn run_cmd(io: &mut Io, args: &[String]) -> Result<String, String> {
     if st.success() { Ok("done".into()) } else { Err(format!("{} exited with {st}", args[0])) }
 }
 
-/// The `panicor-provision init` command line, from two questions: a CA at all, and its name
+/// Run a provisioning command in-process (PLAN.md C38 phase 4), with the identity in
+/// /etc/panicor and the records in /var/lib/panicor of this system.
+fn provision(env: &Env, io: &mut Io, args: &[String]) -> Result<String, String> {
+    let mut a: Vec<String> = args.to_vec();
+    if a.first().is_some_and(|c| c != "info") {
+        a.extend(["--dir".into(), env.path("/etc/panicor").display().to_string()]);
+        if !matches!(a[0].as_str(), "init" | "signing-key") {
+            a.extend(["--record-dir".into(), env.path("/var/lib/panicor").display().to_string()]);
+        }
+    }
+    writeln!(io.out, "» {}", a.join(" ")).ok();
+    panicor_provision::cli::run(&a, &mut *io.input, &mut *io.out).map(|()| "done".into())
+}
+
+/// An optional port answer: empty = the default (/dev/panicor or the only Espressif port).
+fn port_arg(io: &mut Io, what: &str) -> Result<Vec<String>, String> {
+    let p = io.ask(&format!("{what} [automatic: /dev/panicor or the only dongle plugged in]: ")).map_err(|e| e.to_string())?;
+    Ok(if p.is_empty() { vec![] } else { vec!["--port".into(), p] })
+}
+
+/// The `init` command line, from two questions: a CA at all, and its name
 /// (C30: production CAs are named after their host, "panicor CA <name>").
 fn init_args(env: &Env, io: &mut Io) -> Result<Vec<String>, String> {
     let no_ca = io.ask("Project CA on this host? [Y/n] ").map_err(|e| e.to_string())?;
-    let mut a = vec!["panicor-provision".to_string(), "init".into(), "--dir".into(), "/etc/panicor".into()];
+    let mut a = vec!["init".to_string()];
     if no_ca.starts_with(['n', 'N']) {
         a.push("--no-ca".into());
         return Ok(a);
@@ -385,43 +421,56 @@ pub fn run(s: &Step, env: &Env, f: &Facts, io: &mut Io) -> Result<String, String
         Action::Run(args) => run_cmd(io, args),
         Action::Init => {
             let a = init_args(env, io)?;
-            run_cmd(io, &a)
+            provision(env, io, &a)
         }
         Action::SigningKey => {
             let backup = io.ask("Backup key file on another medium (e.g. /media/STICK/panicor-backup-key.pem): ").map_err(|e| e.to_string())?;
             if backup.is_empty() {
                 return Ok("no keys created".into());
             }
-            run_cmd(io, &["panicor-provision".into(), "signing-key".into(), "--dir".into(), "/etc/panicor".into(), "--backup".into(), backup])
+            provision(env, io, &["signing-key".into(), "--backup".into(), backup])
         }
         Action::Prepare => {
-            let port = io.ask("Port of the blank dongle [/dev/ttyACM0]: ").map_err(|e| e.to_string())?;
-            let port = if port.is_empty() { "/dev/ttyACM0".to_string() } else { port };
+            let mut a = vec!["prepare".to_string()];
+            a.extend(port_arg(io, "Port of the blank dongle")?);
             let backup = io.ask("Backup key file (its medium plugged in): ").map_err(|e| e.to_string())?;
             let images = io.ask("Release image set [/usr/share/panicor/firmware]: ").map_err(|e| e.to_string())?;
-            let mut a = vec!["panicor-provision".to_string(), "prepare".into(), "--dir".into(), "/etc/panicor".into(), "--port".into(), port, "--backup".into(), backup];
+            a.extend(["--backup".into(), backup]);
             if !images.is_empty() {
                 a.extend(["--images".into(), images]);
             }
-            run_cmd(io, &a)
+            provision(env, io, &a)
         }
         Action::UpdateBootloader => {
-            let port = io.ask("Dongle port [/dev/panicor]: ").map_err(|e| e.to_string())?;
-            let port = if port.is_empty() { "/dev/panicor".to_string() } else { port };
+            let mut a = vec!["update-bootloader".to_string()];
+            a.extend(port_arg(io, "Dongle port")?);
             let image = io.ask("Bootloader image [/usr/share/panicor/firmware/bootloader.bin]: ").map_err(|e| e.to_string())?;
             let image = if image.is_empty() { "/usr/share/panicor/firmware/bootloader.bin".to_string() } else { image };
             let backup = io.ask("Backup key file (its medium plugged in): ").map_err(|e| e.to_string())?;
-            let mut a = vec!["panicor-provision".to_string(), "update-bootloader".into(), "--dir".into(), "/etc/panicor".into(), "--port".into(), port, "--image".into(), image];
+            a.extend(["--image".into(), image]);
             if !backup.is_empty() {
                 a.extend(["--backup".into(), backup]);
             }
-            run_cmd(io, &a)
+            provision(env, io, &a)
         }
         Action::Enroll => enroll(env, io),
         Action::Reconfirm => {
-            let port = io.ask("Dongle port [/dev/panicor]: ").map_err(|e| e.to_string())?;
-            let port = if port.is_empty() { "/dev/panicor".into() } else { port };
-            run_cmd(io, &["panicor-provision".into(), "reconfirm".into(), "--dir".into(), "/etc/panicor".into(), "--port".into(), port])
+            let mut a = vec!["reconfirm".to_string()];
+            a.extend(port_arg(io, "Dongle port")?);
+            provision(env, io, &a)
+        }
+        Action::Update => {
+            let mut a = vec!["update".to_string()];
+            a.extend(port_arg(io, "Dongle port")?);
+            let image = io.ask("Signed firmware image [/usr/share/panicor/firmware/panicor.bin]: ").map_err(|e| e.to_string())?;
+            let image = if image.is_empty() { "/usr/share/panicor/firmware/panicor.bin".to_string() } else { image };
+            a.extend(["--image".into(), image]);
+            with_panicord_stopped(env, io, |io| provision(env, io, &a))
+        }
+        Action::DeviceState => {
+            let mut a = vec!["state".to_string()];
+            a.extend(port_arg(io, "Dongle port")?);
+            with_panicord_stopped(env, io, |io| provision(env, io, &a))
         }
         Action::CreateConfig => {
             if env.config.exists() {
@@ -501,6 +550,30 @@ pub const TUNE_STATE_DIR: &str = "/run/panicor-tune";
 /// leave the machine silently unprotected; the hook in `ui::control` starts it again.
 pub static PANICORD_STOPPED_FOR_TUNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Run `f` with panicord stopped (it holds the dongle), then start it again. Asks first: the
+/// machine is not protected meanwhile.
+fn with_panicord_stopped(env: &Env, io: &mut Io, f: impl FnOnce(&mut Io) -> Result<String, String>) -> Result<String, String> {
+    let state = env.cmd(&["systemctl", "is-active", "panicord"]).unwrap_or_default();
+    let active = !matches!(state.as_str(), "" | "inactive" | "failed" | "unknown");
+    if active {
+        if !io.yes("panicord is running and holds the dongle. Stop it meanwhile (the machine is NOT protected until it runs again)?").map_err(|e| e.to_string())? {
+            return Ok("not started".into());
+        }
+        run_cmd(io, &["systemctl".into(), "stop".into(), "panicord".into()])?;
+        PANICORD_STOPPED_FOR_TUNING.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    let r = f(io);
+    if active {
+        let again = run_cmd(io, &["systemctl".into(), "start".into(), "panicord".into()]);
+        PANICORD_STOPPED_FOR_TUNING.store(false, std::sync::atomic::Ordering::SeqCst);
+        if let Err(e) = again {
+            return Err(format!("{}; starting panicord again failed: {e} — the machine is NOT protected", r.unwrap_or_else(|e| e)));
+        }
+        return r.map(|s| format!("{s}; panicord started again"));
+    }
+    r
+}
+
 fn tune(env: &Env, io: &mut Io) -> Result<String, String> {
     // Anything but stopped: "activating" is the restart back-off after a missing dongle, and
     // systemd would start panicord in the middle of the tuning run.
@@ -550,14 +623,19 @@ fn set_value(env: &Env, io: &mut Io, st: &Setting, v: &str) -> Result<bool, Stri
     io.apply(&c)
 }
 
-/// Enrol, then take the printed snippet into panicor.toml and install the udev rule.
+/// Enrol, then install the udev rule (/dev/panicor). panicor.toml needs no values from the
+/// enrolment: the device and the identity have their defaults (docs/control-concept.md §3).
 fn enroll(env: &Env, io: &mut Io) -> Result<String, String> {
-    let port = io.ask("Dongle port [/dev/ttyACM0]: ").map_err(|e| e.to_string())?;
-    let port = if port.is_empty() { "/dev/ttyACM0".to_string() } else { port };
-    let info = Command::new("panicor-provision").args(["info", "--port", &port]).output().map_err(|e| e.to_string())?;
-    let info = String::from_utf8_lossy(&info.stdout).to_string();
+    let port = port_arg(io, "Dongle port")?;
+    // what the dongle is: its key backend decides whether enrolment burns an eFuse block
+    let mut info = Vec::new();
+    let mut a = vec!["info".to_string()];
+    a.extend(port.iter().cloned());
+    panicor_provision::cli::run(&a, &mut &b""[..], &mut info)?;
+    let info = String::from_utf8_lossy(&info).to_string();
     write!(io.out, "{info}").ok();
-    let mut args = vec!["panicor-provision".to_string(), "enroll".into(), "--dir".into(), "/etc/panicor".into(), "--port".into(), port.clone()];
+    let mut args = vec!["enroll".to_string()];
+    args.extend(port);
     if info.contains("EfuseEcdsa") && info.contains("Empty") {
         writeln!(io.out, "This dongle creates its identity key in an eFuse block: IRREVERSIBLE.").ok();
         if io.ask("Type burn to continue: ").map_err(|e| e.to_string())? != "burn" {
@@ -565,52 +643,24 @@ fn enroll(env: &Env, io: &mut Io) -> Result<String, String> {
         }
         args.push("--burn-ecdsa-key".into());
     }
-    writeln!(io.out, "$ {}", args.join(" ")).ok();
-    let out = Command::new(&args[0]).args(&args[1..]).output().map_err(|e| e.to_string())?;
-    let text = String::from_utf8_lossy(&out.stdout).to_string();
-    write!(io.out, "{text}{}", String::from_utf8_lossy(&out.stderr)).ok();
-    if !out.status.success() {
-        return Err("enrolment failed".into());
-    }
+    // the output is shown and kept: the udev rule is in it
+    let mut text = Vec::new();
+    let r = provision(env, &mut Io { input: &mut *io.input, out: &mut text, lines: io.lines }, &args);
+    let text = String::from_utf8_lossy(&text).to_string();
+    write!(io.out, "{text}").ok();
+    r?;
     if !env.config.exists() {
         edit::write_atomic(&env.config, MINIMAL_CONFIG, 0o600)?;
-    }
-    // the snippet: TOML lines between the two markers
-    let snippet: Vec<&str> = text
-        .lines()
-        .skip_while(|l| !l.starts_with("# panicord configuration snippet"))
-        .skip(1)
-        .take_while(|l| !l.starts_with("# udev rule"))
-        .collect();
-    let mut section = String::new();
-    for l in snippet {
-        let t = l.trim();
-        if let Some(h) = t.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
-            section = h.to_string();
-            continue;
-        }
-        if let Some((k, v)) = t.split_once('=') {
-            let (k, v) = (k.trim(), v.trim());
-            let k = if section.is_empty() && k == "device" { "device" } else { k };
-            let before = fs::read_to_string(&env.config).ok();
-            let (after, o, n) = edit::set_toml(before.as_deref().unwrap_or(""), &section, k, Some(v));
-            if o.as_deref() != n.as_deref() {
-                io.apply(&Change { path: env.config.clone(), before, after, old_line: o, new_line: n })?;
-            }
-        }
     }
     if let Some(rule) = text.lines().skip_while(|l| !l.starts_with("# udev rule")).nth(1).filter(|r| r.starts_with("SUBSYSTEM")) {
         let path = env.path("/etc/udev/rules.d/99-panicor.rules");
         let c = Change { path: path.clone(), before: fs::read_to_string(&path).ok(), after: format!("{rule}\n"), old_line: None, new_line: Some(rule.to_string()) };
-        if io.apply(&c)? {
+        if io.apply(&c)? && env.live {
             let _ = Command::new("udevadm").args(["control", "--reload"]).status();
             let _ = Command::new("udevadm").args(["trigger", "--subsystem-match=tty", "--action=add"]).status();
-            let before = fs::read_to_string(&env.config).ok();
-            let (after, o, n) = edit::set_toml(before.as_deref().unwrap_or(""), "", "device", Some("\"/dev/panicor\""));
-            io.apply(&Change { path: env.config.clone(), before, after, old_line: o, new_line: n })?;
         }
     }
-    Ok("enrolled; check the values (Configuration), then Service → Start".into())
+    Ok("enrolled; the dongle is /dev/panicor from now on".into())
 }
 
 #[cfg(test)]
@@ -648,11 +698,32 @@ mod tests {
         };
         let (r, out) = run("\n\n");
         assert!(out.contains("CA name [fortress]"), "{out}");
-        assert_eq!(r.unwrap()[4..], ["--ca-name".to_string(), "fortress".into()]);
-        assert_eq!(run("y\nlab-ca\n").0.unwrap()[4..], ["--ca-name".to_string(), "lab-ca".into()]);
+        assert_eq!(r.unwrap()[1..], ["--ca-name".to_string(), "fortress".into()]);
+        assert_eq!(run("y\nlab-ca\n").0.unwrap()[1..], ["--ca-name".to_string(), "lab-ca".into()]);
         let (r, out) = run("n\n");
-        assert_eq!(r.unwrap()[4..], ["--no-ca".to_string()]);
+        assert_eq!(r.unwrap()[1..], ["--no-ca".to_string()]);
         assert!(!out.contains("CA name"), "{out}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// PLAN.md C38 phase 4: the provisioning commands run in-process (no panicor-provision
+    /// binary), in this system's /etc/panicor.
+    #[test]
+    fn the_identity_is_created_in_process() {
+        let (root, env) = fake("init-inproc");
+        let f = gather(&env);
+        let st = build(&f, &env);
+        let s = st.iter().find(|s| s.key == "init").unwrap();
+        let mut out = Vec::new();
+        let mut input: &[u8] = b"y\nlab\n";
+        let r = run(s, &env, &f, &mut Io { input: &mut input, out: &mut out, lines: None });
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(r.as_deref(), Ok("done"), "{text}");
+        assert!(text.contains("» init --ca-name lab --dir") && text.contains("panicor CA lab"), "{text}");
+        for f in ["host.crt", "host.key", "ca.crt", "ca.key"] {
+            assert!(root.join("etc/panicor").join(f).exists(), "{f}");
+        }
+        assert!(gather(&env).sections.iter().flat_map(|s| &s.items).any(|i| i.key == "pki" && i.level == Level::Ok));
         fs::remove_dir_all(&root).unwrap();
     }
 

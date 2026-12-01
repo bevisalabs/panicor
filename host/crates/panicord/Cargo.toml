@@ -13,6 +13,8 @@ rustls.workspace = true
 libc.workspace = true
 serde.workspace = true
 toml.workspace = true
+# the provisioning commands, run in-process by panicorctl (PLAN.md C38 phase 4)
+panicor-provision = { path = "../panicor-provision" }
 
 [dev-dependencies]
 panicor-sim.workspace = true

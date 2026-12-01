@@ -106,7 +106,9 @@ impl Ui {
         }
         let name = SECTIONS[self.sec];
         if name == "Overview" {
-            let mut v: Vec<usize> = (0..self.steps.len()).filter(|&i| matches!(self.steps[i].state, State::Open | State::Dirty) && self.steps[i].key != "sysrq_off").collect();
+            let mut v: Vec<usize> = (0..self.steps.len())
+                .filter(|&i| matches!(self.steps[i].state, State::Open | State::Dirty) && self.steps[i].key != "sysrq_off" && (self.expert || !self.steps[i].expert))
+                .collect();
             if let Some(r) = steps::recommended(&self.steps) {
                 if let Some(p) = v.iter().position(|&i| self.steps[i].key == r.key) {
                     let x = v.remove(p);
