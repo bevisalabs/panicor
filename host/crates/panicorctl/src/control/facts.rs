@@ -48,6 +48,8 @@ pub struct Section {
 #[derive(Debug, Clone, Default)]
 pub struct Header {
     pub version: &'static str,
+    /// The build's git commit (build.rs; empty outside a checkout).
+    pub commit: &'static str,
     pub host: String,
     pub daemon: String,
     pub secure_boot: String,
@@ -56,6 +58,13 @@ pub struct Header {
     pub unprivileged: bool,
     /// Configured but not active until the next boot.
     pub reboot_needed: Vec<String>,
+}
+
+impl Header {
+    /// "0.1.0 · 147e504" (the version alone without a commit).
+    pub fn build(&self) -> String {
+        if self.commit.is_empty() { self.version.to_string() } else { format!("{} · {}", self.version, self.commit) }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -179,6 +188,7 @@ pub fn gather(env: &Env) -> Facts {
     let root_user = !env.live || unsafe { libc::geteuid() } == 0;
     let mut h = Header {
         version: env!("CARGO_PKG_VERSION"),
+        commit: env!("PANICOR_COMMIT"),
         host: if env.live { hostname() } else { "test".into() },
         unprivileged: !root_user,
         ..Default::default()
@@ -530,7 +540,7 @@ pub fn text(f: &Facts) -> String {
     let h = &f.header;
     let mut s = format!(
         "panicor {} on {} · panicord: {} · Secure Boot {} · lockdown {}\n",
-        h.version, h.host, h.daemon, h.secure_boot, h.lockdown
+        h.build(), h.host, h.daemon, h.secure_boot, h.lockdown
     );
     if !h.reboot_needed.is_empty() {
         s += &format!("reboot needed for: {}\n", h.reboot_needed.join(", "));
@@ -565,8 +575,9 @@ fn js(v: &str) -> String {
 pub fn json(f: &Facts) -> String {
     let h = &f.header;
     let mut s = format!(
-        "{{\"version\":{},\"host\":{},\"daemon\":{},\"secure_boot\":{},\"lockdown\":{},\"unprivileged\":{},\"reboot_needed\":[{}],\"sections\":[",
+        "{{\"version\":{},\"commit\":{},\"host\":{},\"daemon\":{},\"secure_boot\":{},\"lockdown\":{},\"unprivileged\":{},\"reboot_needed\":[{}],\"sections\":[",
         js(h.version),
+        js(h.commit),
         js(&h.host),
         js(&h.daemon),
         js(&h.secure_boot),

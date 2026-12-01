@@ -141,11 +141,13 @@ pub fn heading(t: &str) -> Line {
     vec![sp(style::DIM, t.to_uppercase())]
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct RailItem {
     pub title: String,
     pub done: bool,
     pub current: bool,
+    /// Right-aligned after the title (the Overview's count of open steps).
+    pub badge: Option<Span>,
 }
 
 /// One content line, possibly highlighted (the row under the cursor).
@@ -184,6 +186,12 @@ pub struct Frame<'a> {
 
 const RAIL_W: usize = 28;
 
+/// Columns for a page's rows: the rail (from 90 columns, when there is one), the margins.
+pub fn inner_width(w: usize, rail: bool) -> usize {
+    let w = w.max(20);
+    if w >= 90 && rail { w - RAIL_W - 1 - 4 } else { w - 4 }
+}
+
 /// Exactly `h` lines of exactly `w` visible columns.
 pub fn render(f: &Frame, w: usize, h: usize, color: bool) -> Vec<String> {
     let w = w.max(20);
@@ -194,7 +202,10 @@ pub fn render(f: &Frame, w: usize, h: usize, color: bool) -> Vec<String> {
     if !f.host.is_empty() {
         head.push(sp(style::FAINT, format!(" · {}", f.host)));
     }
-    let right = sp(style::DIM, format!("{} ", f.right));
+    // too narrow: the right part keeps its end (the build), the title its start
+    let room = w.saturating_sub(width(&head) + 3);
+    let r: Vec<char> = format!("{} ", f.right).chars().collect();
+    let right = sp(style::DIM, if r.len() > room { format!("…{}", r[r.len() + 1 - room.max(1)..].iter().collect::<String>()) } else { r.iter().collect() });
     let gap = w.saturating_sub(width(&head) + term::width(&right.text)).max(2);
     head.push(sp(style::PLAIN, " ".repeat(gap)));
     head.push(right);
@@ -203,7 +214,7 @@ pub fn render(f: &Frame, w: usize, h: usize, color: bool) -> Vec<String> {
     let body_h = h - 2;
     let rail = w >= 90 && !f.rail.is_empty();
     let cw = if rail { w - RAIL_W - 1 } else { w };
-    let inner = cw.saturating_sub(4);
+    let inner = inner_width(w, !f.rail.is_empty());
     // the page: heading, subtitle, content, then the details box at the bottom
     let mut page: Vec<(Line, bool)> = vec![(plain(""), false)];
     page.push((vec![sp(style::TITLE, f.heading.as_str())], false));
@@ -226,6 +237,15 @@ pub fn render(f: &Frame, w: usize, h: usize, color: bool) -> Vec<String> {
                 l.push(sp(style::FAINT, " │"));
                 details.push(l);
             }
+        }
+        // at most two fifths of the body: the rows above stay visible
+        let cap = (body_h * 2 / 5).max(5);
+        if details.len() + 1 > cap {
+            details.truncate(cap - 1);
+            let mut l = vec![sp(style::FAINT, "│ ")];
+            l.extend(fit(&[sp(style::FAINT, "…")], tw));
+            l.push(sp(style::FAINT, " │"));
+            details.push(l);
         }
         details.push(vec![sp(style::FAINT, format!("└{}┘", "─".repeat(bw.saturating_sub(2))))]);
     }
@@ -253,7 +273,13 @@ pub fn render(f: &Frame, w: usize, h: usize, color: bool) -> Vec<String> {
     for it in &f.rail {
         let (g, gs) = if it.current { ("▸", style::ACCENT) } else if it.done { ("✓", style::OK) } else { ("○", style::FAINT) };
         let ts = if it.current { style::TITLE } else { style::DIM };
-        rl.push(vec![sp(style::PLAIN, "  "), sp(gs, g), sp(style::PLAIN, " "), sp(ts, it.title.as_str())]);
+        let mut l = vec![sp(style::PLAIN, "  "), sp(gs, g), sp(style::PLAIN, " "), sp(ts, it.title.as_str())];
+        if let Some(b) = &it.badge {
+            let pad = (RAIL_W - 2).saturating_sub(width(&l) + term::width(&b.text));
+            l.push(sp(style::PLAIN, " ".repeat(pad.max(1))));
+            l.push(b.clone());
+        }
+        rl.push(l);
     }
     let note = term::wrap(&f.rail_note, RAIL_W - 4);
     let note_at = body_h.saturating_sub(note.len() + 1);
@@ -291,6 +317,9 @@ pub fn render(f: &Frame, w: usize, h: usize, color: bool) -> Vec<String> {
         right.push(sp(style::KEY, format!(" {k} ")));
         right.push(sp(style::DIM, format!(" {what} ")));
     }
+    if width(&foot) + width(&right) > w {
+        right.clear();
+    }
     let gap = w.saturating_sub(width(&foot) + width(&right));
     foot.push(sp(style::PLAIN, " ".repeat(gap)));
     foot.extend(right);
@@ -312,7 +341,7 @@ mod tests {
             title: "panicor setup",
             host: "test",
             right: "Standard · laptop · page 1 of 7".into(),
-            rail: vec![RailItem { title: "1 This machine".into(), done: false, current: true }, RailItem { title: "2 Identity".into(), done: false, current: false }],
+            rail: vec![RailItem { title: "1 This machine".into(), current: true, ..Default::default() }, RailItem { title: "2 Identity".into(), badge: Some(sp(style::WARN, "3")), ..Default::default() }],
             rail_note: "a note".into(),
             heading: "This machine".into(),
             subtitle: "What it offers.".into(),
@@ -336,6 +365,6 @@ mod tests {
             }
         }
         let wide = render(&f, 120, 40, false).join("\n");
-        assert!(wide.contains("▸ 1 This machine") && wide.contains("○ 2 Identity"), "{wide}");
+        assert!(wide.contains("▸ 1 This machine") && wide.contains("○ 2 Identity") && wide.contains("3  │"), "{wide}");
     }
 }

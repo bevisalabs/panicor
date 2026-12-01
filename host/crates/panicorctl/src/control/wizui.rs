@@ -512,12 +512,12 @@ impl Wiz {
     }
 
     fn rail(&self, env: &Env) -> Vec<RailItem> {
-        PAGES.iter().enumerate().map(|(k, t)| RailItem { title: format!("{} {t}", k + 1), done: self.page_done(k, env), current: k == self.page }).collect()
+        PAGES.iter().enumerate().map(|(k, t)| RailItem { title: format!("{} {t}", k + 1), done: self.page_done(k, env), current: k == self.page, ..Default::default() }).collect()
     }
 
     pub fn render(&self, env: &Env, w: usize, h: usize) -> Vec<String> {
         let rows = self.rows();
-        let inner = if w >= 90 { w - 29 - 4 } else { w.saturating_sub(4) };
+        let inner = frame::inner_width(w, true);
         let mut content: Vec<frame::Row> = Vec::new();
         for (k, r) in rows.iter().enumerate() {
             if matches!(r.kind, RowKind::Text) {

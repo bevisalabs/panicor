@@ -728,7 +728,7 @@ fn margin_of(v: &View, i: usize, new: u32) -> Option<f64> {
 /// cards, the thresholds (or the proposal) as rows, the details of the selected check, the live
 /// chart on g.
 pub fn render(v: &View, w: usize, h: usize) -> Vec<String> {
-    let inner = if w >= 90 && !v.rail.is_empty() { w - 29 - 4 } else { w.saturating_sub(4) };
+    let inner = frame::inner_width(w, !v.rail.is_empty());
     let mut content: Vec<frame::Row> = Vec::new();
     // the three phase cards side by side
     let cw = (inner.saturating_sub(4) / 3).max(16);
@@ -1464,7 +1464,7 @@ mod tests {
         r.set_phase(Phase::Allowed, t);
         feed(&mut r, &d, &mut t, 100, 400, 100);
         let pending = [None, Some(450), None, None, None];
-        let rail = [crate::control::frame::RailItem { title: "3 Detection".into(), done: false, current: true }];
+        let rail = [crate::control::frame::RailItem { title: "3 Detection".into(), current: true, ..Default::default() }];
         for graph in [true, false] {
             for (w, h) in [(80, 24), (120, 40), (60, 16)] {
                 let v = View {

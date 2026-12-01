@@ -1563,6 +1563,12 @@ flowchart LR
        Implemented: `control/frame.rs` (styled spans, dot leaders, rail, details box, footer),
        `control/wizui.rs` (pages, pending values, apply/protect), the tuning screen in the
        same frame (`tune::render`).
+    6. [x] The Overview (`control/ui.rs`, the start screen once setup is complete) in the same
+       frame: header (host, level, profile, armed/dry run), rail = the sections with their
+       state marks, content = the section's steps as rows with dot leaders and state, details
+       box for the row under the cursor, key footer; the line mode stays.
+    7. [x] Build identity visible: the header shows version + git commit (`build.rs` reads it
+       from git; `PANICOR_COMMIT` overrides it), so an installed build can be told apart from an older 0.1.0.
   - Then: the same TUI design for kira's control (~/safespace/tpm2-trust/kira).
 
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote

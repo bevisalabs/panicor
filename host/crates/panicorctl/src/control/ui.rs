@@ -6,7 +6,8 @@ use std::io::{self, BufRead, Write};
 
 use super::facts::{self, Env, Facts, Level};
 use super::steps::{self, Io, State, Step, SECTIONS};
-use super::term::{self, fit, wrap, Key, Keys, Raw};
+use super::frame::{self, row, sp, style, Frame, Line, RailItem, Row, Span};
+use super::term::{self, wrap, Key, Keys, Raw};
 use super::tune::ChanInput;
 
 struct Ui {
@@ -37,14 +38,6 @@ pub fn set_expert_level(path: &std::path::Path, on: bool) -> Result<(), String> 
     super::prefs::set(path, "level", if on { "expert" } else { "standard" })
 }
 
-const GREEN: &str = "\x1b[32m";
-const YELLOW: &str = "\x1b[33m";
-const RED: &str = "\x1b[31m";
-const DIM: &str = "\x1b[2m";
-const BOLD: &str = "\x1b[1m";
-const INV: &str = "\x1b[7m";
-const RESET: &str = "\x1b[0m";
-
 fn mark(s: &State) -> &'static str {
     match s {
         State::Done => "[x]",
@@ -55,22 +48,23 @@ fn mark(s: &State) -> &'static str {
     }
 }
 
-fn mark_color(s: &State) -> &'static str {
+/// The state as the frame draws it: glyph, and the value after the dot leader.
+fn state_look(s: &State) -> (Span, Span) {
     match s {
-        State::Done => GREEN,
-        State::Open => YELLOW,
-        State::Blocked(_) => DIM,
-        State::Dirty => RED,
-        State::Info => "",
+        State::Done => (sp(style::OK, "✓"), sp(style::OK, "done")),
+        State::Open => (sp(style::WARN, "○"), sp(style::WARN, "open")),
+        State::Blocked(_) => (sp(style::FAINT, "–"), sp(style::FAINT, "blocked")),
+        State::Dirty => (sp(style::BAD, "!"), sp(style::BAD, "after a reboot")),
+        State::Info => (sp(style::FAINT, "·"), sp(style::PLAIN, "")),
     }
 }
 
-fn level_color(l: Level) -> &'static str {
+fn level_style(l: Level) -> &'static str {
     match l {
-        Level::Ok => GREEN,
-        Level::Warn => YELLOW,
-        Level::Bad => RED,
-        Level::Info => "",
+        Level::Ok => style::OK,
+        Level::Warn => style::WARN,
+        Level::Bad => style::BAD,
+        Level::Info => style::PLAIN,
     }
 }
 
@@ -86,10 +80,6 @@ impl Ui {
         self.facts = facts::gather(env);
         self.steps = steps::build(&self.facts, env);
         self.sel = self.sel.min(self.visible().len().saturating_sub(1));
-    }
-
-    fn paint(&self, style: &str, text: String) -> String {
-        if self.color && !style.is_empty() { format!("{style}{text}{RESET}") } else { text }
     }
 
     /// Steps shown on the right: the section's, the Overview's (open first, the recommended on
@@ -120,145 +110,183 @@ impl Ui {
         (0..self.steps.len()).filter(|&i| self.steps[i].section == name && (self.expert || !self.steps[i].expert)).collect()
     }
 
-    fn header(&self) -> String {
-        let h = &self.facts.header;
-        let mut s = format!(
-            " panicor {} · {} · panicord: {} · Secure Boot {} · lockdown {} · {}",
-            h.version,
-            h.host,
-            h.daemon,
-            h.secure_boot,
-            h.lockdown,
-            if self.expert { "Expert" } else { "Standard" }
-        );
-        if !h.reboot_needed.is_empty() {
-            s += &format!(" · reboot needed ({})", h.reboot_needed.len());
-        }
-        s
+    /// Warnings and errors of a section.
+    fn warnings(&self, name: &str) -> usize {
+        let items = self.facts.sections.iter().filter(|s| name == "Overview" || s.name == name).flat_map(|s| &s.items);
+        items.filter(|i| matches!(i.level, Level::Warn | Level::Bad)).count()
     }
 
-    fn facts_lines(&self, w: usize) -> Vec<String> {
+    /// Steps of a section still to do (open, or changed and waiting for a reboot).
+    fn open_in(&self, name: &str) -> usize {
+        self.steps
+            .iter()
+            .filter(|s| (s.section == name || (name == "Overview" && s.key != "sysrq_off")) && (self.expert || !s.expert) && matches!(s.state, State::Open | State::Dirty))
+            .count()
+    }
+
+    /// A step as one row: a setting's title "name: value · recommended: x" splits at its value.
+    fn step_row(&self, i: usize, rec: bool, w: usize) -> Line {
+        let s = &self.steps[i];
+        let (glyph, state) = state_look(&s.state);
+        let (label, value) = match s.title.split_once(": ") {
+            Some((l, v)) if s.key.starts_with("set:") => (l.to_string(), vec![sp(style::PLAIN, v)]),
+            _ => (s.title.clone(), vec![state]),
+        };
+        frame::leader(Some(glyph), &label, value, rec.then(|| sp(style::ACCENT, "»")), w, 2)
+    }
+
+    /// The facts below the steps: all of the section's, or on the Overview what needs attention.
+    fn fact_rows(&self, w: usize) -> Vec<Row> {
         let name = SECTIONS[self.sec];
-        let items: Vec<&facts::Item> = if name == "Overview" || self.search.is_some() {
+        let overview = name == "Overview" || self.search.is_some();
+        let items: Vec<&facts::Item> = if overview {
             self.facts.sections.iter().flat_map(|s| &s.items).filter(|i| matches!(i.level, Level::Warn | Level::Bad)).collect()
         } else {
             self.facts.sections.iter().filter(|s| s.name == name).flat_map(|s| &s.items).collect()
         };
-        let mut out = vec![];
-        if name == "Overview" {
+        let mut out = vec![row(frame::plain("")), row(frame::heading(if overview { "What needs attention" } else { "This machine" }))];
+        if overview {
             for r in &self.facts.header.reboot_needed {
-                out.push(self.paint(YELLOW, fit(&format!("reboot needed for {r}"), w)));
+                out.push(row(frame::leader(Some(sp(style::WARN, "!")), &format!("reboot needed for {r}"), vec![], None, w, 0)));
             }
-            if items.is_empty() {
-                out.push(self.paint(GREEN, fit("nothing to warn about", w)));
+            if items.is_empty() && self.facts.header.reboot_needed.is_empty() {
+                out.push(row(vec![sp(style::OK, "✓ "), sp(style::DIM, "nothing to warn about")]));
             }
         }
         for i in items {
-            let line = format!("{:<5} {}: {}", i.level.as_str(), i.label, i.value);
-            out.push(self.paint(level_color(i.level), fit(&line, w)));
+            let g = match i.level {
+                Level::Ok => sp(style::OK, "✓"),
+                Level::Warn => sp(style::WARN, "!"),
+                Level::Bad => sp(style::BAD, "✗"),
+                Level::Info => sp(style::FAINT, "·"),
+            };
+            out.push(row(frame::leader(Some(g), &i.label, vec![sp(level_style(i.level), i.value.as_str())], None, w, 0)));
             if !i.detail.is_empty() {
-                for l in wrap(&i.detail, w.saturating_sub(6)) {
-                    out.push(fit(&format!("      {l}"), w));
+                for l in wrap(&i.detail, w.saturating_sub(4)) {
+                    out.push(row(vec![sp(style::PLAIN, "  "), sp(style::FAINT, l)]));
                 }
             }
         }
         out
     }
 
-    fn detail(&self, w: usize) -> Vec<String> {
+    /// The details box: the step under the cursor.
+    fn details(&self) -> Vec<Line> {
         let v = self.visible();
-        let mut out = vec![];
-        if let Some(&i) = v.get(self.sel) {
-            let s = &self.steps[i];
-            out.push(self.paint(BOLD, fit(&s.title, w)));
-            let state = match &s.state {
-                State::Done => "done".to_string(),
-                State::Open => "open".into(),
-                State::Blocked(r) => format!("blocked: {r}"),
-                State::Dirty => "changed, active after a reboot".into(),
-                State::Info => "available".into(),
-            };
-            out.push(self.paint(mark_color(&s.state), fit(&state, w)));
-            out.extend(wrap(&s.explain, w).into_iter().map(|l| fit(&l, w)));
-            if !s.command.is_empty() {
-                out.push(self.paint(DIM, fit(&format!("equals: {}", s.command), w)));
-            }
-            if let Some(d) = &s.danger {
-                out.extend(wrap(&format!("! {d}"), w).into_iter().map(|l| self.paint(YELLOW, fit(&l, w))));
-            }
-            out.push(fit("", w));
+        let Some(&i) = v.get(self.sel).filter(|_| self.on_steps || self.search.is_some()) else { return vec![] };
+        let s = &self.steps[i];
+        let mut out = vec![frame::plain(s.title.as_str())];
+        let (st, text) = match &s.state {
+            State::Done => (style::OK, "done".to_string()),
+            State::Open => (style::WARN, "open".into()),
+            State::Blocked(r) => (style::FAINT, format!("blocked: {r}")),
+            State::Dirty => (style::BAD, "changed, active after a reboot".into()),
+            State::Info => (style::DIM, "available".into()),
+        };
+        out.push(vec![sp(style::DIM, "State   "), sp(st, text)]);
+        out.push(vec![sp(style::DIM, "What    "), sp(style::PLAIN, s.explain.replace('\n', " "))]);
+        if !s.command.is_empty() {
+            out.push(vec![sp(style::DIM, "Equals  "), sp(style::DIM, s.command.as_str())]);
         }
-        out.push(self.paint(DIM, fit(if SECTIONS[self.sec] == "Overview" { "— what needs attention —" } else { "— this machine —" }, w)));
-        out.extend(self.facts_lines(w));
+        if let Some(d) = &s.danger {
+            out.push(vec![sp(style::DIM, "Note    "), sp(style::WARN, d.as_str())]);
+        }
         out
     }
 
+    /// "N open", "check" (warnings only) or nothing: the rail's badge and the narrow list's value.
+    fn badge(&self, name: &str) -> Option<Span> {
+        let open = self.open_in(name);
+        if open > 0 {
+            Some(sp(style::WARN, format!("{open} open")))
+        } else if self.warnings(name) > 0 {
+            Some(sp(style::WARN, "check"))
+        } else {
+            None
+        }
+    }
+
     fn render(&self, w: usize, h: usize) -> Vec<String> {
-        let mut lines = vec![self.paint(INV, fit(&self.header(), w))];
-        let body = h.saturating_sub(2);
+        let hd = &self.facts.header;
         let v = self.visible();
         let rec = steps::recommended(&self.steps).map(|s| s.key.clone());
-        let step_line = |idx: usize, i: usize, width: usize| {
-            let s = &self.steps[i];
-            let star = if Some(&s.key) == rec.as_ref() { "»" } else { " " };
-            let text = fit(&format!("{star}{} {}", mark(&s.state), s.title), width);
-            if self.on_steps && idx == self.sel { self.paint(INV, text) } else { self.paint(mark_color(&s.state), text) }
-        };
-        let wide = w >= 72;
-        if wide {
-            let lw = 22;
-            let rw = w - lw - 3;
-            let mut left: Vec<String> = SECTIONS
-                .iter()
-                .enumerate()
-                .map(|(i, name)| {
-                    let warn = self.facts.sections.iter().filter(|s| s.name == *name).flat_map(|s| &s.items).filter(|i| matches!(i.level, Level::Warn | Level::Bad)).count();
-                    let t = fit(&format!(" {name}{}", if warn > 0 { format!(" ({warn})") } else { String::new() }), lw);
-                    if i == self.sec && self.search.is_none() {
-                        self.paint(if self.on_steps { BOLD } else { INV }, t)
-                    } else {
-                        t
-                    }
-                })
-                .collect();
+        let inner = frame::inner_width(w, true);
+        let name = SECTIONS[self.sec];
+        let mut content: Vec<Row> = Vec::new();
+        let (heading, subtitle);
+        if w < 90 && !self.on_steps && self.search.is_none() {
+            // narrow, no rail: the sections are the page
+            heading = "Sections".to_string();
+            subtitle = "→ or Enter opens a section".to_string();
+            for (k, n) in SECTIONS.iter().enumerate() {
+                let value = vec![self.badge(n).unwrap_or_else(|| sp(style::OK, "✓"))];
+                content.push(Row { line: frame::leader(None, n, value, None, inner, 0), focus: k == self.sec });
+            }
+        } else {
             if let Some(q) = &self.search {
-                left.push(fit("", lw));
-                left.push(self.paint(INV, fit(&format!(" /{q}{}", if self.typing { "_" } else { "" }), lw)));
-            }
-            let steps_h = (v.len() + 1).min(body / 2).max(3);
-            let mut right: Vec<String> = v.iter().enumerate().skip(self.sel.saturating_sub(steps_h.saturating_sub(2))).take(steps_h - 1).map(|(idx, &i)| step_line(idx, i, rw)).collect();
-            if v.is_empty() {
-                right.push(self.paint(GREEN, fit(" nothing open here", rw)));
-            }
-            right.push(fit("", rw));
-            right.extend(self.detail(rw).into_iter().skip(self.scroll));
-            for r in 0..body {
-                let l = left.get(r).cloned().unwrap_or_else(|| fit("", lw));
-                let rr = right.get(r).cloned().unwrap_or_else(|| fit("", rw));
-                lines.push(format!("{l} │ {rr}"));
-            }
-        } else {
-            // narrow: one pane at a time
-            let mut pane: Vec<String> = if self.on_steps {
-                let mut p: Vec<String> = v.iter().enumerate().map(|(idx, &i)| step_line(idx, i, w)).collect();
-                p.push(fit("", w));
-                p.extend(self.detail(w).into_iter().skip(self.scroll));
-                p
+                heading = format!("Search: {q}{}", if self.typing { "_" } else { "" });
+                subtitle = format!("{} step(s) found", v.len());
+            } else if name == "Overview" {
+                heading = "Overview".into();
+                subtitle = if v.is_empty() { "Nothing open: the setup is complete.".into() } else { "What is still open, the recommended step first.".into() };
             } else {
-                SECTIONS.iter().enumerate().map(|(i, n)| if i == self.sec { self.paint(INV, fit(n, w)) } else { fit(n, w) }).collect()
-            };
-            pane.resize(body, fit("", w));
-            lines.extend(pane);
+                heading = name.to_string();
+                subtitle = String::new();
+            }
+            for (idx, &i) in v.iter().enumerate() {
+                let focus = (self.on_steps || self.search.is_some()) && idx == self.sel;
+                content.push(Row { line: self.step_row(i, rec.as_deref() == Some(self.steps[i].key.as_str()), inner), focus });
+            }
+            if v.is_empty() {
+                content.push(row(vec![sp(style::OK, "✓ "), sp(style::DIM, "nothing open here")]));
+            }
+            content.extend(self.fact_rows(inner));
         }
-        let help = if self.typing {
-            "type to search · Enter keep · Esc cancel".to_string()
-        } else if self.msg.is_empty() {
-            "↑↓ move · → steps · Enter run · ← back · / search · r look again · PgUp/PgDn scroll · q quit".to_string()
-        } else {
-            self.msg.clone()
+        // PgDn/PgUp: the rows below the steps (long system facts)
+        let skip = self.scroll.min(content.len().saturating_sub(1));
+        content.drain(..skip);
+        let rail: Vec<RailItem> = SECTIONS
+            .iter()
+            .enumerate()
+            .map(|(k, n)| {
+                let badge = self.badge(n);
+                RailItem { title: n.to_string(), done: badge.is_none(), current: k == self.sec && self.search.is_none(), badge }
+            })
+            .collect();
+        let rail_note = match steps::recommended(&self.steps) {
+            Some(r) => format!("» next: {}", r.title),
+            None => "Nothing open.".into(),
         };
-        lines.push(self.paint(DIM, fit(&help, w)));
-        lines
+        // "running, not armed (arming or waiting for the dongle)": the part before the reason
+        let daemon = hd.daemon.split(" (").next().unwrap_or_default();
+        let mut right = format!("{} · panicord: {daemon}", if self.expert { "Expert" } else { "Standard" });
+        if !hd.reboot_needed.is_empty() {
+            right += &format!(" · reboot needed ({})", hd.reboot_needed.len());
+        }
+        right += &format!(" · {}", hd.build());
+        let message = if self.msg.is_empty() { vec![] } else { vec![sp(style::ACCENT, self.msg.as_str())] };
+        let keys: Vec<(&str, &str)> = if self.typing {
+            vec![("type", "search"), ("Enter", "keep"), ("Esc", "cancel")]
+        } else if self.on_steps || self.search.is_some() {
+            vec![("↑↓", "move"), ("Enter", "run"), ("←", "sections"), ("/", "search"), ("r", "look again"), ("q", "quit")]
+        } else {
+            vec![("↑↓", "section"), ("→", "steps"), ("/", "search"), ("r", "look again"), ("q", "quit")]
+        };
+        let f = Frame {
+            title: "panicor",
+            host: &hd.host,
+            right,
+            rail,
+            rail_note,
+            heading,
+            subtitle,
+            content,
+            details: self.details(),
+            message,
+            keys,
+            keys_right: vec![("x", if self.expert { "Standard" } else { "Expert" }), ("?", "help")],
+        };
+        frame::render(&f, w, h, self.color)
     }
 
     /// Returns the step to run, if Enter was pressed on one; false = quit.
@@ -291,7 +319,7 @@ impl Ui {
                 self.typing = true;
                 self.search = Some(String::new());
             }
-            Key::Char('?') => self.msg = "Enter runs a step (it asks before changing anything) · x Standard/Expert · [x] done [ ] open [-] blocked [!] needs a reboot · » recommended".into(),
+            Key::Char('?') => self.msg = "Enter runs a step (it asks before changing anything) · ✓ done ○ open – blocked ! after a reboot · » recommended · PgUp/PgDn scroll".into(),
             Key::Char('x') => {
                 self.expert = !self.expert;
                 self.sel = 0;
@@ -522,7 +550,7 @@ mod tests {
             assert!(f.iter().all(|l| term::width(l) == w), "{w}x{h}: {:?}", f.iter().map(|l| term::width(l)).collect::<Vec<_>>());
         }
         let f = ui.render(120, 40).join("\n");
-        assert!(f.contains("Overview") && f.contains("Hardening") && f.contains("»"), "{f}");
+        assert!(f.contains("Overview") && f.contains("Hardening") && f.contains("»") && f.contains(" open") && f.contains(env!("CARGO_PKG_VERSION")), "{f}");
         // into Hardening, then the steps
         for _ in 0..7 {
             ui.key(Key::Down).unwrap();
