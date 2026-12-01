@@ -133,7 +133,7 @@ pub fn build(f: &Facts, env: &Env) -> Vec<Step> {
             "Device → Update the bootloader", Action::UpdateBootloader)
     });
     let refused = f.config.as_ref().and_then(|c| {
-        let id = c.device_identity().ok()?;
+        let id = env.identity(c).ok()?;
         let log = fs::read_to_string(env.path(&format!("{}/{}.log", c.system.record_dir.display(), panicor_link::ids::short_id(&id)))).ok()?;
         log.lines().last().map(|l| l.contains("refused"))
     });
@@ -195,7 +195,7 @@ pub fn build(f: &Facts, env: &Env) -> Vec<Step> {
     // Detection (PLAN.md C27)
     let tune_state = match &f.config {
         None => State::Blocked("needs a valid panicor.toml".into()),
-        Some(c) if c.device_identity().is_err() => State::Blocked("enrol the dongle first".into()),
+        Some(c) if env.identity(c).is_err() => State::Blocked("enrol the dongle first".into()),
         Some(_) => State::Info,
     };
     v.push(Step {
@@ -696,15 +696,28 @@ fn enroll(env: &Env, io: &mut Io) -> Result<String, String> {
     if !env.config.exists() {
         edit::write_atomic(&env.config, MINIMAL_CONFIG, 0o600)?;
     }
-    if let Some(rule) = text.lines().skip_while(|l| !l.starts_with("# udev rule")).nth(1).filter(|r| r.starts_with("SUBSYSTEM")) {
-        let path = env.path("/etc/udev/rules.d/99-panicor.rules");
-        let c = Change { path: path.clone(), before: fs::read_to_string(&path).ok(), after: format!("{rule}\n"), old_line: None, new_line: Some(rule.to_string()) };
-        if io.apply(&c)? && env.live {
-            let _ = Command::new("udevadm").args(["control", "--reload"]).status();
-            let _ = Command::new("udevadm").args(["trigger", "--subsystem-match=tty", "--action=add"]).status();
+    if let Some(c) = udev_rule_change(env, &text) {
+        if io.apply(&c)? {
+            udev_reload(env);
         }
     }
     Ok("enrolled; the dongle is /dev/panicor from now on".into())
+}
+
+/// The udev rule an enrolment printed (`# udev rule` and the line after it), as a change of
+/// /etc/udev/rules.d/99-panicor.rules.
+pub fn udev_rule_change(env: &Env, enroll_output: &str) -> Option<Change> {
+    let rule = enroll_output.lines().skip_while(|l| !l.starts_with("# udev rule")).nth(1).filter(|r| r.starts_with("SUBSYSTEM"))?;
+    let path = env.path("/etc/udev/rules.d/99-panicor.rules");
+    Some(Change { path: path.clone(), before: fs::read_to_string(&path).ok(), after: format!("{rule}\n"), old_line: None, new_line: Some(rule.to_string()) })
+}
+
+/// Make udev apply the rule now (the dongle appears as /dev/panicor).
+pub fn udev_reload(env: &Env) {
+    if env.live {
+        let _ = Command::new("udevadm").args(["control", "--reload"]).status();
+        let _ = Command::new("udevadm").args(["trigger", "--subsystem-match=tty", "--action=add"]).status();
+    }
 }
 
 #[cfg(test)]

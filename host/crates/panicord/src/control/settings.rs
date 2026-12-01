@@ -438,7 +438,7 @@ pub static SETTINGS: &[Setting] = &[
     Setting { section: "detection", key: "frozen_ms", kind: int(0, 60_000, "ms"), title: "Frozen sensor", group: "Detection", level: Level::Standard,
         explain: "Host check: magnetometer or acceleration values exactly unchanged this long = frozen sensor (real sensors always show noise); 0 = off.",
         protects: "A replayed or frozen sensor feed.", costs: "Too short: a very quiet place may trigger.",
-        safer: Safer::LowerNotZero, recommend: Some(|_| rec("2000", "the tuning's rest phase measures this place and proposes a value")),
+        safer: Safer::LowerNotZero, recommend: Some(|_| rec("0", "off until the tuning's rest phase has measured this place: it proposes a value (a fixed one would trigger on a quiet sensor)")),
         get: |c| c.detection.frozen_ms.to_string(), ..BASE },
     Setting { section: "detection", key: "switch_loop", kind: Kind::Bool, title: "Switch loop", group: "Detection", level: Level::Standard,
         explain: "Normally-closed switches (case, drawer, door) in series on the dongle's switch input to GND; one opening or the wire cut counts as motion.",

@@ -35,6 +35,7 @@ fn usage() -> ExitCode {
     eprintln!(
         "usage: panicorctl                 setup (wizard) and control of panicor (root; read-only without)\n       \
          panicorctl reboot | poweroff | status [--json] [--config PATH] | control [--lines] [--config PATH]\n       \
+         panicorctl setup --answers FILE   unattended setup (docs/control-concept.md §7)\n       \
          panicorctl tune [--config PATH] [--lines] [--seconds N] [--margin M] [--adopt] [--state-dir DIR]\n       \
          panicorctl ctrl-alt-del | shutdown-hook ACTION   (used by systemd)"
     );
@@ -94,6 +95,22 @@ fn main() -> ExitCode {
                 return ExitCode::from(1);
             }
             control(rest)
+        }
+        // unattended setup (docs/control-concept.md §7)
+        ["setup", "--answers", file, rest @ ..] => {
+            if !is_root() {
+                eprintln!("panicorctl setup changes system files: run it as root");
+                return ExitCode::from(1);
+            }
+            let env = panicord::control::facts::Env::system(config_arg(rest));
+            let r = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}")).and_then(|a| panicord::control::setup::run(&env, &a, &mut std::io::stdout()));
+            match r {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("panicorctl setup: {e}");
+                    ExitCode::from(1)
+                }
+            }
         }
         ["tune", rest @ ..] => tune(rest),
         ["shutdown-hook", action] => shutdown_hook(action),

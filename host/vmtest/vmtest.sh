@@ -166,18 +166,17 @@ if [ "$real" = --control ]; then
     [ "$fail" = 0 ]; exit
 fi
 
-step "enrol"
-if sud "panicor-provision init --dir /etc/panicor --role dev && panicor-provision enroll --dir /etc/panicor --port /dev/panicor --burn-ecdsa-key > /root/enroll.txt 2>&1; rc=\$?; tail -3 /root/enroll.txt; exit \$rc" 120; then
-    ok "enroll over /dev/panicor"
+step "enrol (panicorctl setup --answers)"
+# udev_rule = false: the simulated dongle is an FTDI adapter (the rule above), not the
+# Espressif USB serial the enrolment's rule matches
+sud "printf '%s\\n' 'recommendations = true' 'confirm_irreversible = true' '[identity]' 'role = \"dev\"' \
+    '[enroll]' 'port = \"/dev/panicor\"' 'burn_ecdsa_key = true' 'udev_rule = false' '[settings]' '\"system.watchdog\" = \"/dev/watchdog0\"' > /root/answers.toml" 30 >/dev/null
+if sud "panicorctl setup --answers /root/answers.toml > /root/setup.txt 2>&1; rc=\$?; tail -3 /root/setup.txt; exit \$rc" 120; then
+    ok "setup --answers: identity, enrolment over /dev/panicor, values"
 else
-    bad "enroll"; sud "cat /root/enroll.txt" 30
+    bad "setup --answers"; sud "cat /root/answers.toml /root/setup.txt" 30
 fi
-sud "sed -n '/^# panicord configuration snippet/,/^# udev rule/p' /root/enroll.txt | sed '1d;\$d' > /root/snippet.toml
-grep -v -e '^device = ' -e '^\[pki\]' -e '^ca_cert' -e '^host_cert' -e '^host_key' -e '^device_identity' -e '^dry_run' \
-    /etc/panicor/panicor.toml.example > /root/rest.toml
-{ echo 'dry_run = true'; grep -v -e '^\[system\]' -e '^record_dir' /root/snippet.toml; cat /root/rest.toml; } > /etc/panicor/panicor.toml
-sed -i 's#^device = .*#device = \"/dev/panicor\"#; s/^mlock = true/mlock = true\nwatchdog = \"\/dev\/watchdog0\"/' /etc/panicor/panicor.toml
-chmod 600 /etc/panicor/panicor.toml; sync; grep -E '^(device|dry_run|watchdog|device_identity) ' /etc/panicor/panicor.toml" 60
+sud "sync; grep -E '^(dry_run|watchdog|on_hotplug|topology) ' /etc/panicor/panicor.toml" 30
 
 step "1 check"
 sud "panicord --config /etc/panicor/panicor.toml --check" 60 && ok "panicord --check" || bad "panicord --check"
@@ -300,7 +299,7 @@ if [ "$real" = --coord ]; then
     armed_within 60 >/dev/null
 
     step "C8 coordinated shutdown beyond shutdown_cap_s triggers"
-    set_cfg 's/^\[system\]/[system]\nshutdown_cap_s = 15/'
+    set_cfg '/^shutdown_cap_s = /d; s/^\[system\]/[system]\nshutdown_cap_s = 15/'
     sud "echo 60 > /etc/vmtest-stop-delay; systemctl restart panicord; sync" 60 >/dev/null
     armed_within 60 || bad "arming (cap)"
     off=$(mark); t0=$(date +%s)

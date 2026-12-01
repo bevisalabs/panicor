@@ -1517,8 +1517,19 @@ flowchart LR
        `..`; checksums; a different host.key or record only with `replace`; an existing
        panicor.toml kept, the kit's as panicor.toml.kit), removal (package removed, identity and
        records kept). host/hwtest/make-kit.sh and install-kit.sh go with the docs (phase 7).
-    6. [ ] `panicorctl setup --answers`; VM tests, the kit, run-interop.sh and secure.sh use it;
-       then the panicor-provision binary goes.
+    6. [x] `panicorctl setup --answers FILE` (`control/setup.rs`): level, profile, identity,
+       enrolment (+ udev rule unless `udev_rule = false`), the recommendation of every wizard
+       decision (`recommendations = true`), explicit values (a weaker one than recommended is
+       reported as WARNING), init_on_free, enable, protect; irreversible only with
+       `confirm_irreversible = true`; unknown keys refused. The VM test sets up with it (Arch
+       --coord 42/42). Decided differently from the concept: panicor-provision leaves the
+       package but stays in the repository as a developer and test tool — run-interop.sh tests
+       the provisioning protocol with its variants (wrong CA, re-enrolment, update rollback,
+       bootloader) and secure.sh updates development boards; replacing that would mean
+       rewriting the interop test in Rust. Found on the way: the identity lookup in control
+       now goes through the system root (`Env::identity`); `detection.frozen_ms` is no longer
+       recommended blindly (2000 ms triggered on the quiet simulated sensor): off until the
+       tuning measured the place.
     7. [ ] Docs: First use = `panicorctl`.
   - Decided (concept section 10): name `panicorctl`, `setup --answers`, dry run recommended
     (5 min), removal keeps identity and records.

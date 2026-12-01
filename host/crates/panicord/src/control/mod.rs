@@ -8,6 +8,7 @@ pub mod machine;
 pub mod maint;
 pub mod prefs;
 pub mod settings;
+pub mod setup;
 pub mod steps;
 pub mod term;
 pub mod tune;

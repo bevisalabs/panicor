@@ -84,7 +84,7 @@ fn workdir(env: &Env, what: &str) -> Result<PathBuf, String> {
 pub fn export(env: &Env, f: &Facts, io: &mut Io) -> Result<String, String> {
     let files = kit_files(env, f)?;
     let c = f.config.as_ref().ok_or("no valid panicor.toml")?;
-    let short = c.device_identity().map(|i| panicor_link::ids::short_id(&i)).unwrap_or_else(|_| "dongles".into());
+    let short = env.identity(c).map(|i| panicor_link::ids::short_id(&i)).unwrap_or_else(|_| "dongles".into());
     writeln!(io.out, "The kit holds:").ok();
     for (p, b, _) in &files {
         writeln!(io.out, "  {p} ({} bytes)", b.len()).ok();
@@ -337,7 +337,7 @@ mod tests {
         assert!(!b_root.join("etc/panicor/ca.key").exists());
         assert!(fs::read_to_string(&b.config).unwrap().contains("dry_run = true"));
         assert_eq!(fs::metadata(b_root.join("etc/panicor/host.key")).unwrap().permissions().mode() & 0o777, 0o600);
-        assert!(gather(&b).config.unwrap().device_identity().is_ok(), "the imported record is the only one");
+        assert!(b.identity(&gather(&b).config.unwrap()).is_ok(), "the imported record is the only one");
         fs::remove_dir_all(&a_root).unwrap();
         fs::remove_dir_all(&b_root).unwrap();
     }

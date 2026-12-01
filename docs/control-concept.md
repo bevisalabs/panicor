@@ -178,7 +178,9 @@ Removed as commands, now steps in `panicorctl`:
 | copying `panicor.toml.example` | wizard *Configuration* (defaults) |
 | `host/hwtest/make-kit.sh`, `install-kit.sh` | *Maintenance → Move to another machine* (kit export / import) |
 
-The `panicor-provision` binary goes away; its code stays as a library used by `panicorctl`.
+The `panicor-provision` binary leaves the package; its code is a library `panicorctl` runs in-process.
+The binary stays in the repository as a developer and test tool (the firmware interop test,
+`firmware/tools/secure.sh` for development boards).
 
 ## 8. Rules
 

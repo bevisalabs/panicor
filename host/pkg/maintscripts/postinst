@@ -6,15 +6,10 @@ if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
     systemctl daemon-reexec || true
     if [ -z "$2" ]; then
         cat <<'TXT'
-panicor installed. Next steps:
-  1. panicor-provision init --dir /etc/panicor         (host identity; --no-ca without project CA)
-  2. panicor-provision enroll --dir /etc/panicor --port /dev/ttyACM0
-  3. cp /etc/panicor/panicor.toml.example /etc/panicor/panicor.toml, insert the printed
-     snippet, keep dry_run = true until tested
-  4. the printed udev rule to /etc/udev/rules.d/99-panicor.rules, then use /dev/panicor
-  5. panicord --config /etc/panicor/panicor.toml --check
-  6. systemctl enable --now panicord
-While armed: reboot and power off with  panicorctl reboot | panicorctl poweroff
+panicor installed. Set it up as root with the guided application:
+  sudo panicorctl
+(the wizard: identity, enrolling the dongle, tuning, hardening, a dry run, then protection).
+Unattended: panicorctl setup --answers FILE. While armed: panicorctl reboot | poweroff
 TXT
     fi
 fi

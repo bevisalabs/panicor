@@ -7,11 +7,12 @@ host="$(cd "$here/.." && pwd)"
 root="${1:?usage: stage.sh DIR}"
 export PATH="$HOME/.cargo/bin:$PATH"
 (cd "$host" && cargo build -q --release --workspace)
+# panicor-provision is a developer and test tool (run-interop.sh, secure.sh), not packaged:
+# panicorctl runs the provisioning in-process (PLAN.md C38 phase 6)
 rm -rf "$root"
 d() { install -d -m "$1" "$root/$2"; }
 f() { install -D -m "$1" "$2" "$root/$3"; }
 f 0755 "$host/target/release/panicord" usr/bin/panicord
-f 0755 "$host/target/release/panicor-provision" usr/bin/panicor-provision
 f 0755 "$host/target/release/panicorctl" usr/bin/panicorctl
 f 0644 "$host/systemd/panicord.service" usr/lib/systemd/system/panicord.service
 f 0644 "$host/systemd/panicor-ctrl-alt-del.service" usr/lib/systemd/system/panicor-ctrl-alt-del.service

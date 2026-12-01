@@ -89,6 +89,16 @@ impl Env {
         self.root.join(p.trim_start_matches('/'))
     }
 
+    /// The dongle's identity as `Config::device_identity`, with the record directory under
+    /// this system's root (an empty `pki.device_identity` = the only record there).
+    pub fn identity(&self, c: &Config) -> Result<[u8; 32], String> {
+        if c.pki.device_identity.is_empty() {
+            crate::config::single_record(&self.path(&c.system.record_dir.display().to_string()))
+        } else {
+            c.device_identity()
+        }
+    }
+
     pub fn read(&self, p: &str) -> Option<String> {
         fs::read_to_string(self.path(p)).ok()
     }
@@ -218,7 +228,7 @@ pub fn gather(env: &Env) -> Facts {
             } else {
                 item("dongle", "Dongle", Level::Warn, c.device.display().to_string(), "not plugged in (or the udev rule is missing)")
             });
-            match c.device_identity() {
+            match env.identity(c) {
                 Ok(id) => match panicor_link::record::Record::load(&env.path(&c.system.record_dir.display().to_string()), &id) {
                     Ok(r) => {
                         dev.push(item(
@@ -440,7 +450,7 @@ fn link_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 
 /// USB path against the pinned one, link timing while armed; returns the picture.
 fn link_items(env: &Env, c: &Config, armed: bool, dev: &mut Vec<Item>) -> Vec<String> {
-    let record = c.device_identity().ok().and_then(|id| panicor_link::record::Record::load(&env.path(&c.system.record_dir.display().to_string()), &id).ok());
+    let record = env.identity(c).ok().and_then(|id| panicor_link::record::Record::load(&env.path(&c.system.record_dir.display().to_string()), &id).ok());
     let pinned = record.as_ref().and_then(|r| r.usb_path.clone());
     let now = if env.live { panicor_link::usbpath::UsbPath::of_tty(&c.device).ok() } else { None };
     let mut pic = vec![];

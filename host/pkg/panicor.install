@@ -1,8 +1,8 @@
 # panicor pacman hooks: re-read systemd's configuration; on removal disarm cleanly first.
 post_install() {
     systemctl daemon-reexec 2>/dev/null || true
-    echo "panicor installed: see /usr/share/doc/panicor/README.md (init, enroll, config, udev rule,"
-    echo "  --check, systemctl enable --now panicord). While armed: panicorctl reboot|poweroff"
+    echo "panicor installed: set it up as root with the guided application:  sudo panicorctl"
+    echo "  (unattended: panicorctl setup --answers FILE). While armed: panicorctl reboot|poweroff"
 }
 post_upgrade() {
     systemctl daemon-reexec 2>/dev/null || true

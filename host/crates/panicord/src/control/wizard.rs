@@ -81,7 +81,7 @@ impl Id {
     }
 
     /// The panicor.toml values the step decides.
-    fn settings(self) -> &'static [&'static str] {
+    pub fn decides(self) -> &'static [&'static str] {
         match self {
             Id::UsbPath => &["link.topology"],
             Id::Detection => &["detection.frozen_ms"],
@@ -94,7 +94,7 @@ impl Id {
 }
 
 /// Thresholds the tuning (or "keep the defaults") writes.
-const THRESHOLDS: [&str; 5] = ["detection.gyro_mrad_s", "detection.accel_mm_s2", "detection.tilt_mdeg", "detection.orientation_mdeg", "detection.mag_delta_cut"];
+pub const THRESHOLDS: [&str; 5] = ["detection.gyro_mrad_s", "detection.accel_mm_s2", "detection.tilt_mdeg", "detection.orientation_mdeg", "detection.mag_delta_cut"];
 
 /// The keys present in panicor.toml (`section.key`).
 fn explicit(f: &Facts) -> Vec<String> {
@@ -123,7 +123,7 @@ pub fn done(id: Id, f: &Facts, env: &Env, st: &[Step]) -> bool {
     // a decision step is done when its Standard values are written (paths left unset are a
     // decision too: they have no value to write)
     let decided = |id: Id| {
-        id.settings().iter().filter_map(|n| settings::find(n)).filter(|s| s.level == Level::Standard && !matches!(s.kind, settings::Kind::OptPath | settings::Kind::OptHex64)).all(|s| ex.contains(&s.name()))
+        id.decides().iter().filter_map(|n| settings::find(n)).filter(|s| s.level == Level::Standard && !matches!(s.kind, settings::Kind::OptPath | settings::Kind::OptHex64)).all(|s| ex.contains(&s.name()))
     };
     let step_state = |k: &str| find_step(st, k).map(|s| s.state.clone());
     match id {
@@ -405,7 +405,7 @@ fn decide(id: Id, env: &Env, f: &Facts, io: &mut Io, expert: bool) -> Result<Nav
         return Ok(Nav::Next);
     };
     let shown: Vec<&'static Setting> =
-        id.settings().iter().filter_map(|n| settings::find(n)).filter(|s| expert || s.level == Level::Standard).collect();
+        id.decides().iter().filter_map(|n| settings::find(n)).filter(|s| expert || s.level == Level::Standard).collect();
     if shown.is_empty() {
         return Ok(choose(io, "Continue")?.unwrap_or(Nav::Next));
     }
