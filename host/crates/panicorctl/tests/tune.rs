@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use panicor_proto::app::DeviceState;
 use panicor_sim::testpki::TestPki;
 use panicor_sim::{Command, Event as SimEvent, Quirks};
-use panicord::control::tune::{self, Check, Driver, Msg};
+use panicorctl::control::tune::{self, Check, Driver, Msg};
 
 fn tmp(name: &str) -> PathBuf {
     let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);

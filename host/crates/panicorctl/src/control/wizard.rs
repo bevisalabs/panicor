@@ -467,7 +467,7 @@ pub fn write_values(env: &Env, io: &mut Io, values: &[(&'static Setting, String)
         writeln!(io.out, "panicor.toml: unchanged").ok();
         return Ok(false);
     }
-    crate::config::Config::parse(&after).map_err(|e| format!("not accepted by panicord: {e}"))?;
+    panicord::config::Config::parse(&after).map_err(|e| format!("not accepted by panicord: {e}"))?;
     let change = super::edit::Change { path: env.config.clone(), before: Some(before), after, old_line: None, new_line: Some(lines.join("\n  + ")) };
     io.apply(&change)
 }

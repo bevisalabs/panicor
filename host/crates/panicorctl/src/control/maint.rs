@@ -62,7 +62,7 @@ pub fn kit_files(env: &Env, f: &Facts) -> Result<Vec<(String, Vec<u8>, u32)>, St
         t = edit::set_toml(&t, sec, key, None).0;
     }
     t = edit::set_toml(&t, "", "dry_run", Some("true")).0;
-    crate::config::Config::parse(&t).map_err(|e| format!("the kit's panicor.toml: {e}"))?;
+    panicord::config::Config::parse(&t).map_err(|e| format!("the kit's panicor.toml: {e}"))?;
     v.push(("etc/panicor/panicor.toml".into(), t.into_bytes(), 0o600));
     if let Ok(r) = fs::read(env.path(UDEV_RULE)) {
         v.push((UDEV_RULE.trim_start_matches('/').into(), r, 0o644));

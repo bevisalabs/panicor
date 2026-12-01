@@ -22,8 +22,8 @@ use panicor_proto::app::{reason, DeviceState, Telemetry};
 use super::edit;
 use super::settings::{Kind as SettingKind, SETTINGS};
 use super::term::{self, Key, Keys, Raw};
-use crate::config::{Config, Detection};
-use crate::daemon::{self, Deps, Event, Outcome};
+use panicord::config::{Config, Detection};
+use panicord::daemon::{self, Deps, Event, Outcome};
 
 /// What the chart shows.
 pub const WINDOW_MS: u64 = 20_000;
@@ -300,7 +300,7 @@ impl Recorder {
                 e.same_mag = e.same_mag.max(e.run_mag);
                 e.same_accel = e.same_accel.max(e.run_accel);
             }
-            let b = crate::plaus::field_ut(t);
+            let b = panicord::plaus::field_ut(t);
             e.field_min = Some(e.field_min.map_or(b, |m| m.min(b)));
             e.field_max = Some(e.field_max.map_or(b, |m| m.max(b)));
             e.frames += 1;
@@ -811,7 +811,7 @@ fn drive(
                 }
             });
             let deps = Deps {
-                power: Box::new(crate::trigger::DryRunPowerOff),
+                power: Box::new(panicord::trigger::DryRunPowerOff),
                 stop: stop.clone(),
                 shutdown: Box::new(|| Ok(false)),
                 events: Some(etx),
@@ -862,11 +862,11 @@ pub fn write_threshold(config: &Path, key: &str, v: u32) -> Result<String, Strin
 pub fn screen(config: &Path, state_dir: &Path, margin: f64) -> Result<String, String> {
     let mut det = Config::load(config)?.detection;
     let (ltx, lrx) = mpsc::channel();
-    crate::log::capture(Some(ltx));
+    panicord::log::capture(Some(ltx));
     let drv = Driver::start(config.to_path_buf(), state_dir.to_path_buf());
     let r = screen_loop(config, &drv, &lrx, &mut det, margin);
     drv.stop();
-    crate::log::capture(None);
+    panicord::log::capture(None);
     r
 }
 
@@ -1053,7 +1053,7 @@ pub fn lines(
 ) -> Result<String, String> {
     let det0 = Config::load(config)?.detection;
     let (ltx, lrx) = mpsc::channel();
-    crate::log::capture(Some(ltx));
+    panicord::log::capture(Some(ltx));
     let drv = Driver::start(config.to_path_buf(), state_dir.to_path_buf());
     let t0 = Instant::now();
     let mut rec = Recorder::new();
@@ -1103,7 +1103,7 @@ pub fn lines(
         thread::sleep(Duration::from_millis(20));
     }
     drv.stop();
-    crate::log::capture(None);
+    panicord::log::capture(None);
     let mut p = propose(&rec, &det0, margin);
     p.extend(environment(&rec, &det0));
     writeln!(out, "proposal:").ok();

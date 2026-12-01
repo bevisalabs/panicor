@@ -50,8 +50,8 @@ fn config_arg(args: &[&str]) -> std::path::PathBuf {
 }
 
 fn control(rest: &[&str]) -> ExitCode {
-    let env = panicord::control::facts::Env::system(config_arg(rest));
-    match panicord::control::ui::control(&env, rest.contains(&"--lines")) {
+    let env = panicorctl::control::facts::Env::system(config_arg(rest));
+    match panicorctl::control::ui::control(&env, rest.contains(&"--lines")) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("panicorctl control: {e}");
@@ -71,20 +71,20 @@ fn main() -> ExitCode {
             Some(_) => ExitCode::SUCCESS,
         },
         ["status", rest @ ..] => {
-            let env = panicord::control::facts::Env::system(config_arg(rest));
-            let f = panicord::control::facts::gather(&env);
+            let env = panicorctl::control::facts::Env::system(config_arg(rest));
+            let f = panicorctl::control::facts::gather(&env);
             if rest.contains(&"--json") {
-                println!("{}", panicord::control::facts::json(&f));
+                println!("{}", panicorctl::control::facts::json(&f));
             } else {
-                print!("{}", panicord::control::facts::text(&f));
+                print!("{}", panicorctl::control::facts::text(&f));
             }
             ExitCode::SUCCESS
         }
         // the application (docs/control-concept.md §2): the wizard while the setup is
         // incomplete, the dashboard afterwards; without root a read-only overview
         [] if !is_root() => {
-            let env = panicord::control::facts::Env::system(config_arg(&[]));
-            print!("{}", panicord::control::facts::text(&panicord::control::facts::gather(&env)));
+            let env = panicorctl::control::facts::Env::system(config_arg(&[]));
+            print!("{}", panicorctl::control::facts::text(&panicorctl::control::facts::gather(&env)));
             eprintln!("\n(read-only: run panicorctl as root to set up and change panicor)");
             ExitCode::SUCCESS
         }
@@ -102,8 +102,8 @@ fn main() -> ExitCode {
                 eprintln!("panicorctl setup changes system files: run it as root");
                 return ExitCode::from(1);
             }
-            let env = panicord::control::facts::Env::system(config_arg(rest));
-            let r = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}")).and_then(|a| panicord::control::setup::run(&env, &a, &mut std::io::stdout()));
+            let env = panicorctl::control::facts::Env::system(config_arg(rest));
+            let r = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}")).and_then(|a| panicorctl::control::setup::run(&env, &a, &mut std::io::stdout()));
             match r {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
@@ -130,7 +130,7 @@ fn arg<'a>(args: &[&'a str], name: &str) -> Option<&'a str> {
 /// Dry-run tuning (PLAN.md C27). Needs no root: the session cannot power off or wipe, it only
 /// needs to read the host key and the device record, and to write panicor.toml on --adopt.
 fn tune(args: &[&str]) -> ExitCode {
-    use panicord::control::tune;
+    use panicorctl::control::tune;
     let config = config_arg(args);
     let num = |name: &str, default: f64| -> Result<f64, String> {
         arg(args, name).map_or(Ok(default), |v| v.parse::<f64>().map_err(|_| format!("{name}: not a number: {v}")))
@@ -155,7 +155,7 @@ fn tune(args: &[&str]) -> ExitCode {
     }
     let state_dir: std::path::PathBuf = match arg(args, "--state-dir") {
         Some(d) => d.into(),
-        None if is_root() => panicord::control::steps::TUNE_STATE_DIR.into(),
+        None if is_root() => panicorctl::control::steps::TUNE_STATE_DIR.into(),
         None => match std::env::var_os("XDG_RUNTIME_DIR") {
             Some(d) => std::path::PathBuf::from(d).join("panicor-tune"),
             None => {
@@ -170,7 +170,7 @@ fn tune(args: &[&str]) -> ExitCode {
         eprintln!("panicorctl tune: {}: {e}", state_dir.display());
         return ExitCode::from(1);
     }
-    let r = if panicord::control::term::is_tty() && !args.contains(&"--lines") {
+    let r = if panicorctl::control::term::is_tty() && !args.contains(&"--lines") {
         tune::screen(&config, &state_dir, margin)
     } else {
         let rx = tune::input_lines(std::io::BufReader::new(std::io::stdin()));

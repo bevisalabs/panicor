@@ -195,7 +195,7 @@ pub fn run(env: &Env, answers: &str, out: &mut dyn Write) -> Result<(), String> 
         let lit = s.literal(v).map_err(|e| format!("{}: {e}", s.name()))?;
         after = edit::set_toml(&after, s.section, s.key, lit.as_deref()).0;
     }
-    crate::config::Config::parse(&after).map_err(|e| format!("not accepted by panicord: {e}"))?;
+    panicord::config::Config::parse(&after).map_err(|e| format!("not accepted by panicord: {e}"))?;
     if after != before {
         edit::write_atomic(&env.config, &after, 0o600)?;
         say(out, format!("{}: {} value(s) written", env.config.display(), values.len()));

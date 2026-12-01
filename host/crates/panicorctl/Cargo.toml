@@ -1,0 +1,21 @@
+[package]
+name = "panicorctl"
+description = "panicor setup and control: wizard, dashboard, coordinated shutdown, systemd hooks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+panicord = { path = "../panicord" }
+panicor-proto.workspace = true
+panicor-link.workspace = true
+# the provisioning commands, run in-process (PLAN.md C38 phase 4)
+panicor-provision = { path = "../panicor-provision" }
+# SHA-256 of the kit files (already in the tree through panicor-link)
+ring.workspace = true
+libc.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+panicor-sim.workspace = true

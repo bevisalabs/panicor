@@ -129,7 +129,7 @@ pub fn set_toml(text: &str, section: &str, key: &str, value: Option<&str>) -> (S
 pub fn config_change(path: &Path, section: &str, key: &str, value: Option<&str>) -> Result<Change, String> {
     let before = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let (after, old_line, new_line) = set_toml(&before, section, key, value);
-    crate::config::Config::parse(&after).map_err(|e| format!("not accepted by panicord: {e}"))?;
+    panicord::config::Config::parse(&after).map_err(|e| format!("not accepted by panicord: {e}"))?;
     Ok(Change { path: path.to_path_buf(), before: Some(before), after, old_line, new_line })
 }
 

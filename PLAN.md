@@ -1540,6 +1540,26 @@ flowchart LR
   - Decided (concept section 10): name `panicorctl`, `setup --answers`, dry run recommended
     (5 min), removal keeps identity and records.
 
+- [ ] C39. **Full-screen wizard as designed; panicorctl in its own crate** (requested
+  2026-12-01; design: https://claude.ai/artifact/GEzJ7vwsj8Q5JAm6d7LKCa, seven pages)
+  - Goal: the setup wizard as full-screen pages in the overview's frame (header, progress rail,
+    grouped rows with dot leaders and the recommendation mark, a details box for the row under
+    the cursor, key footer), values changed in place, everything written once on the review
+    page; the detection page as drawn (three phase cards, proposal old → new with margins).
+    No TUI library: the existing `control/term.rs` (std + libc).
+  - Steps:
+    1. [x] `panicorctl` (and the control module) in its own crate `host/crates/panicorctl`:
+       the daemon no longer links the provisioning library and its certificate crates
+       (panicord: 25 external crates instead of 33).
+    2. [ ] Page model: page → sections → rows (kind: info, choice, toggle, number, action),
+       pending values per page, drawn by one renderer; line mode (`--lines`) keeps working.
+    3. [ ] The seven pages: This machine, Identity and dongle, Detection, Protection rules,
+       Hardening, Review and dry run, Protect for real.
+    4. [ ] Detection page: the three tuning phases as cards with timers and sparklines, the
+       proposal as old → new with its margin, close calls marked.
+    5. [ ] Tests (page model without a terminal), docs, test machine.
+  - Then: the same TUI design for kira's control (~/safespace/tpm2-trust/kira).
+
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
       (check-in within an interval while armed, warning, grace period, then coordinated

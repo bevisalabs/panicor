@@ -4,7 +4,7 @@
 //! recommends on this machine. The final word on a new value is the daemon's own
 //! `Config::parse` (also the checks between values).
 
-use crate::config::{Config, DmCrypt, DropCache, Topology, TriggerMode};
+use panicord::config::{Config, DmCrypt, DropCache, Topology, TriggerMode};
 
 use super::machine::{Chassis, Machine};
 

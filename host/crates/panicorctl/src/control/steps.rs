@@ -10,7 +10,7 @@ use super::edit::{self, Boot, Change};
 use super::estimate;
 use super::facts::{Env, Facts, Level};
 use super::settings::{self, Setting, SETTINGS};
-use crate::checks::{self, SYSRQ_BITS, SYSRQ_RECOMMENDED};
+use panicord::checks::{self, SYSRQ_BITS, SYSRQ_RECOMMENDED};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
@@ -657,7 +657,7 @@ fn tune(env: &Env, io: &mut Io) -> Result<String, String> {
 fn set_value(env: &Env, io: &mut Io, st: &Setting, v: &str) -> Result<bool, String> {
     let lit = st.literal(v)?;
     // Security is never lowered silently (docs/control-concept.md §8).
-    let cur = crate::config::Config::load(&env.config).map(|c| (st.get)(&c)).unwrap_or_else(|_| st.default_value());
+    let cur = panicord::config::Config::load(&env.config).map(|c| (st.get)(&c)).unwrap_or_else(|_| st.default_value());
     let new = lit.as_deref().unwrap_or("none");
     if st.weakens(&cur, new) {
         writeln!(io.out, "WARNING: {} → {} lowers the protection.\n{}", cur, new.trim_matches('"'), st.protects).ok();

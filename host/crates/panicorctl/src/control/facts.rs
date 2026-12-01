@@ -8,8 +8,8 @@ use std::process::{Command, Stdio};
 
 use super::estimate::{self, Estimate};
 use super::settings::{self, SETTINGS};
-use crate::checks;
-use crate::config::Config;
+use panicord::checks;
+use panicord::config::Config;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -93,7 +93,7 @@ impl Env {
     /// this system's root (an empty `pki.device_identity` = the only record there).
     pub fn identity(&self, c: &Config) -> Result<[u8; 32], String> {
         if c.pki.device_identity.is_empty() {
-            crate::config::single_record(&self.path(&c.system.record_dir.display().to_string()))
+            panicord::config::single_record(&self.path(&c.system.record_dir.display().to_string()))
         } else {
             c.device_identity()
         }
@@ -184,7 +184,7 @@ pub fn gather(env: &Env) -> Facts {
         ..Default::default()
     };
     let state_dir = config.as_ref().map(|c| c.system.state_dir.clone()).unwrap_or_else(|| "/run/panicor".into());
-    let armed = if env.live { crate::ctl::request(&state_dir, "status") } else { None };
+    let armed = if env.live { panicord::ctl::request(&state_dir, "status") } else { None };
     let active = env.cmd(&["systemctl", "is-active", "panicord"]).unwrap_or_default();
     h.daemon = match (armed.as_deref(), active.as_str(), config.as_ref().map(|c| c.dry_run)) {
         (Some("armed"), _, Some(true)) => "armed (dry run)".into(),
@@ -314,7 +314,7 @@ pub fn gather(env: &Env) -> Facts {
     let mut tr = vec![];
     if let Some(c) = &config {
         let covered = if env.live {
-            crate::dmcrypt::open_control().ok().and_then(|ctl| crate::dmcrypt::crypt_devices(&ctl).ok())
+            panicord::dmcrypt::open_control().ok().and_then(|ctl| panicord::dmcrypt::crypt_devices(&ctl).ok())
         } else {
             None
         };
@@ -331,13 +331,13 @@ pub fn gather(env: &Env) -> Facts {
             format!(
                 "wipe {}, then {}power-off (sysrq o); watchdog {}",
                 if c.trigger.sync_ms == 0 { "at once".to_string() } else { format!("after a sync of ≤ {} ms", c.trigger.sync_ms) },
-                if c.trigger.drop_cache == crate::config::DropCache::Off { "" } else { "page-cache emptying, " },
+                if c.trigger.drop_cache == panicord::config::DropCache::Off { "" } else { "page-cache emptying, " },
                 c.system.watchdog.as_ref().map(|w| format!("{} as third stage", w.display())).unwrap_or_else(|| "not set".into())
             ),
         ));
     }
     if env.live {
-        let r = crate::poweroff::Routes::probe();
+        let r = panicord::poweroff::Routes::probe();
         tr.push(item(
             "routes",
             "Power-off",
@@ -357,9 +357,9 @@ pub fn gather(env: &Env) -> Facts {
             .unwrap_or_else(|| if env.live { estimate::benchmark(init_on_free) } else { estimate::Rate { ms_per_gb: 400.0, measured: false, note: "test".into() } });
         let e = estimate::estimate(mem, rate, c.trigger.power_off_ms.into());
         let drop_on = match c.trigger.drop_cache {
-            crate::config::DropCache::On => true,
-            crate::config::DropCache::Off => false,
-            crate::config::DropCache::Auto => init_on_free,
+            panicord::config::DropCache::On => true,
+            panicord::config::DropCache::Off => false,
+            panicord::config::DropCache::Auto => init_on_free,
         };
         pc.push(item(
             "drop_cache",
@@ -474,7 +474,7 @@ fn link_items(env: &Env, c: &Config, armed: bool, dev: &mut Vec<Item>) -> Vec<St
     if let Some(pin) = &pinned {
         pic.push(format!("pinned: {pin}"));
     }
-    let live = if armed && env.live { crate::ctl::request(&c.system.state_dir, "link") } else { None };
+    let live = if armed && env.live { panicord::ctl::request(&c.system.state_dir, "link") } else { None };
     let rtt_pin = record.as_ref().and_then(|r| r.rtt_ms);
     match live.as_deref() {
         Some(l) => {

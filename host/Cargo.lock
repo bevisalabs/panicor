@@ -297,6 +297,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "panicorctl"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "panicor-link",
+ "panicor-proto",
+ "panicor-provision",
+ "panicor-sim",
+ "panicord",
+ "ring",
+ "toml",
+]
+
+[[package]]
 name = "panicord"
 version = "0.1.0"
 dependencies = [
@@ -304,9 +318,7 @@ dependencies = [
  "panicor-link",
  "panicor-pki",
  "panicor-proto",
- "panicor-provision",
  "panicor-sim",
- "ring",
  "rustls",
  "serde",
  "toml",
