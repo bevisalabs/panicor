@@ -359,6 +359,13 @@ fn step(id: Id, env: &Env, f: &Facts, io: &mut Io, done: bool) -> Result<Nav, St
                 return Ok(Nav::Next);
             }
             writeln!(io.out, "{}", summary(f)).ok();
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+            match super::events::dry_run_status(&super::events::read(env, 3000), now) {
+                Some((secs, 0)) if secs >= 300 => writeln!(io.out, "Dry run: {} min without a would-be trigger. Recommended now.", secs / 60).ok(),
+                Some((secs, 0)) => writeln!(io.out, "Dry run: only {} min so far; at least 5 minutes of normal use are recommended first.", secs / 60).ok(),
+                Some((secs, n)) => writeln!(io.out, "WARNING: the dry run ({} min) had {n} would-be trigger(s) (Events): tune the detection first, or the machine powers off in normal use.", secs / 60).ok(),
+                None => writeln!(io.out, "No dry run is running: start one first (step 11) and use the machine normally for at least 5 minutes.").ok(),
+            };
             if let Some(n) = choose(io, "Protect for real")? {
                 return Ok(n);
             }

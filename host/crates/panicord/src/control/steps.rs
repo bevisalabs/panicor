@@ -49,6 +49,10 @@ pub enum Action {
     DeviceState,
     /// The setup wizard (docs/control-concept.md §4).
     Wizard,
+    /// Maintenance: move to another machine (kit), remove panicor.
+    KitExport,
+    KitImport,
+    Remove,
 }
 
 #[derive(Debug, Clone)]
@@ -68,7 +72,7 @@ pub struct Step {
     pub expert: bool,
 }
 
-pub const SECTIONS: [&str; 10] = ["Overview", "Device", "Configuration", "Detection", "Trigger", "Page cache", "Physical access", "Hardening", "Service", "Reference"];
+pub const SECTIONS: [&str; 12] = ["Overview", "Device", "Configuration", "Detection", "Trigger", "Page cache", "Physical access", "Hardening", "Service", "Events", "Maintenance", "Reference"];
 
 fn step(key: &str, section: &'static str, title: impl Into<String>, state: State, explain: impl Into<String>, command: impl Into<String>, action: Action) -> Step {
     Step { key: key.into(), section, title: title.into(), state, explain: explain.into(), command: command.into(), action, danger: None, expert: false }
@@ -298,6 +302,43 @@ pub fn build(f: &Facts, env: &Env) -> Vec<Step> {
     v.push(step("ref_ram", "Reference", "What stays in RAM", State::Info,
         "Measured in the VMs (docs/hardening.md): the trigger and the shutdown hook remove the disk key. Decrypted file contents in the page cache are removed only with init_on_free=1 and page-cache emptying; data written but not yet on disk always stays. Process memory of programs still running at the power cut stays until the RAM decays (seconds to minutes; memory encryption TME/SME makes it useless).",
         "", Action::Text));
+    // Events (docs/control-concept.md §6): from panicord's journal, the newest first
+    let events = super::events::read(env, 3000);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    if let Some((secs, would)) = super::events::dry_run_status(&events, now) {
+        v.push(step("dry_run_status", "Events", format!("Dry run: armed for {} min, {would} would-be trigger(s)", secs / 60),
+            if would == 0 && secs >= 300 { State::Done } else { State::Info },
+            "Protect for real is recommended after at least 5 minutes of normal use without a would-be trigger. Each would-be trigger is listed below with its reason: a threshold that triggers on normal use needs tuning first.",
+            "journalctl -u panicord", Action::Text));
+    }
+    if events.is_empty() {
+        v.push(step("events_none", "Events", "No events yet (panicord has not armed on this machine)", State::Info, "", "journalctl -u panicord", Action::Text));
+    }
+    for (n, e) in events.iter().rev().take(40).enumerate() {
+        v.push(step(&format!("event:{n}"), "Events", format!("{} · {} · {}", e.time, e.kind.label(), e.text), State::Info,
+            format!("{}\n{}: {}", e.time, e.kind.label(), e.text), "journalctl -u panicord", Action::Text));
+    }
+
+    // Maintenance
+    let have_id = ok("pki");
+    v.push(Step {
+        danger: Some("The kit holds host.key, the private key the dongle trusts: move it over a trusted channel and delete it after the import.".into()),
+        ..step("kit_export", "Maintenance", "Move to another machine: export a kit",
+            if have_id && f.config.is_some() { State::Info } else { State::Blocked("identity, dongle and panicor.toml first".into()) },
+            "Writes one tar (0600) with the host identity (without ca.key and the signing keys), the device records, panicor.toml (dry run, standard paths) and the udev rule, with checksums. Optionally parks the records here, so this machine no longer arms the dongle (two hosts with their own records refuse each other's sessions).",
+            "Maintenance → Export", Action::KitExport)
+    });
+    v.push(step("kit_import", "Maintenance", "Take over from another machine: import a kit", State::Info,
+        "Reads a kit from Maintenance → Export: checks its members and checksums, asks before replacing a different identity or record, keeps an existing panicor.toml (the kit's goes to panicor.toml.kit), installs the udev rule.",
+        "Maintenance → Import", Action::KitImport));
+    v.push(Step {
+        danger: Some("panicor stops protecting this machine.".into()),
+        ..step("remove", "Maintenance", "Remove panicor (identity and records are kept)",
+            if super::maint::remove_command(env).is_some() { State::Info } else { State::Blocked("no pacman or dpkg".into()) },
+            "Removes the package: panicord disarms cleanly; Ctrl-Alt-Del, suspend and the power button go back to systemd. /etc/panicor and /var/lib/panicor stay (a reinstall arms again with them).",
+            "pacman -R panicor / dpkg -r panicor", Action::Remove)
+    });
+
     // the wizard, from the state of all the other steps
     let open = super::wizard::open_count(f, env, &v);
     v.push(step("wizard", "Configuration", if open == 0 { "Setup wizard (all steps done)".to_string() } else { format!("Setup wizard ({open} of {} steps open)", super::wizard::ALL.len()) },
@@ -414,6 +455,9 @@ pub fn run(s: &Step, env: &Env, f: &Facts, io: &mut Io) -> Result<String, String
     let restart_note = "panicord reads panicor.toml at start: Service → Restart applies it (a clean disarm and re-arming)";
     match &s.action {
         Action::Wizard => super::wizard::run(env, io, None),
+        Action::KitExport => super::maint::export(env, f, io),
+        Action::KitImport => super::maint::import(env, io),
+        Action::Remove => super::maint::remove(env, io),
         Action::Text => {
             writeln!(io.out, "{}", s.explain).ok();
             Ok(String::new())

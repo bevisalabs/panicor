@@ -2,8 +2,10 @@
 
 pub mod edit;
 pub mod estimate;
+pub mod events;
 pub mod facts;
 pub mod machine;
+pub mod maint;
 pub mod prefs;
 pub mod settings;
 pub mod steps;

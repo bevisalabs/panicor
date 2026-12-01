@@ -306,6 +306,7 @@ dependencies = [
  "panicor-proto",
  "panicor-provision",
  "panicor-sim",
+ "ring",
  "rustls",
  "serde",
  "toml",

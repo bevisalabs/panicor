@@ -1508,7 +1508,15 @@ flowchart LR
        prepare, bootloader). Enrolment no longer copies values into panicor.toml (defaults).
        Expert steps are never the recommendation. The panicor-provision binary stays until
        phase 6: the VM test, run-interop.sh, secure.sh and the runbook still call it.
-    5. [ ] Events, Maintenance (kit export/import, removal).
+    5. [x] Events (`control/events.rs`, from panicord's journal: armings, triggers, would-be
+       triggers of a dry run, failed armings, refusals, disarms; the dry run's time and its
+       would-be triggers, shown in Events and before Protect for real). Maintenance
+       (`control/maint.rs`): kit export (identity without ca.key/signing keys, records,
+       panicor.toml in dry run with standard paths, udev rule, SHA256SUMS; tar 0600; optionally
+       park the records here) and import (member list checked: only kit names, no links, no
+       `..`; checksums; a different host.key or record only with `replace`; an existing
+       panicor.toml kept, the kit's as panicor.toml.kit), removal (package removed, identity and
+       records kept). host/hwtest/make-kit.sh and install-kit.sh go with the docs (phase 7).
     6. [ ] `panicorctl setup --answers`; VM tests, the kit, run-interop.sh and secure.sh use it;
        then the panicor-provision binary goes.
     7. [ ] Docs: First use = `panicorctl`.
