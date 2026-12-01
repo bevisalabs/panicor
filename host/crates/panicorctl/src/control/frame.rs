@@ -112,6 +112,30 @@ pub fn leader(glyph: Option<Span>, label: &str, value: Line, mark: Option<Span>,
     fit(&l, w)
 }
 
+/// Wrap a line to `w` columns: a line of a label span and a text span (the details box)
+/// continues indented under its text; other lines wrap their last span.
+pub fn wrap_line(l: &[Span], w: usize) -> Vec<Line> {
+    if width(l) <= w || l.is_empty() || w < 20 {
+        return vec![l.to_vec()];
+    }
+    let head: Line = l[..l.len() - 1].to_vec();
+    let last = &l[l.len() - 1];
+    let indent = width(&head);
+    if indent + 10 > w {
+        return vec![l.to_vec()];
+    }
+    let parts = term::wrap(&last.text, w - indent);
+    parts
+        .into_iter()
+        .enumerate()
+        .map(|(k, p)| {
+            let mut o = if k == 0 { head.clone() } else { vec![sp(style::PLAIN, " ".repeat(indent))] };
+            o.push(Span { style: last.style, text: p });
+            o
+        })
+        .collect()
+}
+
 /// A section heading ("WHAT IT OFFERS").
 pub fn heading(t: &str) -> Line {
     vec![sp(style::DIM, t.to_uppercase())]
@@ -193,12 +217,15 @@ pub fn render(f: &Frame, w: usize, h: usize, color: bool) -> Vec<String> {
     if !f.details.is_empty() {
         let bw = inner;
         details.push(vec![sp(style::FAINT, format!("┌{}┐", "─".repeat(bw.saturating_sub(2))))]);
+        let tw = bw.saturating_sub(4);
         for (k, d) in f.details.iter().enumerate() {
             let text = if k == 0 { d.iter().map(|s| sp(style::TITLE, s.text.clone())).collect::<Line>() } else { d.clone() };
-            let mut l = vec![sp(style::FAINT, "│ ")];
-            l.extend(fit(&text, bw.saturating_sub(4)));
-            l.push(sp(style::FAINT, " │"));
-            details.push(l);
+            for t in wrap_line(&text, tw) {
+                let mut l = vec![sp(style::FAINT, "│ ")];
+                l.extend(fit(&t, tw));
+                l.push(sp(style::FAINT, " │"));
+                details.push(l);
+            }
         }
         details.push(vec![sp(style::FAINT, format!("└{}┘", "─".repeat(bw.saturating_sub(2))))]);
     }

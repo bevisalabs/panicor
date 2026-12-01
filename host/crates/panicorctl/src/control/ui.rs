@@ -381,6 +381,12 @@ fn full_screen(env: &Env) -> io::Result<()> {
             }
         };
         drop(raw);
+        if ui.steps[run].key == "wizard" {
+            super::wizui::run(env)?;
+            ui.refresh(env);
+            ui.msg = "setup wizard closed".into();
+            continue;
+        }
         let line = run_step(&mut ui, env, run);
         print!("\nPress Enter to go back ");
         io::stdout().flush()?;
@@ -492,23 +498,10 @@ pub fn control(env: &Env, line_mode: bool) -> io::Result<()> {
     if dumb || small {
         return lines_on_stdin(env);
     }
-    // an incomplete setup starts with the wizard (docs/control-concept.md §2)
+    // an incomplete setup starts with the wizard, full-screen (PLAN.md C39)
     let f = facts::gather(env);
     if !super::wizard::complete(&f, env, &steps::build(&f, env)) {
-        let stdin = io::stdin();
-        let mut input = stdin.lock();
-        let mut out = io::stdout();
-        match super::wizard::run(env, &mut Io { input: &mut input, out: &mut out, lines: None }, None) {
-            Ok(m) => println!("{m}"),
-            Err(e) => println!("setup: {e}"),
-        }
-        let mut l = String::new();
-        print!("Enter opens the overview, q quits: ");
-        io::Write::flush(&mut out)?;
-        input.read_line(&mut l)?;
-        if l.trim() == "q" {
-            return Ok(());
-        }
+        super::wizui::run(env)?;
     }
     full_screen(env)
 }

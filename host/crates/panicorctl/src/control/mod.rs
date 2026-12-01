@@ -15,3 +15,4 @@ pub mod term;
 pub mod tune;
 pub mod ui;
 pub mod wizard;
+pub mod wizui;

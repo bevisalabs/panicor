@@ -621,6 +621,11 @@ fn with_panicord_stopped(env: &Env, io: &mut Io, f: impl FnOnce(&mut Io) -> Resu
 }
 
 fn tune(env: &Env, io: &mut Io) -> Result<String, String> {
+    tune_with_rail(env, io, &[])
+}
+
+/// The tuning, from the setup wizard: with its progress rail on the screen.
+pub fn tune_with_rail(env: &Env, io: &mut Io, rail: &[super::frame::RailItem]) -> Result<String, String> {
     // Anything but stopped: "activating" is the restart back-off after a missing dongle, and
     // systemd would start panicord in the middle of the tuning run.
     let state = env.cmd(&["systemctl", "is-active", "panicord"]).unwrap_or_default();
@@ -640,7 +645,7 @@ fn tune(env: &Env, io: &mut Io) -> Result<String, String> {
             match io.lines {
                 // --lines: the commands come over the menu's own line channel
                 Some(rx) => super::tune::lines(&env.config, &dir, 60, super::tune::DEFAULT_MARGIN, true, rx, io.out),
-                None => super::tune::screen(&env.config, &dir, super::tune::DEFAULT_MARGIN, &[]),
+                None => super::tune::screen(&env.config, &dir, super::tune::DEFAULT_MARGIN, rail),
             }
         });
     if active {

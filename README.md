@@ -83,21 +83,26 @@ the device records in `/var/lib/panicor` (`dpkg -P` removes the records, never k
 ```
 sudo panicorctl
 ```
-On a machine that is not set up yet it starts the **setup wizard** (twelve steps, concept:
-[docs/control-concept.md](docs/control-concept.md)):
+On a machine that is not set up yet it starts the **setup wizard**: seven full-screen pages
+(the twelve steps of [docs/control-concept.md](docs/control-concept.md), grouped):
 
 ```mermaid
 flowchart LR
-  A[System check] --> B[Level] --> C[Machine profile] --> D[Host identity] --> E[Enrol the dongle] --> F[USB path]
-  F --> G[Tune the detection] --> H[Trigger] --> I[Physical access, hardening] --> J[Policies] --> K[Dry run] --> L[Protect for real]
+  A[1 This machine] --> B[2 Identity and dongle] --> C[3 Detection] --> D[4 Protection rules]
+  D --> E[5 Hardening] --> F[6 Review and dry run] --> G[7 Protect for real]
 ```
 
-Every step explains itself and preselects the recommendation for this machine (laptop, desktop
-or server): **Enter** accepts it, **s** skips (the default stays, the step stays open), **b**
-back, **q** leaves; the wizard resumes at the first open step. Irreversible steps (an eFuse
-burn at enrolment) need a typed confirmation. Before protecting for real, use the machine
-normally in the dry run for at least 5 minutes: the Events section lists every trigger that
-would have fired.
+A progress rail on the left, the page's questions grouped on the right: one row per value
+with its recommendation for this machine (laptop, desktop or server) marked ✓, a details box
+for the row under the cursor (what it does, protects against, costs). **↑↓** move, **←→** or
+**Space** change a value in place, **Enter** edits a number or goes to the next page, **a**
+takes every recommendation of the page, **Esc** back, **q** leaves; **x** switches Standard /
+Expert. Nothing is written before page 6, which shows the whole change once (a value that
+protects less than recommended needs a typed `yes`); page 7 switches from the dry run to
+protection after a typed `protect`. Progress comes from the system: `sudo panicorctl` resumes
+at the first open page. The Detection page's tuning shows the three phases as cards, the
+thresholds as old → new with their margin, and the live chart on **g**.
+`panicorctl control --lines` keeps the line dialog (small or dumb terminals, scripts).
 
 No paths are needed: the configuration is `/etc/panicor/panicor.toml` (created with only
 `dry_run = true`; every value left out has its default), the identity is in `/etc/panicor`, the

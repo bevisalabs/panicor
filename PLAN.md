@@ -1551,13 +1551,18 @@ flowchart LR
     1. [x] `panicorctl` (and the control module) in its own crate `host/crates/panicorctl`:
        the daemon no longer links the provisioning library and its certificate crates
        (panicord: 25 external crates instead of 33).
-    2. [ ] Page model: page → sections → rows (kind: info, choice, toggle, number, action),
+    2. [x] Page model: page → sections → rows (kind: info, choice, toggle, number, action),
        pending values per page, drawn by one renderer; line mode (`--lines`) keeps working.
-    3. [ ] The seven pages: This machine, Identity and dongle, Detection, Protection rules,
+    3. [x] The seven pages: This machine, Identity and dongle, Detection, Protection rules,
        Hardening, Review and dry run, Protect for real.
-    4. [ ] Detection page: the three tuning phases as cards with timers and sparklines, the
+    4. [x] Detection page: the three tuning phases as cards with timers and sparklines, the
        proposal as old → new with its margin, close calls marked.
-    5. [ ] Tests (page model without a terminal), docs, test machine.
+    5. [ ] Tests (page model without a terminal: every page fits 60–120 columns, pending until
+       the review, yes/protect typed, in-place edits checked; apply never runs system commands
+       outside the live system), docs (README), test machine.
+       Implemented: `control/frame.rs` (styled spans, dot leaders, rail, details box, footer),
+       `control/wizui.rs` (pages, pending values, apply/protect), the tuning screen in the
+       same frame (`tune::render`).
   - Then: the same TUI design for kira's control (~/safespace/tpm2-trust/kira).
 
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
