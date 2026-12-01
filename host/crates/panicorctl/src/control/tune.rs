@@ -517,14 +517,6 @@ pub struct View<'a> {
 }
 
 impl View<'_> {
-    fn paint(&self, style: &str, s: String) -> String {
-        if self.color {
-            format!("\x1b[{style}m{s}\x1b[0m")
-        } else {
-            s
-        }
-    }
-
     fn threshold(&self, i: usize) -> u32 {
         self.pending[i].unwrap_or_else(|| Check::ALL[i].threshold(self.det))
     }
@@ -551,8 +543,10 @@ pub fn bar(pct: f64, w: usize) -> String {
 /// Braille cell bits for dot column `dx` (0..2) and dot row `dy` (0..4, from the top).
 const DOTS: [[u8; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
 
-/// The selected check over the last WINDOW_MS: `h` rows inside a frame of `w` columns.
-pub fn chart(v: &View, w: usize, h: usize) -> Vec<String> {
+/// The selected check over the last WINDOW_MS: `h` rows inside a frame of `w` columns, as
+/// styled lines (the frame measures them by their text; colour codes inside a plain line were
+/// counted as text and cut the chart apart).
+pub fn chart(v: &View, w: usize, h: usize) -> Vec<Line> {
     let i = v.sel;
     let c = Check::ALL[i];
     let iw = w.saturating_sub(2).max(4);
@@ -609,21 +603,26 @@ pub fn chart(v: &View, w: usize, h: usize) -> Vec<String> {
         WINDOW_MS / 1000,
         if thr > 0 { format!(", threshold {thr} ┄") } else { ", off".into() }
     );
-    out.push(format!("{}┐", term::fit(&format!("{title}{}", "─".repeat(w)), w.saturating_sub(1))));
+    out.push(vec![sp(style::FAINT, format!("{}┐", term::fit(&format!("{title}{}", "─".repeat(w)), w.saturating_sub(1))))]);
     for (r, line) in cells.iter().enumerate() {
-        let s: String = line
-            .iter()
-            .map(|&b| {
-                if b != 0 {
-                    v.paint("36", char::from_u32(0x2800 + b as u32).unwrap_or(' ').to_string())
-                } else if thr_row == Some(r) {
-                    v.paint("33", "┄".into())
-                } else {
-                    " ".into()
-                }
-            })
-            .collect();
-        out.push(format!("│{s}│"));
+        let mut l: Line = vec![sp(style::FAINT, "│")];
+        for &b in line {
+            let (st, ch) = if b != 0 {
+                (style::ACCENT, char::from_u32(0x2800 + b as u32).unwrap_or(' '))
+            } else if thr_row == Some(r) {
+                (style::WARN, '┄')
+            } else {
+                (style::PLAIN, ' ')
+            };
+            // one span per run of the same style
+            let first = l.len() == 1; // the border span stays alone
+            match l.last_mut() {
+                Some(last) if last.style == st && !first => last.text.push(ch),
+                _ => l.push(sp(st, ch.to_string())),
+            }
+        }
+        l.push(sp(style::FAINT, "│"));
+        out.push(l);
     }
     // bottom border with the phase and trigger marks
     let mut bottom: Vec<char> = "─".repeat(iw).chars().collect();
@@ -636,7 +635,7 @@ pub fn chart(v: &View, w: usize, h: usize) -> Vec<String> {
             }
         }
     }
-    out.push(format!("└{}┘", bottom.into_iter().collect::<String>()));
+    out.push(vec![sp(style::FAINT, format!("└{}┘", bottom.into_iter().collect::<String>()))]);
     out
 }
 
@@ -748,7 +747,7 @@ pub fn render(v: &View, w: usize, h: usize) -> Vec<String> {
         content.push(frame::row(frame::heading(&format!("Live: {}", title(Check::ALL[v.sel])))));
         let ch = h.saturating_sub(24).clamp(4, 14);
         for l in chart(v, inner.min(100), ch) {
-            content.push(frame::row(frame::plain(l)));
+            content.push(frame::row(l));
         }
     } else {
         let live = propose(v.rec, v.det, DEFAULT_MARGIN);
@@ -1465,7 +1464,20 @@ mod tests {
         feed(&mut r, &d, &mut t, 100, 400, 100);
         let pending = [None, Some(450), None, None, None];
         let rail = [crate::control::frame::RailItem { title: "3 Detection".into(), current: true, ..Default::default() }];
-        for graph in [true, false] {
+        // the visible text of a coloured line: SGR sequences removed
+        let strip = |l: &str| {
+            let mut out = String::new();
+            let mut it = l.chars();
+            while let Some(c) = it.next() {
+                if c == '\x1b' {
+                    it.by_ref().find(|&c| c == 'm');
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        };
+        for (graph, color) in [(true, false), (false, false), (true, true), (false, true)] {
             for (w, h) in [(80, 24), (120, 40), (60, 16)] {
                 let v = View {
                     rec: &r,
@@ -1476,15 +1488,18 @@ mod tests {
                     messages: &["one".into(), "two".into()],
                     log_scale: false,
                     proposal: None,
-                    color: false,
+                    color,
                     now_ms: t,
                     graph,
                     rail: &rail,
                 };
-                let s = render(&v, w, h);
+                // with colour, the frame must measure only the visible text (2026-12-01: the
+                // chart's colour codes were counted as text and cut it apart)
+                let s: Vec<String> = render(&v, w, h).iter().map(|l| strip(l)).collect();
                 assert_eq!(s.len(), h, "{w}x{h}");
                 for l in &s {
                     assert_eq!(term::width(l), w, "{w}x{h}: {l:?}");
+                    assert!(!l.contains("[0m") && !l.contains("[3"), "colour codes shown as text: {l:?}");
                 }
                 let all = s.join("\n");
                 if h >= 24 {
