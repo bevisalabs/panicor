@@ -306,8 +306,11 @@ factory-fresh before; wiring as in `docs/sensor-wiring.md` (C5 devkit). Dev CA
 | Session | TLS 1.3 with the eFuse key, flags secure-boot, efuse-identity; dry-run arming, telemetry |
 | Signed update over the link (`secure.sh update dev`) | 9936e18 installed, confirmed, boot 1, self-check ok |
 
-Not tested on the C5 yet: the motion trigger by hand, the tamper wire, brownout sleep, a
-bootloader update.
+| Motion trigger by hand (dry run, default thresholds) | trigger after moving it (gyro 1784 mrad/s, accel 1415 mm/s²), panicord exit 3; 931 quiet frames before, no false trigger |
+| Tamper wire IO4–IO5 pulled while armed (motion limited to a 60° tilt) | SENSOR_FAULT "tamper" → trigger, exit 3; flag kept in NVS (tamper counter 1), the next arming is refused ("device reports tampering") and triggers; no eFuse marker (devkit build) |
+| Back to service | wire back, `esptool erase-region --force` of nvs (0x11000, 24 KB) and nvs_keys (0x17000, 4 KB) only (esptool refuses region erases on Secure Boot chips without `--force`), re-enrolment: same identity, tamper 0 |
+
+Not tested on the C5 yet: brownout sleep, a bootloader update.
 
 ## 5. Release hardening (irreversible: production device)
 
