@@ -325,7 +325,7 @@ fn run_args(a: Args, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<(),
             );
             say!(out, 
                 "WARNING: the dongle copies it over its bootloader. A power loss during that copy (about half a \
-                 second) leaves it unbootable FOR GOOD: there is no recovery bootloader on the ESP32-H2."
+                 second) leaves it unbootable FOR GOOD: no recovery bootloader is set up (none on the ESP32-H2)."
             );
             if !a.yes {
                 sayn!(out, "Type 'bootloader' to send it (panicord must be stopped): ");

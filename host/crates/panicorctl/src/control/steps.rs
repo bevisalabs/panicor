@@ -126,7 +126,7 @@ pub fn build(f: &Facts, env: &Env) -> Vec<Step> {
     });
     v.push(Step {
         expert: true,
-        danger: Some("A power loss while the dongle copies the new bootloader (about half a second) leaves it unbootable FOR GOOD: the ESP32-H2 has no recovery bootloader. Keep the machine on mains power and the dongle plugged in.".into()),
+        danger: Some("A power loss while the dongle copies the new bootloader (about half a second) leaves it unbootable FOR GOOD: no recovery bootloader is set up (none on the ESP32-H2). Keep the machine on mains power and the dongle plugged in.".into()),
         ..step("update_bootloader", "Device", "Update the dongle's bootloader (risky)",
             if enrolled && have_key { State::Info } else { State::Blocked("enrolled dongle and signing keys first".into()) },
             "Only when a release fixes the bootloader: signed with this host's key and the backup key (both trusted by the dongle), sent in the update mode, checked as a bootloader by the dongle, then copied over its old one. Never older than the one this host installed.",

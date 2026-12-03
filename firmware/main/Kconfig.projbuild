@@ -67,7 +67,8 @@ menu "panicor"
             interrupt puts the chip into deep sleep instead of restarting: microamps instead of
             milliamps, so the supply capacitors may bridge the dip, and the deep-sleep wake
             (PANICOR_BROWNOUT_SLEEP_MS later) is no power-on reset. Combine with the highest
-            brownout level (ESP_BROWNOUT_DET_LVL_SEL_7, 2.94 V) for the earliest reaction.
+            brownout level for the earliest reaction (H2: ESP_BROWNOUT_DET_LVL_SEL_7, 2.94 V; C5:
+            ESP_BROWNOUT_DET_LVL_SEL_4, 2.92 V, its levels count the other way round).
             On in release builds (sdkconfig.defaults.release).
 
     config PANICOR_BROWNOUT_SLEEP_MS

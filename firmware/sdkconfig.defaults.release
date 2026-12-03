@@ -61,3 +61,4 @@ CONFIG_PANICOR_TAMPER_EFUSE_MARKER=y
 # "USB download", which the eFuse disables: a ROM restart loop until the next real power-up.
 CONFIG_PANICOR_BROWNOUT_SLEEP=y
 CONFIG_ESP_BROWNOUT_DET_LVL_SEL_7=y
+# (H2 level 7 = 2.94 V; the C5 takes level 4 from sdkconfig.defaults.release.esp32c5)
