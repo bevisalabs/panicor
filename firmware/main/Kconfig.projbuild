@@ -81,9 +81,10 @@ menu "panicor"
 
     config PANICOR_SWITCH_GPIO
         int "Switch loop GPIO (-1: none)"
-        depends on IDF_TARGET_ESP32H2
-        range -1 27
-        default 11
+        depends on IDF_TARGET_ESP32H2 || IDF_TARGET_ESP32C5
+        range -1 28
+        default 11 if IDF_TARGET_ESP32H2
+        default -1
         help
             Normally-closed switches in series from this GPIO to GND (PLAN.md C34): the
             internal pull-up makes an open switch or a cut wire read high, which counts as
@@ -92,9 +93,9 @@ menu "panicor"
             out; it must not be the BNO085 NRST GPIO.
 
     config PANICOR_DEVKIT_BNO_RST_GPIO
-        int "BNO085 NRST GPIO on an ESP32-H2 devkit (-1: none, PCB)"
-        depends on IDF_TARGET_ESP32H2
-        range -1 27
+        int "BNO085 NRST GPIO on an ESP32-H2/C5 devkit (-1: none, PCB)"
+        depends on IDF_TARGET_ESP32H2 || IDF_TARGET_ESP32C5
+        range -1 28
         default -1
         help
             The PCB ties the BNO085 NRST to the ESP32's EN net and keeps PS0 high with a

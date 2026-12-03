@@ -1,0 +1,14 @@
+# ESP32-C5 devkit (ESP32-C5HF4 board + BNO085 breakout, PLAN.md C40, docs/sensor-wiring.md).
+# Layered last, after sdkconfig.defaults (and .swkey / .secure-dev). Build with the target set:
+# idf.py -B build-c5 -D IDF_TARGET=esp32c5 -D SDKCONFIG=build-c5/sdkconfig \
+#   -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.swkey;sdkconfig.defaults.c5" build
+CONFIG_IDF_TARGET="esp32c5"
+# BNO085 NRST wired to IO15: the firmware drives PS0 high and resets the sensor itself.
+CONFIG_PANICOR_DEVKIT_BNO_RST_GPIO=15
+# No free GPIO for a switch loop on this board.
+CONFIG_PANICOR_SWITCH_GPIO=-1
+# Devkit: the "mesh" is a jumper wire from IO4 to IO5; no eFuse tamper marker (a loose wire
+# would mark the die for good).
+CONFIG_PANICOR_TAMPER_EFUSE_MARKER=n
+# No radio is used (the C5 has Wi-Fi 6, BT LE and 802.15.4; none is initialised).
+CONFIG_ESP_WIFI_ENABLED=n

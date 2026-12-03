@@ -11,7 +11,8 @@
  *   through the GPIO matrix (only MOSI/MISO are IO_MUX pins), which is fine at 3 MHz.
  *   The BNO085 has no reset line of its own (NRST on the ESP32 reset, PLAN.md C12).
  *
- * ESP32-C6 (fallback, devkit only): see the second block. VERIFY against the board.
+ * ESP32-C6 (fallback, devkit only): see the first block. VERIFY against the board.
+ * ESP32-C5 (devkit, PLAN.md C40): the second block.
  *
  * The linux interop build (firmware/test/linux-device) uses the H2 map; only the LED is
  * touched there.
@@ -35,6 +36,38 @@
 #define BOARD_BNO_WAKE          GPIO_NUM_21   /* -> BNO pin 6 PS0/WAKE (high at reset)         */
 #define BOARD_BNO_BOOTN         GPIO_NUM_22   /* -> BNO pin 4 BOOTN (10k pull-up)              */
 #define BOARD_LED               GPIO_NUM_23   /* active high */
+
+#elif CONFIG_IDF_TARGET_ESP32C5
+
+/* ESP32-C5 devkit (ESP32-C5HF4 board: 3V3, IO1-IO10, RX = IO12, TX = IO11, IO15) with the
+ * BNO085 breakout (docs/sensor-wiring.md, PLAN.md C40). Avoided: strapping IO2 (also the
+ * crystal selection), IO3, IO7, IO27, IO28; USB-Serial-JTAG IO13 (D-) / IO14 (D+); UART0 TX
+ * IO11 (console output); IO0/IO1 would take a 32 kHz crystal on a PCB (IO1 is MOSI here). The
+ * mesh is on LP GPIOs (IO4/IO5) so that an LP-core check stays possible (battery variant). */
+#define BOARD_BNO_SCK           GPIO_NUM_6    /* SPI2 IO_MUX CLK -> BNO pin 19 H_SCL/SCK       */
+#define BOARD_BNO_MOSI          GPIO_NUM_1    /* -> BNO pin 17 SA0/H_MOSI                      */
+#define BOARD_BNO_MISO          GPIO_NUM_8    /* <- BNO pin 20 H_SDA/H_MISO                    */
+#define BOARD_BNO_CS            GPIO_NUM_10   /* SPI2 IO_MUX CS -> BNO pin 18 H_CSN            */
+#define BOARD_BNO_INT           GPIO_NUM_9    /* <- BNO pin 14 H_INTN (active low)             */
+#if defined(CONFIG_PANICOR_DEVKIT_BNO_RST_GPIO) && CONFIG_PANICOR_DEVKIT_BNO_RST_GPIO >= 0
+#define BOARD_BNO_RST           ((gpio_num_t)CONFIG_PANICOR_DEVKIT_BNO_RST_GPIO) /* IO15 */
+#else
+#define BOARD_BNO_RST           GPIO_NUM_NC
+#endif
+/* IO12 is UART0 RX: the console takes no input on this board (IO11 TX still logs). */
+#define BOARD_BNO_WAKE          GPIO_NUM_12   /* -> BNO pin 6 PS0/WAKE (high at reset)         */
+#define BOARD_BNO_BOOTN         GPIO_NUM_NC   /* breakout pulls BOOTN up                       */
+/* No status LED: no free pin on this board (BOARD_LED undefined). */
+#define BOARD_HAS_MESH          1             /* devkit: a wire from IO4 to IO5                */
+#define BOARD_MESH_OUT          GPIO_NUM_4
+#define BOARD_MESH_IN           GPIO_NUM_5
+#if defined(CONFIG_PANICOR_SWITCH_GPIO) && CONFIG_PANICOR_SWITCH_GPIO >= 0
+#if defined(CONFIG_PANICOR_DEVKIT_BNO_RST_GPIO) && CONFIG_PANICOR_DEVKIT_BNO_RST_GPIO == CONFIG_PANICOR_SWITCH_GPIO
+#error "CONFIG_PANICOR_SWITCH_GPIO is the BNO085 NRST GPIO"
+#endif
+#define BOARD_HAS_SWITCH        1
+#define BOARD_SWITCH            ((gpio_num_t)CONFIG_PANICOR_SWITCH_GPIO)
+#endif
 
 #else /* ESP32-H2 */
 

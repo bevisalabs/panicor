@@ -33,7 +33,11 @@ static const char *TAG = "panicor";
 
 static void led(bool on)
 {
+#ifdef BOARD_LED
     gpio_set_level(BOARD_LED, on);
+#else
+    (void)on;
+#endif
 }
 
 static esp_err_t send_ack(uint8_t version, uint8_t mode, uint8_t status)
@@ -178,8 +182,10 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_brownout_register_callback(on_brownout));
 #endif
     ESP_LOGI(TAG, "starting");
+#ifdef BOARD_LED
     gpio_config_t io = {.pin_bit_mask = 1ULL << BOARD_LED, .mode = GPIO_MODE_OUTPUT};
     gpio_config(&io);
+#endif
     led(false);
 
     ESP_ERROR_CHECK(rng_init());
