@@ -4,10 +4,16 @@ Open points that are not security findings (those are in `TODO-SEC.md`) and not 
 step in `PLAN.md`.
 
 
-- **On the ESP32-C5: replace option B** (PLAN.md C32): read the eFuse key's public key with
-  `psa_export_public_key` (`SOC_ECDSA_SUPPORT_EXPORT_PUBKEY`) and drop `ks_adopt_public_key`,
-  PROV SET_PUBKEY and status 6; certificates can then use mbedTLS's issuer path directly
-  (`mbedtls_pk_wrap_psa` works when the public key is exportable).
+- **Option B only for the H2** (PLAN.md C32, C40): the C5 exports the eFuse key's public key
+  (done 2026-12-03, `keystore_ecdsa.c`). PROV SET_PUBKEY / status 6 and `--ik-public` stay for
+  the H2 boards; certificates could use mbedTLS's issuer path directly on the C5
+  (`mbedtls_pk_wrap_psa`).
+- **C5 release boards: burn the anti-DPA / constant-time eFuses before the first secure boot**
+  (2026-12-03): on the C5 devkit the first Secure Boot + flash encryption boot write-protected
+  ECC_FORCE_CONST_TIME, SEC_DPA_LEVEL, XTS_DPA_PSEUDO_LEVEL, XTS_DPA_CLK_ENABLE and
+  SECURE_BOOT_SHA384_EN in their off state (same WR_DIS bit as KEY_PURPOSE_1/2). The C5 has no
+  power-glitch eFuse. `panicor-provision prepare` and panicorctl's release flow know only the
+  H2 so far (chip check, bootloader at 0x0; the C5 bootloader is at 0x2000).
 - **Release lockdown on the C5: decide the power-glitch detector first** (2026-11-30): on the H2,
   write-protecting DIS_ICACHE (as ESP-IDF's release switch does) froze its whole WR_DIS group,
   POWERGLITCH_EN included. List every member of a write-protection group before burning it;

@@ -5,7 +5,8 @@ Pin numbers are BNO085 LGA-28 pins; sources are in `hardware/research.md` sectio
 firmware side is `firmware/components/bno08x` and `firmware/main/sensor.c`; the pin map is
 `firmware/main/board.h`.
 
-SoC: ESP32-H2 (PCB: ESP32-H2-MINI-1-H4S; devkit: ESP32-H2FH4S board). The ESP32-C6 fallback
+SoC: ESP32-C5 (devkit: ESP32-C5HF4 board) or ESP32-H2 (PCB: ESP32-H2-MINI-1-H4S; devkit:
+ESP32-H2FH4S board). The ESP32-C6 fallback
 uses other GPIOs, see the end of this document.
 
 ## Interface choice: SPI
@@ -193,6 +194,37 @@ Notes:
 - With the eFuse ECDSA backend, the first enrolment burns the device key
   (`enroll --burn-ecdsa-key`, `docs/hardening.md`). For work that does not need it, build
   the software-key variant (`sdkconfig.defaults.swkey`).
+
+## Devkit setup: ESP32-C5
+
+ESP32-C5HF4 board (pins 5V, GND, 3V3, IO1–IO10, RX = IO12, TX = IO11, IO15) plus the same
+BNO085 breakout (PLAN.md C40, `board.h` C5 block). The C5 has the eFuse ECDSA key like the H2,
+and it can read the public key back from the hardware.
+
+| Breakout | C5 board | Note |
+|---|---|---|
+| VIN / 3V3 | 3V3 | not 5V |
+| GND | GND | |
+| SCL / SCK | IO6 | SPI2 IO_MUX CLK |
+| DI / SA0 / MOSI | IO1 | |
+| SDA / MISO | IO8 | |
+| CS | IO10 | SPI2 IO_MUX CS |
+| INT | IO9 | |
+| RST | IO15 | `CONFIG_PANICOR_DEVKIT_BNO_RST_GPIO=15` (sdkconfig.defaults.devkit-c5) |
+| P0 / PS0 / WAKE | RX (IO12) | the console takes no input |
+| P1 / PS1 | 3V3 | or the breakout's PS1 solder jumper |
+| BT / BOOTN | not connected | |
+| (tamper mesh) | IO4 – IO5 | **a wire between the two pins** (LP GPIOs, for an LP-core check later) |
+| (console) | TX (IO11) | optional, USB-serial adapter |
+
+Kept free: strapping IO2 (also selects the crystal frequency), IO3, IO7 (and IO27/IO28, not on
+the board); IO13/IO14 (USB D−/D+). No status LED (no free pin).
+```
+idf.py -B build-devkit-c5 -D IDF_TARGET=esp32c5 -D SDKCONFIG=build-devkit-c5/sdkconfig \
+       -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.swkey;sdkconfig.defaults.devkit-c5" build
+```
+Without `sdkconfig.defaults.swkey` the build uses the eFuse key (`enroll --burn-ecdsa-key`).
+The board file names its board: building it for the other chip stops with an error.
 
 ## ESP32-C6 fallback (devkit only)
 

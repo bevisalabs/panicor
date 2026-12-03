@@ -291,6 +291,24 @@ watchdog, no IOMMU active, no Thunderbolt. Kit installed with `install-kit.sh` o
 
 
 
+### ESP32-C5 devkit (PLAN.md C40, 2026-12-03)
+
+ESP32-C5HF4 rev v1.0, 4 MB flash, 48 MHz crystal, USB serial D0:CF:13:E5:D1:28, eFuses
+factory-fresh before; wiring as in `docs/sensor-wiring.md` (C5 devkit). Dev CA
+`~/.local/share/panicor-hw`, records `records-c5`.
+
+| Step | Result |
+|---|---|
+| Software key (`devkit-c5` + `swkey`), erase + flash | INFO: Empty, Software; enrolment with the sensor label; dry-run arming, telemetry ~50 Hz, BNO085 sw 3.2.13 |
+| eFuse key: `enroll --burn-ecdsa-key` | KEY0 = ECDSA_KEY_P256, read- and write-protected; the exported public key matched the generated one |
+| `secure.sh flash-first dev` (Secure Boot v2 RSA + flash encryption dev) | KEY1 SECURE_BOOT_DIGEST0, KEY2 XTS_AES_128_KEY, CRYPT_CNT 1, SECURE_VERSION 1, DIS_DIRECT_BOOT, SPI_DOWNLOAD_MSPI_DIS. **Also write-protected (off): ECC_FORCE_CONST_TIME, SEC_DPA_LEVEL, XTS_DPA_PSEUDO_LEVEL, XTS_DPA_CLK_ENABLE, SECURE_BOOT_SHA384_EN** (TODO.md) |
+| After the NVS erase | state Key without the host's help (public key from the ECDSA peripheral); re-enrolment kept the identity 92e0ad8cbbed2ef4 |
+| Session | TLS 1.3 with the eFuse key, flags secure-boot, efuse-identity; dry-run arming, telemetry |
+| Signed update over the link (`secure.sh update dev`) | 9936e18 installed, confirmed, boot 1, self-check ok |
+
+Not tested on the C5 yet: the motion trigger by hand, the tamper wire, brownout sleep, a
+bootloader update.
+
 ## 5. Release hardening (irreversible: production device)
 
 Follow `docs/hardening.md` "Procedure". Then:

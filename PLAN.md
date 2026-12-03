@@ -1571,7 +1571,7 @@ flowchart LR
        from git; `PANICOR_COMMIT` overrides it), so an installed build can be told apart from an older 0.1.0.
   - Then: the same TUI design for kira's control: done 2026-12-01 in go-tui-slim `feat/panicor-design` (panel frame) and kira `feat/control-design` (kira PLAN.md).
 
-- [ ] C40. **Firmware on the ESP32-C5 devkit** (requested 2026-12-03; plan, then flash: first
+- [x] C40. **Firmware on the ESP32-C5 devkit** (requested 2026-12-03; plan, then flash: first
   without eFuses, then with the eFuse device key)
   - Goal: the firmware builds for `esp32c5` and runs on the new devkit with the BNO085
     breakout; first with the software key (nothing burnt, erase-flash undoes everything),
@@ -1586,24 +1586,24 @@ flowchart LR
     INT IO9, NRST IO15, PS0/WAKE RX (IO12), PS1 3V3, mesh = wire IO4-IO5, console TX (IO11).
     Free on purpose: IO2, IO3, IO7 (strapping; IO2 also selects the crystal), IO13/IO14 (USB).
   - Steps:
-    1. [ ] `board.h`: C5 block (pins above, mesh IO4/IO5, NRST GPIO always present, no LED,
+    1. [x] `board.h`: C5 block (pins above, mesh IO4/IO5, NRST GPIO always present, no LED,
        no switch loop). Kconfig: `PANICOR_DEVKIT_BNO_RST_GPIO` / `PANICOR_SWITCH_GPIO` also
        for the C5 (range up to 28).
-    2. [ ] `sdkconfig.defaults.c5`: target esp32c5, NRST GPIO 15, no switch loop, no eFuse
+    2. [x] `sdkconfig.defaults.devkit-c5` (was .c5): target esp32c5, NRST GPIO 15, no switch loop, no eFuse
        tamper marker (devkit). Radios stay off (no Wi-Fi/BT/802.15.4 init).
-    3. [ ] `keystore_ecdsa.c`: on chips with `SOC_ECDSA_SUPPORT_EXPORT_PUBKEY` the public key
+    3. [x] `keystore_ecdsa.c`: on chips with `SOC_ECDSA_SUPPORT_EXPORT_PUBKEY` the public key
        is exported from the eFuse key (no NVS copy, `ks_adopt_public_key` refuses: the host
        never needs SET_PUBKEY there); the BLOCK9 exclusion only where
        `SOC_EFUSE_BLOCK9_KEY_PURPOSE_QUIRK` is set. The H2 path (option B) stays unchanged
        for the locked H2 devkit; protocol unchanged.
-    4. [ ] Build both targets (H2 build must stay byte-for-byte the same in behaviour; the
+    4. [x] Build both targets (H2 build must stay byte-for-byte the same in behaviour; the
        linux-device interop build unchanged), fix what the C5 compile shows (secinfo eFuse
        fields, usb_link LL calls).
-    5. [ ] Phase 1, no eFuses: build with `sdkconfig.defaults.swkey`, `esptool erase-flash` +
+    5. [x] Phase 1, no eFuses: build with `sdkconfig.defaults.swkey`, `esptool erase-flash` +
        flash, check the console (UART TX via the FTDI), `panicor-provision info`
        (Software, empty), a session with the sensor (SHTP reset, reports), enrol with the dev
        CA `~/.local/share/panicor-hw` into a separate record dir, dry-run arm, move it.
-    6. [ ] Phase 2, eFuses (decided 2026-12-03: device key + Secure Boot v2 + flash
+    6. [x] Phase 2, eFuses (decided 2026-12-03: device key + Secure Boot v2 + flash
        encryption in development mode, as the H2 devkit before its lockdown):
        `secure.sh` for the C5 (chip from the env file, board defaults per chip, one env file
        per board via `PANICOR_ENV`), RSA-3072 dev signing key of `~/.local/share/panicor-hw`.
@@ -1620,12 +1620,19 @@ flowchart LR
           DIS_DIRECT_BOOT, SPI_DOWNLOAD_MSPI_DIS, WR_DIS_RD_DIS.
        c. enrol again (erase-flash cleared NVS; the key is read back from the hardware),
           sessions after a reset, a signed update over the link.
-    7. [ ] Docs: sensor-wiring.md (C5 devkit), hardware-tests.md (C5 results), TODO.md (option
+    7. [x] Docs: sensor-wiring.md (C5 devkit), hardware-tests.md (C5 results), TODO.md (option
        B on the C5 done; dropping SET_PUBKEY from the protocol waits until the H2 is retired).
   - Not in this step: release lockdown (TODO.md: decide the glitch detector first), the C5
     recovery bootloader, the PCB respin, the LP-core mesh check.
   - Decided 2026-12-03: wired as above incl. the IO4-IO5 mesh wire; phase 2 = key + Secure
     Boot + flash encryption (dev); enrol with the dev CA `~/.local/share/panicor-hw`.
+  - Done 2026-12-03 (results: docs/hardware-tests.md). C5 and H2 on equal terms (user,
+    2026-12-03; default C5): `sdkconfig.defaults` names the C5 as the target, the devkit files
+    `devkit-c5` / `devkit-h2` name their board (`PANICOR_BOARD`, the build stops on a
+    mismatch), `secure.sh` needs `PANICOR_CHIP` and keeps builds per chip
+    (`build-secure-<mode>-<c5|h2>`), the bootloader offset comes from the build. Open (TODO.md):
+    anti-DPA / constant-time eFuses before a C5 release board's first secure boot; release flow
+    (`prepare`, panicorctl) for the C5.
 
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
