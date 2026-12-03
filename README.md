@@ -42,16 +42,19 @@ cargo build --release
 cargo test --release
 ```
 
-Firmware (ESP-IDF v5.5, target esp32h2; device key in eFuse):
+Firmware (ESP-IDF v6.1, targets esp32c5 and esp32h2, both with the device key in eFuse;
+without `-D IDF_TARGET` the C5):
 ```
 cd firmware
-idf.py build
+idf.py -B build-c5 -D IDF_TARGET=esp32c5 -D SDKCONFIG=build-c5/sdkconfig build
+idf.py -B build-h2 -D IDF_TARGET=esp32h2 -D SDKCONFIG=build-h2/sdkconfig build
 make -C components/panicor_core/test        # host-run unit tests (ASan/UBSan)
 ```
 Variants:
 ```
-idf.py -B build-swkey -D SDKCONFIG=build-swkey/sdkconfig \
-       -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.swkey" build   # H2, software key
+idf.py -B build-devkit-c5 -D IDF_TARGET=esp32c5 -D SDKCONFIG=build-devkit-c5/sdkconfig \
+       -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.swkey;sdkconfig.defaults.devkit-c5" build
+                                     # devkit with the software key (devkit-h2 for the H2)
 idf.py -B build-c6 -D SDKCONFIG=build-c6/sdkconfig -D IDF_TARGET=esp32c6 build      # ESP32-C6 fallback
 ```
 

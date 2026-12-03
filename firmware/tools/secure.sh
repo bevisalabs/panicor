@@ -27,27 +27,31 @@ env_file="${PANICOR_ENV:-$here/secure.env}"
 # shellcheck source=/dev/null
 . "$env_file"
 : "${PANICOR_SIGNING_KEY:?}" "${PANICOR_PORT:?}" "${PANICOR_SERIAL:?}" "${PANICOR_BOARD:=devkit}"
+# Chip of this board, no default: esp32c5 or esp32h2. Builds and eFuse records per chip
+# (build-secure-<mode>-<c5|h2>, build-secure-state-<c5|h2>).
+case "${PANICOR_CHIP:-}" in esp32c5|esp32h2) sfx="-${PANICOR_CHIP#esp32}" ;; *) echo "set PANICOR_CHIP (esp32c5 or esp32h2) in $env_file"; exit 2 ;; esac
+[ "$PANICOR_CHIP" = esp32h2 ] || [ "$PANICOR_BOARD" = devkit ] || { echo "no $PANICOR_CHIP board other than the devkit yet"; exit 2; }
 idf_export="${IDF_EXPORT:-$HOME/esp/esp-idf-v6.1.1/export.sh}"
 # shellcheck source=/dev/null
 # The ESP-IDF of $idf_export, also when another one is loaded in the calling shell.
 if [ "${IDF_PATH:-}" != "$(dirname "$idf_export")" ]; then
     . "$idf_export" >/dev/null
 fi
-state="$here/build-secure-state"
+state="$here/build-secure-state$sfx"
 mkdir -p "$state"
 
 mode_of() {
     case "${1:-}" in dev|release) echo "$1" ;; *) echo "mode must be dev or release" >&2; exit 2 ;; esac
 }
-build_dir() { echo "$here/build-secure-$1"; }
+build_dir() { echo "$here/build-secure-$1$sfx"; }
 defaults() {
     local d="sdkconfig.defaults"
     case "$1" in
     dev) d="$d;sdkconfig.defaults.secure-dev" ;;
     release) d="$d;sdkconfig.defaults.release" ;;
     esac
-    # board last: it overrides the mode (devkit: no eFuse tamper marker)
-    [ "$PANICOR_BOARD" = devkit ] && d="$d;sdkconfig.defaults.devkit"
+    # board last: it overrides the mode (devkits: no eFuse tamper marker)
+    [ "$PANICOR_BOARD" = devkit ] && d="$d;sdkconfig.defaults.devkit$sfx"
     # diagnosis builds, e.g. PANICOR_EXTRA_DEFAULTS=sdkconfig.defaults.usbdiag (last: wins)
     [ -n "${PANICOR_EXTRA_DEFAULTS:-}" ] && d="$d;$PANICOR_EXTRA_DEFAULTS"
     echo "$d"
@@ -111,7 +115,7 @@ build)
     # another ESP-IDF keeps building with that one (the bootloader sub-project too).
     rm -rf "$b"
     "$here/tools/check-log-side-effects.sh"
-    (cd "$here" && idf.py -B "$b" -D SDKCONFIG="$b/sdkconfig" -D SDKCONFIG_DEFAULTS="$(defaults "$m")" build)
+    (cd "$here" && idf.py -B "$b" -D IDF_TARGET="$PANICOR_CHIP" -D SDKCONFIG="$b/sdkconfig" -D SDKCONFIG_DEFAULTS="$(defaults "$m")" build)
     grep -q '^CONFIG_SECURE_BOOT=y' "$b/sdkconfig" || { echo "not a Secure Boot build"; exit 1; }
     want=$(git -C "$IDF_PATH" describe --tags 2>/dev/null || cat "$IDF_PATH/version.txt")
     for f in "$b/bootloader/bootloader.bin" "$b/panicor.bin"; do
@@ -161,13 +165,14 @@ flash-first)
     [ "$(field "$s" SECURE_BOOT_EN)" = False ] || { echo "Secure Boot is already enabled on this chip: use 'update'"; exit 1; }
     [ "$(field "$s" SPI_BOOT_CRYPT_CNT)" = Disable ] || { echo "flash encryption is already on: use 'update'"; exit 1; }
     pt=$(sed -n 's/^CONFIG_PARTITION_TABLE_OFFSET=//p' "$b/sdkconfig")
+    bl=$(sed -n 's/^CONFIG_BOOTLOADER_OFFSET_IN_FLASH=//p' "$b/sdkconfig") # H2 0x0, C5 0x2000
     what="the first boot burns SECURE_BOOT_EN, the Secure Boot key digest of $PANICOR_SIGNING_KEY into the first free key block, a new flash encryption key (read-protected) into the next free key block, and SPI_BOOT_CRYPT_CNT=1 (development mode). JTAG, the other digest slots and the plaintext ROM download mode stay."
-    echo "Flash erase-flash + bootloader (0x0), partition table ($pt), app (ota_0) to the chip with serial $PANICOR_SERIAL."
+    echo "Flash erase-flash + bootloader ($bl), partition table ($pt), app (ota_0) to the chip with serial $PANICOR_SERIAL."
     echo "The device must be re-enrolled afterwards (new NVS layout)."
     confirm_burn "$what"
-    esptool --chip esp32h2 --port "$PANICOR_PORT" erase-flash
-    esptool --chip esp32h2 --port "$PANICOR_PORT" --after hard-reset write-flash \
-        0x0 "$b/signed/bootloader.bin" "$pt" "$b/partition_table/partition-table.bin" \
+    esptool --chip "$PANICOR_CHIP" --port "$PANICOR_PORT" erase-flash
+    esptool --chip "$PANICOR_CHIP" --port "$PANICOR_PORT" --after hard-reset write-flash \
+        "$bl" "$b/signed/bootloader.bin" "$pt" "$b/partition_table/partition-table.bin" \
         0x20000 "$b/signed/panicor.bin"
     echo "first boot running (encrypting the flash in place; do not unplug) ..."
     sleep 20
@@ -203,9 +208,10 @@ export)
         [ -f "$b/$f" ] || { echo "missing $b/$f (secure.sh build release)"; exit 1; }
     done
     pt=$(sed -n 's/^CONFIG_PARTITION_TABLE_OFFSET=//p' "$b/sdkconfig")
+    bl=$(sed -n 's/^CONFIG_BOOTLOADER_OFFSET_IN_FLASH=//p' "$b/sdkconfig")
     mkdir -p "$out"
     cp "$b/bootloader/bootloader.bin" "$b/partition_table/partition-table.bin" "$b/panicor.bin" "$out/"
-    printf '# panicor release image set (unsigned; panicor-provision prepare signs it with the host keys)\n0x0 bootloader.bin\n%s partition-table.bin\n0x20000 panicor.bin\n' "$pt" >"$out/flash.txt"
+    printf '# panicor release image set (unsigned; panicor-provision prepare signs it with the host keys)\n%s bootloader.bin\n%s partition-table.bin\n0x20000 panicor.bin\n' "$bl" "$pt" >"$out/flash.txt"
     (cd "$out" && sha256sum bootloader.bin partition-table.bin panicor.bin >SHA256SUMS)
     echo "image set in $out:"; cat "$out/flash.txt"
     ;;

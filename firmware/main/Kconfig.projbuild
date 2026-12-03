@@ -1,5 +1,12 @@
 menu "panicor"
 
+    config PANICOR_BOARD
+        string "Board (devkit-c5, devkit-h2; empty: the PCB)"
+        default ""
+        help
+            Set by sdkconfig.defaults.devkit-c5 / -h2. The build stops when the board does not
+            match the target chip (-D IDF_TARGET).
+
     choice PANICOR_KEYSTORE
         prompt "Device key storage"
         default PANICOR_KEYSTORE_EFUSE_ECDSA if SOC_ECDSA_SUPPORTED
@@ -8,7 +15,7 @@ menu "panicor"
             Where the device's P-256 identity key lives.
 
         config PANICOR_KEYSTORE_EFUSE_ECDSA
-            bool "eFuse key block, ECDSA peripheral (ESP32-H2, production)"
+            bool "eFuse key block, ECDSA peripheral (ESP32-C5, ESP32-H2)"
             depends on SOC_ECDSA_SUPPORTED
             select MBEDTLS_HARDWARE_ECDSA_SIGN
             help

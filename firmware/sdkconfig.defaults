@@ -1,6 +1,8 @@
 # panicor firmware defaults (development). Release hardening: sdkconfig.defaults.release
-# Target: ESP32-H2 (production). Fallback: idf.py set-target esp32c6 (software key).
-CONFIG_IDF_TARGET="esp32h2"
+# Chips: ESP32-C5 and ESP32-H2 (both with the eFuse ECDSA device key); choose one per build
+# with -D IDF_TARGET=esp32c5|esp32h2 (only this file may name a target: CMake takes the first
+# one it finds). Without a choice: the C5. ESP32-C6 (software key only): -D IDF_TARGET=esp32c6.
+CONFIG_IDF_TARGET="esp32c5"
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"

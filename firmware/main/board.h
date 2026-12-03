@@ -2,7 +2,7 @@
  * Pin assignment. One header for the PCB (hardware/gen/design.py), the devkit wiring
  * (docs/sensor-wiring.md) and the firmware.
  *
- * ESP32-H2 (production, PCB with ESP32-H2-MINI-1, devkit with ESP32-H2FH4S):
+ * ESP32-H2 (PCB with ESP32-H2-MINI-1, devkit with ESP32-H2FH4S): the last block.
  *   Avoided: strapping GPIO8, GPIO9, GPIO25; JTAG GPIO2/GPIO3; USB-Serial-JTAG GPIO26 (D-) /
  *   GPIO27 (D+); UART0 TX GPIO24 (console output); GPIO15-GPIO21 (in-package flash).
  *   GPIO13/GPIO14 (XTAL_32K, no 32 kHz crystal fitted) carry the tamper mesh.

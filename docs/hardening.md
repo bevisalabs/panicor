@@ -103,8 +103,8 @@ the eFuse key (`PLAN.md` C0b) before re-enrolment.
 | `NVS_ENCRYPTION` with `NVS_SEC_KEY_PROTECT_USING_FLASH_ENC` | provisioning data (certificates, host pin, committed flag, public key) encrypted with keys in the `nvs_keys` partition |
 | `SECURE_DISABLE_ROM_DL_MODE` | ROM download mode permanently off (C30): no RAM loading, no flash access, no eFuse access, also no read-only check. Burnt on the first boot; the firmware reports the burnt eFuses in INFO instead (C30b) |
 | `BOOTLOADER_APP_ANTI_ROLLBACK`, secure version 1 | as in the development configuration (one numbering for all boards) |
-| `PANICOR_TAMPER_EFUSE_MARKER` on, except on devkits | `sdkconfig.defaults.devkit` comes last and switches it off: the devkit "mesh" is a GPIO13–GPIO14 wire, a loose wire would mark the die for good |
-| `PANICOR_KEYSTORE_EFUSE_ECDSA` (default on the H2) → `MBEDTLS_HARDWARE_ECDSA_SIGN` | TLS signs through the eFuse key; also in development builds |
+| `PANICOR_TAMPER_EFUSE_MARKER` on, except on devkits | `sdkconfig.defaults.devkit-c5` / `-h2` come last and switch it off: the devkit "mesh" is a jumper wire (C5 IO4–IO5, H2 GPIO13–GPIO14), a loose wire would mark the die for good |
+| `PANICOR_KEYSTORE_EFUSE_ECDSA` (default on the C5 and the H2) → `MBEDTLS_HARDWARE_ECDSA_SIGN` | TLS signs through the eFuse key; also in development builds |
 | `ESP_SYSTEM_PANIC_SILENT_REBOOT`, log level WARN | less information on the UART pins |
 
 After the release image is flashed and booted once, the firmware can no longer be replaced

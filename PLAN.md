@@ -1607,12 +1607,19 @@ flowchart LR
        encryption in development mode, as the H2 devkit before its lockdown):
        `secure.sh` for the C5 (chip from the env file, board defaults per chip, one env file
        per board via `PANICOR_ENV`), RSA-3072 dev signing key of `~/.local/share/panicor-hw`.
-       a. eFuse-backend build signed, `secure.sh flash-first dev`: the first boot burns
-          SECURE_BOOT_EN, the key digest, the flash encryption key, SPI_BOOT_CRYPT_CNT=1
-          (list every write-protection group before, TODO.md lesson).
-       b. enrol with `--burn-ecdsa-key` (one more key block, purpose ECDSA_KEY,
-          read-protected); check the exported public key matches the certificate; sessions
-          after a reset; a signed update over the link.
+       Order (ESP-IDF 6.1.1 `esp32c5/*_secure_features.c`): the first secure boot burns
+       WR_DIS_RD_DIS, after which no read-protected key block can be added, so the device
+       key comes first (as on the H2). The WR_DIS group of DIS_ICACHE (JTAG, DIS_USB_JTAG,
+       DIS_DOWNLOAD_MANUAL_ENCRYPT, ...) stays writable: SECURE_BOOT_ALLOW_JTAG selects
+       SECURE_FLASH_SKIP_WRITE_PROTECTION_CACHE, so a later release lockdown stays possible.
+       The C5 has no power-glitch eFuse.
+       a. plain eFuse-backend build, erase-flash + flash, enrol with `--burn-ecdsa-key` (KEY0,
+          purpose ECDSA_KEY, read-protected); the exported public key matches the certificate.
+       b. eFuse-backend Secure Boot build signed, `secure.sh flash-first dev`: the first boot
+          burns SECURE_BOOT_EN, the key digest, the flash encryption key, SPI_BOOT_CRYPT_CNT=1,
+          DIS_DIRECT_BOOT, SPI_DOWNLOAD_MSPI_DIS, WR_DIS_RD_DIS.
+       c. enrol again (erase-flash cleared NVS; the key is read back from the hardware),
+          sessions after a reset, a signed update over the link.
     7. [ ] Docs: sensor-wiring.md (C5 devkit), hardware-tests.md (C5 results), TODO.md (option
        B on the C5 done; dropping SET_PUBKEY from the protocol waits until the H2 is retired).
   - Not in this step: release lockdown (TODO.md: decide the glitch detector first), the C5

@@ -27,12 +27,12 @@ static struct {
     uint32_t written;
     uint32_t secure_version; /* bootloader update: the bootloader version */
     bool bootloader;
-    const esp_partition_t *primary; /* bootloader update: the bootloader at offset 0 */
+    const esp_partition_t *primary; /* bootloader update: the primary bootloader (H2 0x0, C5 0x2000) */
     uint8_t sha256[32];
     psa_hash_operation_t sha;
 } s;
 
-/* The bootloader region (offset 0 up to the partition table) as a partition. */
+/* The bootloader region (ESP_PRIMARY_BOOTLOADER_OFFSET up to the partition table) as a partition. */
 static const esp_partition_t *primary_bootloader(void)
 {
     const esp_partition_t *p =
@@ -172,7 +172,7 @@ static bool region_matches(const esp_partition_t *p, uint32_t len, const uint8_t
     return ok;
 }
 
-/* The checked bootloader in the staging slot goes over offset 0. A power loss during the
+/* The checked bootloader in the staging slot goes over the primary bootloader. A power loss during the
  * copy (about half a second) leaves no bootable bootloader: the H2 has no recovery
  * bootloader in ROM (PLAN.md C30c, risk accepted). Read back and copied a second time once if
  * the read-back differs. */

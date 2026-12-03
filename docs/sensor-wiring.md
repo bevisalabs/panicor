@@ -149,7 +149,7 @@ The breakout must expose these pins:
 | DI / SA0 / MOSI | GPIO5 | |
 | CS | GPIO4 | 10 kΩ to 3V3 if the breakout has none (idle high while the H2 boots) |
 | INT | GPIO10 | |
-| RST | GPIO11 | devkit only, build with `sdkconfig.defaults.devkit` (see below); the PCB has NRST on EN |
+| RST | GPIO11 | devkit only, build with `sdkconfig.defaults.devkit-h2` (see below); the PCB has NRST on EN |
 | P0 / PS0 / WAKE | GPIO23 | add 10 kΩ to 3V3 if the breakout has none |
 | P1 / PS1 | 3V3 | or close the breakout's PS1 solder jumper |
 | BT / BOOTN | not connected | breakouts pull it up |
@@ -169,8 +169,8 @@ the ESP32 drives WAKE, so the sensor starts in UART mode and never asserts INT f
 the pull-down. Wire RST to GPIO11 and build with the devkit defaults: the firmware then drives
 PS0 high and pulses NRST itself, and holds NRST low between sessions.
 ```
-idf.py -B build-devkit -D SDKCONFIG=build-devkit/sdkconfig \
-       -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.swkey;sdkconfig.defaults.devkit" build
+idf.py -B build-devkit-h2 -D IDF_TARGET=esp32h2 -D SDKCONFIG=build-devkit-h2/sdkconfig \
+       -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.swkey;sdkconfig.defaults.devkit-h2" build
 ```
 With the reset line, CS and PS0 need no pull-ups either. This differs from the PCB on purpose
 (PCB: NRST on EN, R8 pull-up on PS0); `board.h` keeps the PCB map unless the option is set.

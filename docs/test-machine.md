@@ -129,7 +129,7 @@ Record the results in `hardware-tests.md` (sections 1.5 and 1.7; one row per tes
 1. **Build and sign on the development machine** (the signing keys stay there):
    ```
    firmware/tools/secure.sh build release && firmware/tools/secure.sh sign release
-   scp firmware/build-secure-release/signed/panicor.bin root@TESTMACHINE:/root/
+   scp firmware/build-secure-release-h2/signed/panicor.bin root@TESTMACHINE:/root/
    ```
 2. **Install on the test machine:** `sudo panicorctl` → Device → *Update the dongle's firmware*, image `/root/panicor.bin`. panicord is stopped meanwhile and started again afterwards.
 
