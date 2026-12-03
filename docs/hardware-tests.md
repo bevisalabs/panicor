@@ -310,7 +310,9 @@ factory-fresh before; wiring as in `docs/sensor-wiring.md` (C5 devkit). Dev CA
 | Tamper wire IO4–IO5 pulled while armed (motion limited to a 60° tilt) | SENSOR_FAULT "tamper" → trigger, exit 3; flag kept in NVS (tamper counter 1), the next arming is refused ("device reports tampering") and triggers; no eFuse marker (devkit build) |
 | Back to service | wire back, `esptool erase-region --force` of nvs (0x11000, 24 KB) and nvs_keys (0x17000, 4 KB) only (esptool refuses region erases on Secure Boot chips without `--force`), re-enrolment: same identity, tamper 0 |
 
-Not tested on the C5 yet: brownout sleep, a bootloader update.
+| Signed app update with brownout sleep (`PANICOR_EXTRA_DEFAULTS=sdkconfig.defaults.brownout`, detector level 4 = 2.92 V per ESP-IDF's estimate; the C5 counts its levels the other way round from the H2) | 1b9fee1 installed and confirmed |
+| Bootloader update over the link (`secure.sh update-bootloader dev`, version 2 → 2, signed) | copied, read back, the ROM's Secure Boot check accepted it at the next boot (console: bootloader compiled 23:44:50), boot 2, self-check ok |
+| Warm reboots of the test machine (ThinkPad, C35), C5 on its USB, console on the FTDI of the development machine | 4/4 the same: the brownout interrupt fires (`brownout: deep sleep...` starts), then within the same millisecond the chip resets with `rst:0x19 (RTC_PWR_GLITCH)`, `boot:0x3e (SPI_FAST_FLASH_BOOT)`: one reset, straps read right, **no ROM loop**, the app and the mesh check start, the dongle enumerates after every reboot. The deep sleep is never reached on the C5 (the dip falls below the power-glitch reset first); unlike the H2 the C5 needs no deep sleep to survive the dip |
 
 ## 5. Release hardening (irreversible: production device)
 
