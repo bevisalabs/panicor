@@ -1834,7 +1834,38 @@ flowchart LR
     6. [ ] Docs: c5-release.md (sequence, write-protection groups), hardening.md.
   - Every step that burns eFuses: listed first, tested on the second devkit
     (D0:CF:13:E5:12:24) where possible, only with the user's go.
-  - Then: ESP-TEE evaluation (C41 e).
+  - Then: ESP-TEE (C46).
+
+- [ ] C46. **ESP-TEE: keys and attestation in the trusted execution environment** (requested
+  2026-12-04, after C45)
+  - Goal: a software attack on the running app (a bug in TLS, USB link or protocol code)
+    cannot take any key away: the epoch key (EK) and optionally the identity key live in the
+    TEE's secure storage and are used only through it; attestation tokens let the host check
+    which firmware runs. Physical attacks (Secure Boot glitching, eFuse readout) are out of
+    scope as before.
+  - Facts (ESP-IDF 6.1 docs/code, 2026-12-04): TEE 1.1.x; secure storage (P-256/P-384, AES)
+    encrypted with keys from an HMAC_UP eFuse block (release) or a built-in key (development);
+    mbedTLS signs through it (`MBEDTLS_TEE_SEC_STG_ECDSA_SIGN`); attestation tokens (EAT);
+    TEE updates with rollback; partitions `tee_0` (>= 192 KB), `secure_storage` (64 KB), for
+    updates `tee_1` + `tee_otadata`; ~52 KB RAM. On the C5 the default APM configuration leaves
+    the ECDSA peripheral (our eFuse IK) reachable from the app; the attestation PSA
+    certification ID is a placeholder for the C5.
+  - Decided 2026-12-04 (user): the frozen update mode may be extended for TEE images. Rule
+    kept as far as possible: new messages or stages only, the existing update messages and
+    their golden vectors unchanged (older dongles and hosts keep working).
+  - Steps:
+    1. [ ] Partition layout with the TEE (app slots shrink from 1.75 MB; the app is ~530 KB),
+       TEE memory sizes; build with `SECURE_ENABLE_TEE`, secure storage in development mode.
+    2. [ ] EK in the TEE: generated per epoch in secure storage, TLS signs through it; the
+       epoch-key challenge answered through it. IK: decide between staying in the eFuse ECDSA
+       block (shielded by our own APM configuration) or moving into the TEE storage.
+    3. [ ] Attestation: a protocol message (session mode, version bump) with the TEE token;
+       the host checks the firmware hashes against what it installed.
+    4. [ ] TEE updates: an extension of the update mode (new stage/messages, existing vectors
+       unchanged), signed TEE images, rollback, never older (as C44).
+    5. [ ] Release: the HMAC_UP key block (generated on the chip in the key stage, never on the
+       host), `prepare` and c5-release.md; tests on the second devkit (development mode first,
+       nothing burnt), then on a v1.2 board.
 
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch

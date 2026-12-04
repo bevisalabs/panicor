@@ -84,6 +84,8 @@ When the user requests a programming task, **do not start coding immediately.**
   the wire protocol may change whenever there is a good reason (bump the protocol version and
   follow the protocol-change rule below). Not affected: what is explicitly frozen, i.e. the
   update mode (HELLO version 1 mode 3, its messages and golden vectors), which must never change.
+  Exception (user, 2026-12-04, PLAN.md C46): it may be extended for TEE images, by new
+  messages/stages only, the existing messages and golden vectors unchanged.
 - One chip: ESP32-C5 (ESP32-H2 support dropped, PLAN.md C42). One ESP-IDF state: the pinned
   release/v6.1 commit in `firmware/idf-version`; builds with another ESP-IDF stop.
 
