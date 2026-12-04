@@ -111,5 +111,5 @@ MESH_CELL = MESH_UNIT * MESH_PITCH
 MESH_ROOT = (MX - 0.5, 55.5)
 MESH_TIP_X = MESH_ROOT[0] + 2.5 * MESH_PITCH   # stem tip (lead tracks start here)
 MESH_X0 = X0 + 0.4             # the whole module including the antenna
-MESH_X1 = MODULE_X1 + 0.3      # right of it (under the plug): +3V3 plane on In2
+MESH_X1 = MODULE_X1 + 0.3      # right of it (under the plug): GND plane on In2
 MESH_CLEAR = 0.127 + 0.01

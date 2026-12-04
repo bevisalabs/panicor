@@ -9,9 +9,9 @@ in an eFuse block of the ESP32-C5. Parts: [BOM.md](BOM.md). Sensor binding:
 commit `f37bad2`, branches `h2-module-bottom-bno`, `h2-bare-chip`). Bare-chip alternative:
 [bare-chip-evaluation.md](bare-chip-evaluation.md).
 
-> **Placed, not routed (2026-12-04).** ERC clean, netlist identical to `design.py`, unrouted
-> DRC with schematic parity clean (see "Status"). Routing waits for Freerouting. Nothing has
-> been reviewed by a person or built yet.
+> **Routed (2026-12-04, Freerouting 2.6.0).** ERC clean, netlist identical to `design.py`,
+> DRC with schematic parity clean at all severities, Gerbers produced. Not reviewed by a
+> person or built yet: go through the checklist below before ordering.
 
 ## Module choice
 
@@ -38,7 +38,8 @@ flowchart LR
 ```
 
 Stack-up: F.Cu signals + GND pour, In1.Cu GND plane, In2.Cu tamper mesh (under the whole
-module, antenna included) and +3V3 plane (under the plug), B.Cu signals + GND pour.
+module, antenna included) with a GND fill around the line and GND under the plug, B.Cu
+signals + GND pour. No 3V3 plane: 3V3 is routed (the LDO sits under the antenna).
 
 The module is rotated so that its pin row 16–30 faces the plug: USB D−/D+ run to the plug's
 pads with the ESD chip underneath (bottom, one via per line), and IO8/IO9/IO10 face the
@@ -52,7 +53,7 @@ Tamper mesh: `gen_pcb.py` (add_mesh) draws it after routing, as on the H2 board:
 under the whole module (x 49.45 … 71.2), both ends at module pins 8/9 (IO4 drives, IO5
 reads) via two pre-routed vias inside the pad ring. Each via in the region is a hole in the
 mesh. Before routing (only the two lead vias): 866 of 875 cells, 312 mm², 1040 mm of line;
-the routing vias will take cells away.
+after routing: see "Status".
 
 ## Pin map (for `firmware/main/board.h`)
 
@@ -108,17 +109,41 @@ overwrites them, so either keep editing in KiCad from now on, or change `design.
 
 ## Status
 
-- Schematic and project regenerated (`gen_sch.py`, `gen_pro.py`): 29 board parts, U1 with all
-  65 pins in the symbol. **ERC: 0 errors, 0 warnings.** Netlist check (`check_netlist.py`):
-  117 connected pins, 0 mismatches.
-- Board generated (`gen_pcb.py`, KiCad 10.0.8), unrouted; `panicor.dsn` and `panicor.rules`
-  exported for Freerouting. `check_place.py`: 0 violations. **DRC with schematic parity
-  (unrouted): 0 errors, 0 footprint errors, 47 unconnected pads** (= the routing to do).
-  Warnings: only the two In2 mesh lead stubs (the mesh is drawn after routing) and the two
-  isolated In2 fills (no vias before routing).
-- Straight-line module → BNO lengths: CS 1.6, SCK 1.6, MISO 1.8, MOSI 3.5, INT 6.1, WAKE 6.6 mm.
-- **Still to do:** routing (`route.sh`, needs the Freerouting jar), then `fab.sh` without
-  `--preview`, the review checklist, and the routed numbers here (lengths, vias, mesh cells).
+- Schematic: ERC 0 errors, 0 warnings; netlist (`check_netlist.py`) 117 connected pins, 0
+  mismatches. 29 board parts.
+- Board: 29.5 × 16.0 mm, 4 layers, **routed with Freerouting 2.6.0** (`route.sh`, 2026-12-04:
+  4 passes, about 25 s; 0 unrouted). In1 (GND plane) and In2 (mesh) carry no routed
+  tracks: both are switched off for Freerouting in `panicor.rules`.
+  - DRC with schematic parity, all severities: **0 violations, 0 unconnected, 0 footprint
+    errors**.
+  - 34 vias (0.6/0.3 mm), 27 of them under the module (holes in the mesh).
+  - Tracks 0.15 mm (two segments necked to 0.112 mm at fine pads), power included: about
+    0.1 A total without radio. VBUS 30 mm, 3V3 70 mm.
+  - BNO085 lines: MISO 2.5, SCK 3.0, MOSI 4.9, INT 6.5, WAKE 7.2, CS 7.8 mm, one via each;
+    32 kHz crystal pre-routed (XI 4.0, XO 6.3 mm, no vias). EN (BNO NRST) 16.8 mm, 2 vias.
+  - USB D− 9.2 mm, D+ 12.8 mm, one via each (full speed: the mismatch does not matter).
+- Tamper mesh (In2, after routing): **755 of 875 cells, 272 mm², line 907 mm**, single line
+  IO4 → IO5. Coverage (points within 0.3 mm of the line): 90.7 % of the module region,
+  85 % under the BNO085 (the gaps are the bus vias around it), 98 % under the 32 kHz crystal.
+- Fabrication outputs (`fab.sh`, not in git): `hardware/fab/panicor-gerber-jlcpcb.zip`
+  (Gerbers F/In1/In2/B, masks, paste, silk, edge, PTH/NPTH drill), `panicor-bom.csv`,
+  `panicor-cpl.csv`, `panicor-schematic.pdf`, `panicor-assembly-top.pdf`,
+  `panicor-assembly-bottom.pdf`, `erc.rpt`, `drc.rpt`.
+- Rerouting gives a different result each run; rerun `route.sh` and `fab.sh` after any change.
+
+## Fabrication data (for the order)
+
+| Item | Value |
+|---|---|
+| Layers | 4: F.Cu signals + GND pour; In1.Cu GND plane; In2.Cu tamper mesh line + GND; B.Cu signals + GND pour |
+| Thickness | 1.6 mm (check against the plug's drawing: CNC Tech 1001-011-01101) |
+| Board | 29.5 × 16.0 mm, rounded tip corners (0.8 mm); the plug overhangs the +x edge |
+| Vias | 0.6 mm pad / 0.3 mm drill, through only, **tented** |
+| Track / space | min 0.1 mm / 0.127 mm (mostly 0.15 mm tracks); mesh 0.15 mm line, 0.15 mm gap on In2 |
+| Copper to edge | ≥ 0.3 mm |
+| Holes | plug: 2 NPTH 1.1 mm, 2 plated slots 2.5 × 0.9 mm (shield tabs) |
+| Finish | ENIG (flat pads for the two LGAs/QFN-like module) |
+| Assembly | both sides; stencils for top and bottom |
 
 ## Build the board files
 

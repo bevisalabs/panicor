@@ -77,11 +77,11 @@ def zone_outline(z, pts):
         o.Append(mm(x), mm(y))
 
 
-# 4-layer stack-up: F.Cu signals + GND pour, In1.Cu solid GND plane (no tracks), In2.Cu +3V3
-# plane that may also carry signal tracks, B.Cu signals + GND pour.
-# In2.Cu carries the tamper mesh under the module and the BNO085 (x < MESH_X1) and a +3V3
-# plane only right of it (LDO, ESD, plug). (layer, net, rect or None = whole board)
-PLANES = ((pcbnew.In1_Cu, "GND", None), (pcbnew.In2_Cu, "+3V3", "MESH_RIGHT")) if COPPER_LAYERS == 4 else ()
+# 4-layer stack-up: F.Cu signals + GND pour, In1.Cu solid GND plane (no tracks), In2.Cu tamper
+# mesh under the whole module (x < MESH_X1) with a GND fill around it, and a GND plane under
+# the plug (right of MESH_X1; the LDO sits under the antenna, so no 3V3 plane is needed
+# there), B.Cu signals + GND pour. (layer, net, rect or None = whole board)
+PLANES = ((pcbnew.In1_Cu, "GND", None), (pcbnew.In2_Cu, "GND", "MESH_RIGHT")) if COPPER_LAYERS == 4 else ()
 COPPER = (pcbnew.F_Cu, pcbnew.In1_Cu, pcbnew.In2_Cu, pcbnew.B_Cu) if COPPER_LAYERS == 4 else (pcbnew.F_Cu, pcbnew.B_Cu)
 
 
@@ -90,9 +90,11 @@ def add_zones(board, nets, outer=True):
     the final board (outer=False for the DSN, so they do not hide routing space)."""
     layers = list(PLANES) + ([(pcbnew.F_Cu, "GND", None), (pcbnew.B_Cu, "GND", None)] if outer else [])
     if outer and COPPER_LAYERS == 4:
-        layers.append((pcbnew.In2_Cu, "GND", "MESH"))   # fills around the tamper mesh line
+        # one In2 GND zone: fills around the tamper mesh line and replaces the plane under
+        # the plug (two touching zones of one net and priority would "intersect" in DRC)
+        layers = [ly for ly in layers if ly[2] != "MESH_RIGHT"] + [(pcbnew.In2_Cu, "GND", "MESH_AND_RIGHT")]
     for layer, netname, area in layers:
-        x0, x1 = {"MESH_RIGHT": (MESH_X1, X1), "MESH": (MESH_X0, MESH_X1)}.get(area, (X0, X1))
+        x0, x1 = {"MESH_RIGHT": (MESH_X1, X1), "MESH_AND_RIGHT": (MESH_X0, X1)}.get(area, (X0, X1))
         poly = [(x0, Y0), (x1, Y0), (x1, Y1), (x0, Y1)]
         z = pcbnew.ZONE(board)
         z.SetLayer(layer)
@@ -278,6 +280,9 @@ def fix_dsn_rules():
 
 
 RULES = os.path.join(HW, "panicor.rules")
+# Layers Freerouting may not put tracks on (vias still pass): In2 = tamper mesh, In1 = the GND
+# plane (it still connects GND pads through vias).
+ROUTER_OFF = ("In1.Cu", "In2.Cu")
 
 
 def write_router_rules():
@@ -286,7 +291,7 @@ def write_router_rules():
     (An autoroute_settings block inside the DSN makes Freerouting drop the netlist.)"""
     names = ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"] if COPPER_LAYERS == 4 else ["F.Cu", "B.Cu"]
     rules = "".join(
-        f"    (layer_rule {name} (active {'off' if name == 'In2.Cu' else 'on'})"
+        f"    (layer_rule {name} (active {'off' if name in ROUTER_OFF else 'on'})"
         f" (preferred_direction {'horizontal' if i % 2 == 0 else 'vertical'})"
         f" (preferred_direction_trace_costs 1.0) (against_preferred_direction_trace_costs 2.0))\n"
         for i, name in enumerate(names))
@@ -476,6 +481,9 @@ def _edge_free(obs, a, b):
 def _rect_free(obs, l, t, r, b):
     if l < MESH_X0 or r > MESH_X1 - 0.2 or t < Y0 + 0.4 or b > Y1 - 0.4:
         return False
+    c = CORNER + EDGE_KEEPOUT   # the rounded tip corners' keep-out boxes (add_edge_keepout)
+    if l < X0 + c and (t < Y0 + c or b > Y1 - c):
+        return False
     for o in obs:
         if o[0] == "c":
             d = _rect_dist(o[1], o[2], l, t, r, b) - o[3]
@@ -652,7 +660,7 @@ def fix_plane_connections(board):
                             done = True
                         x += 0.1
                     y += 0.1
-    for name in (design.GND,) + (("+3V3",) if COPPER_LAYERS == 4 else ()):  # nets with a plane
+    for name in (design.GND,):  # the only net with planes (In1, In2 under the plug)
         net = board.FindNet(name)
         cmn = ClearanceMap(board, net.GetNetCode())
         ends = {}
@@ -661,7 +669,8 @@ def fix_plane_connections(board):
             if t.GetNetCode() != net.GetNetCode():
                 continue
             if t.GetClass() == "PCB_VIA":
-                anchors.append((pcbnew.ToMM(t.GetPosition().x), pcbnew.ToMM(t.GetPosition().y)))
+                anchors.append((pcbnew.ToMM(t.GetPosition().x), pcbnew.ToMM(t.GetPosition().y),
+                                pcbnew.ToMM(t.GetWidth(pcbnew.F_Cu)) / 2))
                 continue
             for e in (t.GetStart(), t.GetEnd()):
                 k = (round(pcbnew.ToMM(e.x), 3), round(pcbnew.ToMM(e.y), 3))
@@ -681,8 +690,8 @@ def fix_plane_connections(board):
                     _, l, tp, r, bt = a
                     anchored |= l - 0.01 <= x <= r + 0.01 and tp - 0.01 <= y <= bt + 0.01
                 else:
-                    anchored |= abs(a[0] - x) < 0.05 and abs(a[1] - y) < 0.05
-            if not anchored and cmn.free(x, y, same_pad_keep=0.0, same_via_pitch=0.0):
+                    anchored |= ((a[0] - x) ** 2 + (a[1] - y) ** 2) ** 0.5 < a[2]   # end inside the via
+            if not anchored and cmn.free(x, y, same_pad_keep=0.0, same_via_pitch=0.55):  # hole spacing
                 cmn.add_via(board, net, x, y)
                 added += 1
     return added
