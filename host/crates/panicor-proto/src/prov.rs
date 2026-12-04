@@ -289,12 +289,17 @@ impl SecurityReport {
             }
         }
         for k in 0..6 {
-            if matches!(self.key_purpose[k], 1 | 4) && self.rd_dis & (1 << k) == 0 {
+            // device key, flash encryption key, TEE storage key
+            if matches!(self.key_purpose[k], 1 | 4 | 8) && self.rd_dis & (1 << k) == 0 {
                 gaps.push(format!("KEY{k} ({}) readable", efuse::purpose_name(self.key_purpose[k])));
             }
         }
         if !self.key_purpose.contains(&4) {
             gaps.push("no flash encryption key".into());
+        }
+        // release boards keep their TEE secure storage under an eFuse key (PLAN.md C46 step 5)
+        if !self.key_purpose.contains(&8) {
+            gaps.push("no TEE storage key (HMAC_UP)".into());
         }
         for block in 1..=10 {
             if let Some((_, true)) = self.rs_errors(block) {
@@ -408,14 +413,21 @@ mod tests {
                 | efuse::WR_DIS_CRYPT_CNT,
             crypt_cnt: 3,
             secure_version: 1,
-            key_purpose: [9, 10, 4, 1, 0, 0],
-            rd_dis: 0b1100,
+            key_purpose: [9, 10, 4, 1, 8, 0],
+            rd_dis: 0b11100,
             app_secure_version: 1,
             rs_err: [0, 0],
             bootloader_version: 1,
         };
         assert_eq!(SecurityReport::decode(&r.encode()), Ok(r));
         assert!(r.release_gaps().is_empty(), "{:?}", r.release_gaps());
+        // the TEE storage key (C46): missing, or readable
+        let mut no_tee = r;
+        no_tee.key_purpose[4] = 0;
+        assert!(no_tee.release_gaps().join(";").contains("no TEE storage key"));
+        no_tee.key_purpose[4] = 8;
+        no_tee.rd_dis = 0b1100;
+        assert!(no_tee.release_gaps().join(";").contains("KEY4 (HMAC_UP) readable"), "{:?}", no_tee.release_gaps());
         // the development devkit of 2026-11-29: KEY2 with one corrected error
         let mut dev = r;
         dev.flags = state_flag::SECURE_BOOT;

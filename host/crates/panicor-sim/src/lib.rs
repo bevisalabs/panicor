@@ -247,8 +247,10 @@ impl Store {
                     | efuse::WR_DIS_CRYPT_CNT,
                 crypt_cnt: 3,
                 secure_version: self.secure_version.min(16) as u8,
-                key_purpose: [9, 10, 4, if self.efuse_backend { 1 } else { 0 }, 0, 0],
-                rd_dis: 0b0100 | if self.efuse_backend { 0b1000 } else { 0 },
+                // the release layout (PLAN.md C46 step 5): device key, TEE storage key from
+                // the key stage, then the digests and the flash encryption key of the first boot
+                key_purpose: [if self.efuse_backend { 1 } else { 0 }, 8, 9, 10, 4, 0],
+                rd_dis: 0b10010 | if self.efuse_backend { 0b1 } else { 0 },
                 app_secure_version: self.secure_version as u16,
                 rs_err: [0, 0],
                 bootloader_version: 1,

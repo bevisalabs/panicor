@@ -31,12 +31,16 @@ fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
 const ARG: &str = r#"arg() { want=$1; shift; while [ $# -gt 0 ]; do [ "$1" = "$want" ] && { echo "$2"; return; }; shift; done; }"#;
 
 fn app_image() -> Vec<u8> {
+    project_image(b"panicor")
+}
+
+fn project_image(project: &[u8]) -> Vec<u8> {
     let mut v = vec![0u8; 4096];
     v[0] = 0xE9;
     v[32..36].copy_from_slice(&0xABCD_5432u32.to_le_bytes());
     v[36..40].copy_from_slice(&1u32.to_le_bytes());
     v[48..53].copy_from_slice(b"1.0.0");
-    v[80..87].copy_from_slice(b"panicor");
+    v[80..80 + project.len()].copy_from_slice(project);
     v
 }
 
@@ -69,6 +73,13 @@ fn image_set(root: &Path, chip_id: u16, min_rev: u16, boot: &str) -> PathBuf {
         fs::write(d.join("panicor.bin"), app_image()).unwrap();
         fs::write(d.join(prepare::MANIFEST), format!("{boot} bootloader.bin\n0x10000 partition-table.bin\n0x20000 panicor.bin\n")).unwrap();
     }
+    // the release set carries the TEE (C46 step 5: tee_0 at 0x20000, the app in ota_0)
+    fs::write(images.join("esp_tee.bin"), project_image(b"esp_tee")).unwrap();
+    fs::write(
+        images.join(prepare::MANIFEST),
+        format!("{boot} bootloader.bin\n0x10000 partition-table.bin\n0x20000 esp_tee.bin\n0xc0000 panicor.bin\n"),
+    )
+    .unwrap();
     images
 }
 
@@ -154,18 +165,20 @@ fn signing_keys_then_prepare_a_blank_chip() {
     let text = String::from_utf8(out).unwrap();
     assert!(text.contains("release state   yes") && text.contains("DIS_DOWNLOAD_MODE"), "{text}");
     assert!(text.contains("ESP32-C5 v1.2") && text.contains("burnt: SEC_DPA_LEVEL=3, XTS_DPA_CLK_ENABLE=1, ECC_FORCE_CONST_TIME=1"), "{text}");
-    assert!(text.contains("device key burnt (KEY0)") && text.contains("enroll)."), "{text}");
+    assert!(text.contains("TEE storage key (KEY1) and device key (KEY0) burnt") && text.contains("enroll)."), "{text}");
     let calls = fs::read_to_string(tools.join("calls.log")).unwrap();
     let sign_bl = calls.lines().find(|l| l.contains("sign-data") && l.contains("bootloader.bin")).unwrap();
     assert!(sign_bl.contains(prepare::SIGNING_KEY) && sign_bl.contains("backup.pem"), "{sign_bl}");
     let sign_app = calls.lines().find(|l| l.contains("sign-data") && l.contains("panicor.bin")).unwrap();
     assert!(!sign_app.contains("backup.pem"), "the app is signed with the host key only: {sign_app}");
+    let sign_tee = calls.lines().find(|l| l.contains("sign-data") && l.contains("esp_tee.bin")).expect("the TEE is signed");
+    assert!(sign_tee.contains(prepare::SIGNING_KEY) && !sign_tee.contains("backup.pem"), "{sign_tee}");
     let pos = |pat: &str| calls.find(pat).unwrap_or_else(|| panic!("{pat} not in {calls}"));
     assert!(pos("burn-efuse") < pos("write-flash"), "{calls}");
     let writes: Vec<&str> = calls.lines().filter(|l| l.contains("write-flash")).collect();
     assert_eq!(writes.len(), 2, "{calls}");
     assert!(writes[0].contains("esp32c5") && writes[0].contains("0x2000 ") && writes[0].contains("keystage/"), "key stage first: {}", writes[0]);
-    assert!(writes[1].contains("0x2000 ") && writes[1].contains("prepared/bootloader.bin") && writes[1].contains("0x20000"), "{}", writes[1]);
+    assert!(writes[1].contains("0x2000 ") && writes[1].contains("prepared/bootloader.bin") && writes[1].contains("0x20000 ") && writes[1].contains("prepared/esp_tee.bin") && writes[1].contains("0xc0000 "), "{}", writes[1]);
     let sum = fs::read_to_string(&summary).unwrap();
     assert!(sum.contains("SEC_DPA_LEVEL (BLOCK0) x = 3") && sum.contains("XTS_DPA_CLK_ENABLE (BLOCK0) x = True"), "{sum}");
     drop(sim);

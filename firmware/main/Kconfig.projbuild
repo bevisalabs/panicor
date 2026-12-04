@@ -36,6 +36,20 @@ menu "panicor"
                 flash and NVS encryption, and still extractable with physical access.
     endchoice
 
+    config PANICOR_KEYSTAGE_TEE_KEY_BLOCK
+        int "Key stage: eFuse key block for the TEE storage key (-1: none)"
+        depends on PANICOR_KEYSTORE_EFUSE_ECDSA
+        range -1 5
+        default -1
+        help
+            Key stage of the release flow (PLAN.md C46 step 5, docs/c5-release.md): GENKEY
+            first burns a 256-bit key from the hardware RNG into this eFuse key block with
+            purpose HMAC_UP (read- and write-protected), then the device key. ESP-TEE's secure
+            storage in release mode derives its encryption keys from it
+            (SECURE_TEE_SEC_STG_EFUSE_HMAC_KEY_ID must be the same number). Both must exist
+            before the first secure boot: it write-protects RD_DIS. -1: GENKEY burns only the
+            device key (non-TEE boards, development).
+
     config PANICOR_HARDEN_EFUSES
         bool "Burn the hardening eFuses at the first secure boot (ESP32-C5)"
         depends on IDF_TARGET_ESP32C5 && SECURE_BOOT

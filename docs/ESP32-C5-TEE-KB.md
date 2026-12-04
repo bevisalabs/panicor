@@ -142,7 +142,17 @@ everything else is from the ESP-IDF sources/docs of that state.
 - Development mode: storage key built into the TEE image (insecure, logged as such). Release
   mode: AES keys derived via HMAC from an eFuse key with purpose `HMAC_UP`
   (`SECURE_TEE_SEC_STG_EFUSE_HMAC_KEY_ID`), which must be burnt before the first secure boot
-  (RD_DIS is write-protected by it) — on our release boards in the key stage of `prepare`.
+  (RD_DIS is write-protected by it) — on our release boards in the key stage of `prepare`
+  (KEY1, `sdkconfig.defaults.keystage` / `.tee-release`).
+- Release mode without that key: `esp_tee_sec_storage_init` fails and the TEE **aborts at
+  boot** (`esp_tee_init.c`), so the key must exist before such a TEE first starts. ESP-TEE
+  does not burn it. Its APM closes the read registers of exactly that key block to the app
+  (`LP_APM_EFUSE_REG_START/END` from the key ID), so even a key that is not read-protected
+  (a board whose RD_DIS is already locked) stays TEE-only for software; JTAG and physical
+  readout are the remaining paths there.
+- `esp_efuse_write_key` read-protects HMAC_UP keys and write-protects their purpose.
+- Switching a board between development and release storage loses what the storage holds
+  (other encryption keys): erase `secure_storage` (full reflash) and re-enrol.
 - Our certify policy (`panicor_tee`): IK signs only a TBSCertificate (P-256 key,
   ecdsa-with-SHA256; minimal DER walk `pc_tbs.c`, host-tested) whose subject key is IK
   itself or the TEE's current EK. A compromised app can neither get arbitrary IK signatures

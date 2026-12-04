@@ -52,7 +52,8 @@ defaults() {
     local d="sdkconfig.defaults"
     case "$1" in
     dev) d="$d;sdkconfig.defaults.secure-dev" ;;
-    release) d="$d;sdkconfig.defaults.release" ;;
+    # release boards run ESP-TEE with its secure storage in release mode (PLAN.md C46 step 5)
+    release) d="$d;sdkconfig.defaults.release;sdkconfig.defaults.tee;sdkconfig.defaults.tee-release" ;;
     esac
     # board last: it overrides the mode (devkits: no eFuse tamper marker)
     [ "$PANICOR_BOARD" = devkit ] && d="$d;sdkconfig.defaults.devkit-c5"
@@ -277,29 +278,39 @@ export)
     [ "$m" = release ] || { echo "export is for the release image set"; exit 2; }
     out="${2:?usage: secure.sh export release DIR}"
     b=$(build_dir "$m")
-    for f in bootloader/bootloader.bin partition_table/partition-table.bin panicor.bin; do
+    for f in bootloader/bootloader.bin partition_table/partition-table.bin panicor.bin esp_tee/esp_tee.bin flash_args; do
         [ -f "$b/$f" ] || { echo "missing $b/$f (secure.sh build release)"; exit 1; }
     done
-    pt=$(sed -n 's/^CONFIG_PARTITION_TABLE_OFFSET=//p' "$b/sdkconfig")
+    grep -q '^CONFIG_SECURE_TEE_SEC_STG_MODE_RELEASE=y' "$b/sdkconfig" || { echo "release build without TEE secure storage in release mode"; exit 1; }
+    tee_key=$(sed -n 's/^CONFIG_SECURE_TEE_SEC_STG_EFUSE_HMAC_KEY_ID=//p' "$b/sdkconfig")
     bl=$(sed -n 's/^CONFIG_BOOTLOADER_OFFSET_IN_FLASH=//p' "$b/sdkconfig")
+    [ ! -e "$out" ] || [ -z "$(ls -A "$out")" ] || { echo "$out is not empty: export into a new directory"; exit 1; }
     mkdir -p "$out"
-    cp "$b/bootloader/bootloader.bin" "$b/partition_table/partition-table.bin" "$b/panicor.bin" "$out/"
-    printf '# panicor release image set (unsigned; panicor-provision prepare signs it with the host keys)\n%s bootloader.bin\n%s partition-table.bin\n0x20000 panicor.bin\n' "$bl" "$pt" >"$out/flash.txt"
-    (cd "$out" && sha256sum bootloader.bin partition-table.bin panicor.bin >SHA256SUMS)
+    # The TEE layout (partitions-tee.csv) from the build's own flash_args, plus the bootloader
+    # (a Secure Boot build leaves it out there).
+    printf '# panicor release image set (unsigned; panicor-provision prepare signs it with the host keys)\n%s bootloader.bin\n' "$bl" >"$out/flash.txt"
+    cp "$b/bootloader/bootloader.bin" "$out/"
+    grep -E '^0x[0-9a-f]+ ' "$b/flash_args" | while read -r off f; do
+        cp "$b/$f" "$out/$(basename "$f")"
+        echo "$off $(basename "$f")" >>"$out/flash.txt"
+    done
+    (cd "$out" && sha256sum ./*.bin >SHA256SUMS)
     echo "image set in $out:"; cat "$out/flash.txt"
     # The key stage (PLAN.md C41 c.4): a plain build (no Secure Boot, eFuse key backend) that
     # `prepare` runs once before the release set, so the device key is burnt while RD_DIS is
     # still writable (the first secure boot write-protects it).
     kb="$here/build-keystage"
     rm -rf "$kb"
-    kd="sdkconfig.defaults"
+    kd="sdkconfig.defaults;sdkconfig.defaults.keystage"
     [ "$PANICOR_BOARD" = devkit ] && kd="$kd;sdkconfig.defaults.devkit-c5"
     (cd "$here" && idf.py -B "$kb" -D IDF_TARGET="$chip" -D SDKCONFIG="$kb/sdkconfig" -D SDKCONFIG_DEFAULTS="$kd" build)
     ! grep -q '^CONFIG_SECURE_BOOT=y' "$kb/sdkconfig" || { echo "key stage must not enable Secure Boot"; exit 1; }
     grep -q '^CONFIG_PANICOR_KEYSTORE_EFUSE_ECDSA=y' "$kb/sdkconfig" || { echo "key stage needs the eFuse key backend"; exit 1; }
+    ks_key=$(sed -n 's/^CONFIG_PANICOR_KEYSTAGE_TEE_KEY_BLOCK=//p' "$kb/sdkconfig")
+    [ "$ks_key" = "$tee_key" ] || { echo "key stage burns the TEE storage key into KEY$ks_key, the TEE expects KEY$tee_key"; exit 1; }
     ko="$out/keystage"
     mkdir -p "$ko"
-    printf '# panicor key stage (plain, unsigned): burns the device key on GENKEY, then the release set follows\n' >"$ko/flash.txt"
+    printf '# panicor key stage (plain, unsigned): burns the TEE storage key (KEY%s) and the device key on GENKEY, then the release set follows\n' "$ks_key" >"$ko/flash.txt"
     grep -E '^0x[0-9a-f]+ ' "$kb/flash_args" | while read -r off f; do
         cp "$kb/$f" "$ko/$(basename "$f")"
         echo "$off $(basename "$f")" >>"$ko/flash.txt"

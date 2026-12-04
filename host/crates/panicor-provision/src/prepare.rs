@@ -342,8 +342,8 @@ pub fn burn_list(chip: Chip) -> String {
     let Chip::C5 = chip;
     let mut t = String::from("Burnt irreversibly, in this order:\n");
     t += "  - now, by espefuse: SEC_DPA_LEVEL=3, XTS_DPA_CLK_ENABLE, ECC_FORCE_CONST_TIME (side-channel\n    protection; write-protected by the first boot)\n";
-    t += "  - the key stage: the device key (KEY0, ECDSA P-256, read-protected), generated on the chip\n";
-    t += "  - the first boot of the release image: SECURE_BOOT_EN, DIS_DIRECT_BOOT; KEY1 = digest of this\n    host's signing key, KEY2 = digest of the backup key, the other digest slot(s) revoked (no\n    further key can ever be added); a new flash encryption key (KEY3, read-protected),\n    SPI_BOOT_CRYPT_CNT=0b111 and its write protection, DIS_DOWNLOAD_MANUAL_ENCRYPT (no plaintext\n    flashing); DIS_PAD_JTAG, DIS_USB_JTAG, SOFT_DIS_JTAG (no JTAG, ever); DIS_DOWNLOAD_MODE (no\n    esptool/espefuse on this chip, ever; updates over panicor only); RD_DIS write-protected\n";
+    t += "  - the key stage, keys generated on the chip: the TEE storage key (KEY1, HMAC_UP, read-protected;\n    ESP-TEE derives its secure storage keys from it), then the device key (KEY0, ECDSA P-256,\n    read-protected)\n";
+    t += "  - the first boot of the release image: SECURE_BOOT_EN, DIS_DIRECT_BOOT; KEY2 = digest of this\n    host's signing key, KEY3 = digest of the backup key, the other digest slot(s) revoked (no\n    further key can ever be added); a new flash encryption key (KEY4, read-protected),\n    SPI_BOOT_CRYPT_CNT=0b111 and its write protection, DIS_DOWNLOAD_MANUAL_ENCRYPT (no plaintext\n    flashing); DIS_PAD_JTAG, DIS_USB_JTAG, SOFT_DIS_JTAG (no JTAG, ever); DIS_DOWNLOAD_MODE (no\n    esptool/espefuse on this chip, ever; updates over panicor only); RD_DIS write-protected\n";
     t += "  - also at the first boot: XTS pseudo rounds HIGH, the side-channel group write-protected,\n    the recovery bootloader sector (0x3F0000); at the next boot bootloader anti-rollback\n";
     t += "From then on the dongle only takes images signed with this host's key or the backup key.";
     t
@@ -380,6 +380,12 @@ pub fn prepare(
     }
     let files = manifest(p.images)?;
     let keystage = manifest(&p.images.join(KEY_STAGE))?;
+    // release boards run ESP-TEE (PLAN.md C46 step 5): its image is signed like the app
+    let tee = files.iter().find(|(_, f)| f.ends_with("esp_tee.bin")).ok_or(format!("{MANIFEST}: no esp_tee.bin (release sets carry the TEE)"))?;
+    let ti = image_info(&fs::read(&tee.1).map_err(|e| format!("{}: {e}", tee.1.display()))?)?;
+    if ti.project != "esp_tee" {
+        return Err(format!("{} is {:?}, not esp_tee", tee.1.display(), ti.project));
+    }
     let app = files.iter().find(|(_, f)| f.ends_with("panicor.bin")).expect("checked").1.clone();
     let img = fs::read(&app).map_err(|e| format!("{}: {e}", app.display()))?;
     let ii = image_info(&img)?;
@@ -421,7 +427,7 @@ pub fn prepare(
                     run(&espsecure, &["verify-signature", "--version", "2", "--keyfile", k, &ss])?;
                 }
             }
-            "panicor.bin" => {
+            "panicor.bin" | "esp_tee.bin" => {
                 run(&espsecure, &["sign-data", "--version", "2", "--keyfile", &ks, "--output", &ss, &fs_])?;
                 run(&espsecure, &["verify-signature", "--version", "2", "--keyfile", &ks, &ss])?;
             }
@@ -431,7 +437,7 @@ pub fn prepare(
         }
         flash.push((*off, signed));
     }
-    w(out, "signed: bootloader with the host and the backup key, app with the host key")?;
+    w(out, "signed: bootloader with the host and the backup key, TEE and app with the host key")?;
 
     // the chip: read-only first
     let port = p.port.display().to_string();
@@ -505,7 +511,7 @@ pub fn prepare(
     let ks_info = wait_info(info, "flashing the key stage")?;
     let pubkey = genkey()?;
     let serial: String = ks_info.serial.iter().map(|b| format!("{b:02x}")).collect();
-    w(out, &format!("device key burnt (KEY0) on {serial}: identity {}", crate::label(&panicor_link::ids::key_id(&pubkey))))?;
+    w(out, &format!("TEE storage key (KEY1) and device key (KEY0) burnt on {serial}: identity {}", crate::label(&panicor_link::ids::key_id(&pubkey))))?;
 
     write(&flash)?;
     w(out, "release set flashed; first boot running (encrypts the flash in place and burns the eFuses; do not unplug)")?;
@@ -597,5 +603,7 @@ WAFER_VERSION_MAJOR (BLOCK1)   Major chip version = {major} R/W (0b{major:02b})\
         // the side-channel eFuses and the device key before the first secure boot
         assert!(c5.find("SEC_DPA_LEVEL").unwrap() < c5.find("key stage").unwrap());
         assert!(c5.find("key stage").unwrap() < c5.find("first boot of the release image").unwrap());
+        // the TEE storage key before the device key: the device key then takes KEY0
+        assert!(c5.find("HMAC_UP").unwrap() < c5.find("device key").unwrap());
     }
 }

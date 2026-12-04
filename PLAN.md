@@ -1989,11 +1989,42 @@ flowchart LR
        (both with and without service 215), an image with a broken signature refused by ESP-TEE
        at the switch (old TEE stays, the host notices), the signed TEE installed into tee_1 and
        attested, then arming with the new pinned TEE. Not provoked: the TEE boot rollback.
-    5. [ ] Release: the HMAC_UP key block (generated on the chip in the key stage, never on the
+    5. [x] Release: the HMAC_UP key block (generated on the chip in the key stage, never on the
        host), `prepare` and c5-release.md; tests on the second devkit (development mode first,
        nothing burnt), then on a v1.2 board.
+       Facts (ESP-IDF 6.1): release-mode secure storage derives its keys with the HMAC
+       peripheral from KEY<SECURE_TEE_SEC_STG_EFUSE_HMAC_KEY_ID> (purpose HMAC_UP); the TEE
+       aborts at boot when that key is missing, so it must exist before such a TEE first
+       starts; ESP-TEE's APM closes that block's read registers to the app; the first boot
+       encrypts app slots with an image and the (TEE) OTA data in place.
+       a. Key stage: on GENKEY also an HMAC_UP key from the hardware RNG into KEY1
+          (`PANICOR_KEYSTAGE_TEE_KEY_BLOCK`, read- and write-protected by
+          esp_efuse_write_key), before the device key goes into KEY0; a repeated GENKEY keeps
+          both.
+       b. Release image set = TEE build: `sdkconfig.defaults.tee-release` (secure storage
+          release mode, key block 1); `secure.sh export` with the TEE layout (tee_0, app in
+          ota_0) and the key stage with the key block; the two key block numbers checked
+          against each other.
+       c. `prepare`: signs esp_tee.bin too, TEE layout check, burn list with the storage key.
+       d. Docs: c5-release.md (order, blocks), hardening.md, KB.
+       Hardware: no board here can run the key stage (both devkits are no longer blank); the
+       release key stage is tested on the first v1.2 board.
+       Done 2026-12-04 (a–d): `PANICOR_KEYSTAGE_TEE_KEY_BLOCK` (keystore_ecdsa.c),
+       `sdkconfig.defaults.keystage`, `.tee-release`, `.tee-key3`; `secure.sh build release`
+       = TEE build (0 warnings), `export` from the build's flash_args (refuses a non-empty
+       directory), block numbers checked; `prepare` signs and requires esp_tee.bin; release
+       gaps: TEE storage key missing or readable; simulator with the release block layout;
+       c5-release.md, KB section 8. Open: the key stage on a v1.2 board (C45 step 5).
     6. [ ] Then (C45 decision): burn the locked profile on the second devkit, test updates
        of app, bootloader and TEE over the link on the locked board.
+       Plan: (1) KEY3 = HMAC_UP by espefuse while the ROM download mode is open (RD_DIS is
+       write-protected since its first secure boot: the key cannot be read-protected; the
+       APM keeps it from the app, JTAG goes off in (3)); (2) `secure.sh reflash dev` with the
+       TEE build in release storage mode (`sdkconfig.defaults.tee-key3`), re-enrol, test
+       (arming, rotation, TEE update); (3) only then the locked build over the link: the
+       firmware burns fast wake off, USB/pad JTAG off, secure download mode; (4) updates of
+       app, bootloader and TEE over the link, arming. After (3) esptool can no longer rescue
+       the board.
 
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch

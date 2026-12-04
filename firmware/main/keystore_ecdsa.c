@@ -8,7 +8,9 @@
  *   opaque key that only carries the block number (esp_ecdsa_opaque_key_t).
  * - Public key: exported from the eFuse key by the ECDSA peripheral (psa_export_public_key);
  *   nothing is kept in NVS, so an NVS erase loses nothing.
- * - An existing key is never replaced. */
+ * - An existing key is never replaced.
+ * - Key stage (PANICOR_KEYSTAGE_TEE_KEY_BLOCK >= 0): GENKEY first burns the TEE storage key
+ *   (HMAC_UP, hardware RNG) into that block, then the device key (PLAN.md C46 step 5). */
 #include "sdkconfig.h"
 
 #if CONFIG_PANICOR_KEYSTORE_EFUSE_ECDSA
@@ -129,8 +131,36 @@ static esp_efuse_block_t free_block(void)
     return EFUSE_BLK_KEY_MAX;
 }
 
+#if CONFIG_PANICOR_KEYSTAGE_TEE_KEY_BLOCK >= 0
+/* The TEE storage key: kept when already there, refused when the block holds something else. */
+static esp_err_t tee_storage_key(void)
+{
+    const esp_efuse_block_t blk = (esp_efuse_block_t)(EFUSE_BLK_KEY0 + CONFIG_PANICOR_KEYSTAGE_TEE_KEY_BLOCK);
+    if (esp_efuse_get_key_purpose(blk) == ESP_EFUSE_KEY_PURPOSE_HMAC_UP) {
+        return ESP_OK;
+    }
+    ESP_RETURN_ON_FALSE(esp_efuse_key_block_unused(blk), ESP_ERR_INVALID_STATE, TAG,
+                        "eFuse block %d is used otherwise: no TEE storage key", (int)blk);
+    uint8_t key[32];
+    esp_err_t err = rng_fill(key, sizeof(key));
+    if (err == ESP_OK) {
+        ESP_LOGW(TAG, "burning the TEE storage key (HMAC_UP) into eFuse block %d (irreversible)", (int)blk);
+        err = esp_efuse_write_key(blk, ESP_EFUSE_KEY_PURPOSE_HMAC_UP, key, sizeof(key));
+    }
+    mbedtls_platform_zeroize(key, sizeof(key));
+    ESP_RETURN_ON_ERROR(err, TAG, "TEE storage key");
+    ESP_RETURN_ON_FALSE(esp_efuse_get_key_purpose(blk) == ESP_EFUSE_KEY_PURPOSE_HMAC_UP && esp_efuse_get_key_dis_read(blk),
+                        ESP_FAIL, TAG, "TEE storage key not read-protected with purpose HMAC_UP");
+    return ESP_OK;
+}
+#endif
+
 esp_err_t ks_generate(uint8_t pub[KS_PUBKEY_LEN])
 {
+#if CONFIG_PANICOR_KEYSTAGE_TEE_KEY_BLOCK >= 0
+    /* first: the device key takes the first free block afterwards (KEY0 on a blank chip) */
+    ESP_RETURN_ON_ERROR(tee_storage_key(), TAG, "TEE storage key");
+#endif
     if (s_have_block) {
         return ks_public_key(pub); /* never replace a burnt key */
     }
