@@ -10,6 +10,7 @@
  *   PANICOR_SIM_BOOTLOADER_OUT   a bootloader update is written there (and checked like on the
  *                                chip: magic 0xE9, bootloader description 0x50 + version) */
 #include "update.h"
+#include "pc_version.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -144,6 +145,16 @@ uint8_t update_finish(void)
         ESP_LOGW(TAG, "image rejected (format or secure version)");
         update_abort();
         return PC_UPDATE_IMAGE_REJECTED;
+    }
+    /* No downgrade (PLAN.md C44), as update_ota.c: the image's build (version at 48) against the
+     * running one (PANICOR_SIM_VERSION). */
+    const char *run = getenv("PANICOR_SIM_VERSION");
+    uint32_t running = run ? pc_fw_build(run, strlen(run)) : 0;
+    uint32_t next = s_size >= 80 ? pc_fw_build((const char *)s_img + 48, 32) : 0;
+    if (!pc_fw_update_allowed(running, next)) {
+        ESP_LOGW(TAG, "image rejected: build %u older than %u", (unsigned)next, (unsigned)running);
+        update_abort();
+        return PC_UPDATE_OLDER_VERSION;
     }
     const char *out = getenv("PANICOR_SIM_UPDATE_OUT");
     if (out) {

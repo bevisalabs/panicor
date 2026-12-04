@@ -642,6 +642,16 @@ fn cstr(b: &[u8]) -> String {
 
 /// Image header (magic 0xE9), first segment header, then `esp_app_desc_t` at offset 32:
 /// magic 0xABCD5432, secure_version, 8 reserved bytes, version[32], project_name[32].
+/// The build number in a firmware version string "<x.y.z>+<build>.g<commit>" (PLAN.md C44;
+/// firmware `pc_version.h`): 0 without one (images before C44).
+pub fn fw_build(version: &str) -> u32 {
+    version
+        .split_once('+')
+        .map(|(_, rest)| rest.chars().take_while(char::is_ascii_digit).collect::<String>())
+        .and_then(|d| d.parse().ok())
+        .unwrap_or(0)
+}
+
 pub fn image_info(img: &[u8]) -> Result<ImageInfo, String> {
     if img.len() < 32 + 80 || img[0] != 0xE9 {
         return Err("not an ESP-IDF app image (magic 0xE9)".into());
@@ -708,11 +718,21 @@ pub fn send_update<F: Read + Write + AsRawFd>(
     if info.project != "panicor" {
         return Err(format!("image is for project {:?}, not panicor", info.project));
     }
-    let (_, mut s) = open_update(dir, record_dir, identity, io)?;
+    let (record, mut s) = open_update(dir, record_dir, identity, io)?;
     let state = query_state(&mut s)?;
     if state.project != "panicor" {
         s.close();
         return Err(format!("the dongle runs project {:?}", state.project));
+    }
+    // No downgrade (PLAN.md C44): not older than what runs, nor than what this host installed.
+    let (next, running) = (fw_build(&info.version), fw_build(&state.version));
+    let floor = running.max(record.firmware_build);
+    if next < floor {
+        s.close();
+        return Err(format!(
+            "firmware build {next} ({}) is older than build {floor} (running: {}, installed by this host: {}): refused",
+            info.version, state.version, record.firmware_build
+        ));
     }
     // The other slot holds the last confirmed image: overwriting it leaves nothing to roll
     // back to (the dongle accepts it - frozen behaviour - so the host refuses).
@@ -962,6 +982,7 @@ pub fn confirm_update<F: Read + Write + AsRawFd>(
     }
     s.close();
     record.accept(&counters, chain);
+    record.firmware_build = record.firmware_build.max(fw_build(version));
     record.store(record_dir)?;
     record.log(record_dir, &format!("firmware update {version} confirmed: boot {before}->{}", record.boot_count));
     Ok(record)

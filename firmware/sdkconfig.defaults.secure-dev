@@ -52,7 +52,9 @@ CONFIG_ESP_CRYPTO_FORCE_ECC_CONSTANT_TIME_POINT_MUL=y
 # there and burns the sector; bootloader updates write it first.
 CONFIG_BOOTLOADER_RECOVERY_ENABLE=y
 CONFIG_BOOTLOADER_RECOVERY_OFFSET=0x3F0000
-# Bootloader anti-rollback (ROM): raise BOOTLOADER_SECURE_VERSION (0-4) with a bootloader that
-# fixes a security problem; the firmware raises the eFuse to the running bootloader's version.
+# Bootloader anti-rollback (ROM): raise BOOTLOADER_SECURE_VERSION (0-4, four steps for the
+# life of a chip) with a bootloader that fixes a security problem; the firmware raises the eFuse
+# to the running bootloader's version, after which the ROM refuses every older bootloader in the
+# primary and the recovery slot. 1 since PLAN.md C44: every bootloader before it is refused.
 CONFIG_BOOTLOADER_ANTI_ROLLBACK_ENABLE=y
-CONFIG_BOOTLOADER_SECURE_VERSION=0
+CONFIG_BOOTLOADER_SECURE_VERSION=1

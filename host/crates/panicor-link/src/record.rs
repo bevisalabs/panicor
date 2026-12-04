@@ -44,6 +44,9 @@ pub struct Record {
     pub pending: Vec<[u8; 16]>,
     /// The bootloader version this host installed last (0: none); never installs an older one.
     pub bootloader_version: u32,
+    /// The firmware build number this host installed last (PLAN.md C44, 0: none); never installs
+    /// an older one.
+    pub firmware_build: u32,
     /// The IK public key (65 bytes) the device was enrolled with (for audits; the ESP32-C5
     /// reads its own back). None in records from before.
     pub ik_public: Option<Vec<u8>>,
@@ -183,6 +186,7 @@ impl Record {
             chain: [0; 32],
             pending: vec![],
             bootloader_version: 0,
+            firmware_build: 0,
             ik_public: None,
             usb_path: None,
             rtt_ms: None,
@@ -242,6 +246,7 @@ impl Record {
                 "tamper_count" => r.tamper_count = num()?,
                 "enrol_count" => r.enrol_count = num()?,
                 "bootloader_version" => r.bootloader_version = num()?,
+                "firmware_build" => r.firmware_build = num()?,
                 "ik_public" => {
                     let b = panicor_proto::parse_hex(v).ok_or("ik_public: bad hex")?;
                     if b.len() != 65 || b[0] != 0x04 {
@@ -296,7 +301,7 @@ impl Record {
         format!(
             "# panicor device record: written by panicor-provision and panicord, do not edit\n\
              identity = {}\nepoch = {}\nboot_count = {}\nsession_count = {}\ntamper_count = {}\n\
-             tamper_marker_accepted = {}\nenrol_count = {}\nchain = {}\npending = {}\nbootloader_version = {}\n{}{}{}{}",
+             tamper_marker_accepted = {}\nenrol_count = {}\nchain = {}\npending = {}\nbootloader_version = {}\nfirmware_build = {}\n{}{}{}{}",
             panicor_proto::to_hex(&self.identity),
             panicor_proto::to_hex(&self.epoch),
             self.boot_count,
@@ -307,6 +312,7 @@ impl Record {
             panicor_proto::to_hex(&self.chain),
             pending.join(","),
             self.bootloader_version,
+            self.firmware_build,
             self.ik_public.as_ref().map(|k| format!("ik_public = {}\n", panicor_proto::to_hex(k))).unwrap_or_default(),
             self.usb_path.as_ref().map(|p| format!("usb_path = {p}\n")).unwrap_or_default(),
             self.rtt_ms.map(|r| format!("rtt_ms = {r}\n")).unwrap_or_default(),

@@ -59,7 +59,7 @@ pub mod update {
             OK => "ok",
             NOT_NOW => "not allowed now",
             TOO_LARGE => "image too large for the update slot",
-            OLDER_VERSION => "older security version than the device runs (anti-rollback)",
+            OLDER_VERSION => "older security version or firmware build than the device runs (anti-rollback)",
             TAMPERED => "device is tampered",
             BAD_OFFSET => "wrong offset or length",
             HASH_MISMATCH => "SHA-256 mismatch",

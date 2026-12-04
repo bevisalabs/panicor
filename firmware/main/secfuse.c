@@ -84,6 +84,35 @@ const esp_partition_t *secfuse_recovery_active(void)
     return NULL;
 }
 
+bool secfuse_heal_bootloader(void)
+{
+#if HAVE_RECOVERY && CONFIG_BOOTLOADER_RECOVERY_ENABLE
+    static const char *HTAG = "secfuse";
+    const esp_partition_t *rec = secfuse_recovery_active();
+    const esp_partition_t *prim = bootslot_primary();
+    esp_bootloader_desc_t d;
+    if (rec == NULL || prim == NULL ||
+        (esp_ota_get_bootloader_description(NULL, &d) == ESP_OK && d.magic_byte == ESP_BOOTLOADER_DESC_MAGIC_BYTE)) {
+        return false; /* no recovery slot in use, or the primary is fine */
+    }
+    if (esp_ota_get_bootloader_description(rec, &d) != ESP_OK || d.magic_byte != ESP_BOOTLOADER_DESC_MAGIC_BYTE) {
+        ESP_LOGE(HTAG, "primary and recovery bootloader both unreadable");
+        return false;
+    }
+    uint8_t want[32];
+    ESP_LOGW(HTAG, "primary bootloader broken, running the recovery bootloader %lu: repairing the primary",
+             (unsigned long)d.version);
+    if (!bootslot_hash(rec, ESP_BOOTLOADER_SIZE, want) || !bootslot_copy(prim, rec, ESP_BOOTLOADER_SIZE, want)) {
+        ESP_LOGE(HTAG, "repairing the primary bootloader failed (the recovery copy still boots)");
+        return false;
+    }
+    ESP_LOGW(HTAG, "primary bootloader repaired from the recovery copy");
+    return true;
+#else
+    return false;
+#endif
+}
+
 bool secfuse_bootloader_allowed(uint8_t secure_version)
 {
     pc_harden_view_t v;

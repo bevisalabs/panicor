@@ -12,6 +12,7 @@
 #include "pc_mesh.h"
 #include "pc_security.h"
 #include "pc_harden.h"
+#include "pc_version.h"
 
 #ifndef VECTORS_PATH
 #error "VECTORS_PATH must point to docs/test-vectors/vectors.txt"
@@ -1037,6 +1038,20 @@ static void test_harden(void)
     CHECK(pc_arb_version(0x4) == 3); /* invalid pattern: fail closed (highest bit) */
 }
 
+static void test_fw_build(void)
+{
+    CHECK(pc_fw_build("1.0.0+412.g6123263", 32) == 412);
+    CHECK(pc_fw_build("1.0.0+412.g6123263-dirty", 32) == 412);
+    CHECK(pc_fw_build("6123263", 32) == 0);          /* before C44: build 0 */
+    CHECK(pc_fw_build("6bbdb7d-dirty", 32) == 0);
+    CHECK(pc_fw_build("1.0.0+", 32) == 0);
+    CHECK(pc_fw_build("1.0.0+99999999999", 32) == 0); /* does not fit: 0 */
+    char raw[8] = {'1', '+', '7', '7', '7', '7', '7', '7'}; /* not terminated */
+    CHECK(pc_fw_build(raw, 4) == 77);
+    CHECK(pc_fw_update_allowed(412, 413) && pc_fw_update_allowed(412, 412));
+    CHECK(!pc_fw_update_allowed(412, 411) && !pc_fw_update_allowed(1, 0));
+}
+
 int main(void)
 {
     test_link_vectors();
@@ -1059,6 +1074,7 @@ int main(void)
     test_mesh();
     test_security_flags();
     test_harden();
+    test_fw_build();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

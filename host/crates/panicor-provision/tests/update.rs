@@ -94,6 +94,35 @@ fn refusals() {
     assert!(sim.store.lock().unwrap().updated_image.is_none(), "nothing accepted");
 }
 
+/// An image with the given version string (PLAN.md C44 build numbers).
+fn image_v(secure_version: u32, version: &str) -> Vec<u8> {
+    let mut v = image(secure_version, "panicor", 2000);
+    v[48..80].fill(0);
+    v[48..48 + version.len()].copy_from_slice(version.as_bytes());
+    v
+}
+
+#[test]
+fn older_build_is_refused() {
+    let (dir, rec, sim, e) = setup("update-build");
+    let id = e.record.identity;
+    assert_eq!(panicor_provision::fw_build("1.0.0+412.g6123263-dirty"), 412);
+    assert_eq!(panicor_provision::fw_build("6123263"), 0);
+    sim.store.lock().unwrap().running_version = "1.0.0+50.gaaaaaaa".into();
+    // older than the running build: refused before anything is sent
+    let err = send_update(&dir, &rec, &id, open(&sim.path), &image_v(1, "1.0.0+40.gbbbbbbb"), &mut |_, _| {}).unwrap_err();
+    assert!(err.contains("older than build 50"), "{err}");
+    assert!(sim.store.lock().unwrap().updated_image.is_none(), "nothing sent");
+    // a newer build goes through; the record keeps the build this host installed
+    send_update(&dir, &rec, &id, open(&sim.path), &image_v(1, "1.0.0+60.gccccccc"), &mut |_, _| {}).unwrap();
+    let r = confirm_update(&dir, &rec, &id, open(&sim.path), "1.0.0+60.gccccccc", false).unwrap();
+    assert_eq!(r.firmware_build, 60);
+    // even if the dongle claims an older running build, the host's record is the floor
+    sim.store.lock().unwrap().running_version = "1.0.0+10.gdddddddd".into();
+    let err = send_update(&dir, &rec, &id, open(&sim.path), &image_v(1, "1.0.0+55.geeeeeee"), &mut |_, _| {}).unwrap_err();
+    assert!(err.contains("older than build 60"), "{err}");
+}
+
 #[test]
 fn unexplained_boot_is_refused() {
     let (dir, rec, sim, e) = setup("update-boot-jump");

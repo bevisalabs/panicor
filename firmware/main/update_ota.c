@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "bootslot.h"
+#include "pc_version.h"
 #include "secfuse.h"
 
 #include "esp_app_desc.h"
@@ -16,6 +17,8 @@
 #include "esp_ota_ops.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "mbedtls/platform_util.h"
 #include "psa/crypto.h"
 #include "sdkconfig.h"
@@ -41,9 +44,53 @@ static struct {
 uint32_t update_bootloader_version(void)
 {
     esp_bootloader_desc_t d;
-    return esp_ota_get_bootloader_description(NULL, &d) == ESP_OK && d.magic_byte == ESP_BOOTLOADER_DESC_MAGIC_BYTE
+    if (esp_ota_get_bootloader_description(NULL, &d) == ESP_OK && d.magic_byte == ESP_BOOTLOADER_DESC_MAGIC_BYTE) {
+        return d.version;
+    }
+    /* Primary broken: the ROM runs the recovery bootloader (PLAN.md C44 self-heal). */
+    const esp_partition_t *rec = secfuse_recovery_active();
+    return rec && esp_ota_get_bootloader_description(rec, &d) == ESP_OK && d.magic_byte == ESP_BOOTLOADER_DESC_MAGIC_BYTE
                ? d.version
                : 0;
+}
+
+/* After a confirmed update the other app slot still holds the previous signed image, which a
+ * flash-level attacker or a forced slot switch could start again: it is erased (PLAN.md C44).
+ * Sector by sector at low priority, so an armed session only sees short flash pauses; no
+ * update starts meanwhile (the slot is also the staging area). */
+#define SCRUB_TASK_PRIORITY 1
+static volatile bool s_scrubbing;
+
+static void scrub_task(void *arg)
+{
+    const esp_partition_t *p = arg;
+    ESP_LOGW(TAG, "erasing the previous image in %s", p->label);
+    esp_err_t err = ESP_OK;
+    for (uint32_t at = 0; at < p->size && err == ESP_OK; at += SPI_FLASH_SEC_SIZE) {
+        err = esp_partition_erase_range(p, at, SPI_FLASH_SEC_SIZE);
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    ESP_LOGW(TAG, "previous image in %s erased: %s", p->label, esp_err_to_name(err));
+    s_scrubbing = false;
+    vTaskDelete(NULL);
+}
+
+/* Erase the other app slot when the running image is confirmed and the other slot holds an
+ * app image. */
+static void scrub_inactive(void)
+{
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    const esp_partition_t *other = esp_ota_get_next_update_partition(NULL);
+    esp_app_desc_t d;
+    if (s_scrubbing || other == NULL || other == run || update_pending() ||
+        esp_ota_get_partition_description(other, &d) != ESP_OK) {
+        return; /* nothing to erase (or not now) */
+    }
+    s_scrubbing = true;
+    if (xTaskCreate(scrub_task, "scrub", 3072, (void *)other, SCRUB_TASK_PRIORITY, NULL) != pdPASS) {
+        s_scrubbing = false;
+        ESP_LOGE(TAG, "no task to erase the previous image");
+    }
 }
 
 static esp_timer_handle_t s_verify_timer;
@@ -73,6 +120,9 @@ void update_abort(void)
 static uint8_t begin(const pc_update_begin_t *b, bool bootloader)
 {
     update_abort();
+    if (s_scrubbing) {
+        return PC_UPDATE_NOT_NOW; /* the slot is being erased */
+    }
     const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
     if (part == NULL) {
         return PC_UPDATE_NO_SLOT;
@@ -231,6 +281,15 @@ uint8_t update_finish(void)
         update_abort();
         return PC_UPDATE_IMAGE_REJECTED;
     }
+    /* No downgrade (PLAN.md C44): the build number must not be smaller than the running one. */
+    uint32_t running = pc_fw_build(esp_app_get_description()->version, sizeof(desc.version));
+    uint32_t next = pc_fw_build(desc.version, sizeof(desc.version));
+    if (!pc_fw_update_allowed(running, next)) {
+        ESP_LOGW(TAG, "image rejected: build %lu is older than the running build %lu", (unsigned long)next,
+                 (unsigned long)running);
+        update_abort();
+        return PC_UPDATE_OLDER_VERSION;
+    }
     if (esp_ota_set_boot_partition(s.part) != ESP_OK) {
         update_abort();
         return PC_UPDATE_FLASH_ERROR;
@@ -268,6 +327,7 @@ void update_boot_check(bool self_check_ok)
     esp_ota_img_states_t st;
     if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) != ESP_OK ||
         st != ESP_OTA_IMG_PENDING_VERIFY) {
+        scrub_inactive(); /* confirmed earlier: no previous image may stay */
         return;
     }
     if (!self_check_ok) {
@@ -302,6 +362,9 @@ void update_session_ok(void)
     /* With BOOTLOADER_APP_ANTI_ROLLBACK this also burns the secure version eFuse. */
     esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
     ESP_LOGW(TAG, "updated image confirmed: %s", esp_err_to_name(err));
+    if (err == ESP_OK) {
+        scrub_inactive();
+    }
 }
 
 void update_fill_state(pc_update_state_t *s)

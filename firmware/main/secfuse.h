@@ -16,5 +16,8 @@ void secfuse_view(pc_harden_view_t *v);
 void secfuse_apply(void);
 /* The recovery bootloader slot when the ROM uses it (its sector burnt), else NULL. */
 const esp_partition_t *secfuse_recovery_active(void);
+/* Self-heal (PLAN.md C44): when the primary bootloader is broken and the ROM runs the recovery
+ * bootloader, write the primary from the recovery copy (read back). Returns true if it did. */
+bool secfuse_heal_bootloader(void);
 /* A bootloader with this anti-rollback version would still boot. */
 bool secfuse_bootloader_allowed(uint8_t secure_version);

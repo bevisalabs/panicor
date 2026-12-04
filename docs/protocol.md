@@ -291,7 +291,8 @@ UPDATE_END (`0x14`, 4 bytes): `u32` 0.
 UPDATE_ACK (`0x04`, 8 bytes): `stage u8` (1 begin, 2 data, 3 end, 4 confirm), `status u8`,
 `u16` 0, `offset u32` (image bytes written so far; 0 for confirm). Status: 0 ok, 1 not allowed
 now (confirm: no pending image), 2 too large, 3 older security version than the running image /
-the eFuse, 4 tampered, 5 wrong offset or length, 6 SHA-256 mismatch, 7 image rejected (format,
+the eFuse (also at UPDATE_END for an image whose firmware build number is smaller than the
+running one, PLAN.md C44: device behaviour, the messages are unchanged), 4 tampered, 5 wrong offset or length, 6 SHA-256 mismatch, 7 image rejected (format,
 chip, signature), 8 flash error, 9 no update slot.
 
 ```mermaid
