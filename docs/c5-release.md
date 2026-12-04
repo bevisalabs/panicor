@@ -38,6 +38,11 @@ flowchart TD
 | 6 | firmware, next boot | `BOOTLOADER_ANTI_ROLLBACK_EN`; later `BOOTLOADER_ANTI_ROLLBACK_SECURE_VERSION` raised to the running bootloader's version | Only with a recovery bootloader in place; never above the running bootloader (the ROM would refuse it) |
 | 7 | `enroll` | none (the key exists; the C5 exports its public key) | |
 
+Downgrades (PLAN.md C44): the dongle and the host refuse an app with a smaller build number
+(`1.0.0+<build>.g<commit>`); the previous app image is erased after a confirmed update; the
+ROM refuses any bootloader below `BOOTLOADER_ANTI_ROLLBACK_SECURE_VERSION` (raised to 1 by
+bootloader 4) and starts the recovery copy, from which the firmware repairs the primary.
+
 Later, by signed updates only: `SECURE_VERSION` (app anti-rollback, raised when a confirmed
 image has a higher secure version) and the bootloader anti-rollback version (raise
 `BOOTLOADER_SECURE_VERSION`, 0–4, with a bootloader that fixes a security problem; four steps

@@ -335,8 +335,15 @@ ESP32-C5HF4 rev v1.0, USB serial D0:CF:13:E5:12:24, eFuses factory-fresh before.
 | Recovery bootloader for real: first sector of the primary bootloader erased over USB (`esptool erase-region --force 0x2000 0x1000`) | ROM: "invalid header … PRIMARY - FAIL, Loading RECOVERY Bootloader", Secure Boot verified it, app started; reconfirm, dry-run arming 1.39 s, 50 frames/s; INFO reported bootloader version 0 (read from the broken primary) |
 | Repair through a normal bootloader update | recovery slot, then primary written and read back; boots from the primary again |
 
-Not tested yet: the release flow (`prepare`, needs chip v1.2+: this devkit is v1.0); downgrade
-protection (PLAN.md C44).
+| C44: app 1.0.0+173 by update | confirmed; the previous image erased in the background (4.6 s) |
+| C44: bootloader 4 (anti-rollback version 1) by update | recovery slot, then primary; at the next start the firmware raised BOOTLOADER_ANTI_ROLLBACK_SECURE_VERSION to 1 (read back: 1) |
+| Downgrade through the update path | old bootloader 3: refused by the host ("older than the 4 this host installed"); old app (build 0): refused ("older than build 173"); record keeps `firmware_build = 173`, `bootloader_version = 4` |
+| Downgrade with USB access: the old, validly signed bootloader 3 written encrypted into the primary (`esptool write-flash --encrypt --force 0x2000`) | ROM: "RSA-PSS secure boot verification succeeded", "Image security version < Programmed in eFuse", "PRIMARY - FAIL", recovery bootloader 4 loaded, app ran |
+| Self-heal | first attempt aborted (ESP-IDF's write guard of the bootloader region); the crashing new app was rolled back automatically to 173. Fixed (645ec88): "primary bootloader broken, running the recovery bootloader 4: repairing the primary … repaired"; next start boots from the primary, INFO reports bootloader 4 |
+| Old app slot after the update | raw read of ota_1 (64 KB): all 0xFF |
+
+Not tested yet: the release flow (`prepare`, needs chip v1.2+: this devkit is v1.0); the
+dongle's own build refusal without the host's check (unit-tested, the host refuses first).
 
 ## 5. Release hardening (irreversible: production device)
 

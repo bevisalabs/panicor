@@ -1764,7 +1764,7 @@ flowchart LR
     `~/.local/share/panicor-hw/h2-history`. Tests: core 1700 checks, host 219, interop 52/52,
     all builds without warnings. The PCB (C43) runs as a separate task in its own worktree.
 
-- [ ] C44. **No accidental or evil downgrade** (requested 2026-12-04 after the recovery
+- [x] C44. **No accidental or evil downgrade** (requested 2026-12-04 after the recovery
   bootloader test on the second devkit passed: ROM "PRIMARY - FAIL", recovery loaded and
   verified, system ran, primary repaired by a normal bootloader update)
   - Today: app updates refuse a lower *secure version* only (an older build with the same
@@ -1774,27 +1774,38 @@ flowchart LR
     older signed bootloader; development boards keep ROM download mode (anyone with USB can
     write old signed images there; release boards have it off).
   - Steps:
-    1. [ ] App version order: a monotonic firmware build number in the image (app description
+    1. [x] App version order: a monotonic firmware build number in the image (app description
        version, set from `version.h` + build counter); the device refuses an update that is not
        newer than the running image, the host refuses one older than what it installed (device
        record), as for the bootloader. The frozen update mode is unchanged (the check reads the
        staged image).
-    2. [ ] After a confirmed update, erase the inactive OTA slot (C30d.2): no older signed app
+    2. [x] After a confirmed update, erase the inactive OTA slot (C30d.2): no older signed app
        left on the chip; a forced slot switch only finds "no valid image".
-    3. [ ] Bootloader anti-rollback in use: `BOOTLOADER_SECURE_VERSION` 1 with the next
+    3. [x] Bootloader anti-rollback in use: `BOOTLOADER_SECURE_VERSION` 1 with the next
        bootloader (ESP-IDF's 4 steps: raise only for bootloader security fixes); the firmware
        raises the eFuse once that bootloader runs, so the ROM refuses every earlier bootloader,
        primary and recovery alike.
-    4. [ ] Self-heal: when the dongle runs from the recovery bootloader (primary broken), it
+    4. [x] Self-heal: when the dongle runs from the recovery bootloader (primary broken), it
        reports it (log, INFO bootloader version from the running slot) and rewrites the primary
        from the verified recovery copy.
-    5. [ ] Host minimum versions per dongle (C30d.3): `panicord` refuses to arm below them.
-    6. [ ] Tests on the second devkit (burns ONE bootloader anti-rollback bit, 3 left): install
+    5. [x] Host minimum versions per dongle (C30d.3): `panicord` refuses to arm below them.
+    6. [x] Tests on the second devkit (burns ONE bootloader anti-rollback bit, 3 left): install
        bootloader v4 with secure version 1 (recovery + primary), eFuse raised to 1; an update
        with the old bootloader refused by the dongle; the old bootloader written into the
        primary over USB (download mode) -> the ROM refuses it and boots the recovery; an older
        app image refused; after a confirmed update the other slot is empty. Docs: hardening.md,
        c5-release.md.
+  - Done 2026-12-04 (9e474ba, 616cc9c, 645ec88; hardware-tests.md): build numbers
+    "1.0.0+<commits>.g<hash>" checked by dongle and host (record `firmware_build`); previous
+    image erased after confirmation; bootloader 4 with anti-rollback version 1, eFuse raised to
+    1 on the second devkit (3 steps left); the ROM refused a validly signed older bootloader and
+    started the recovery copy; self-heal rewrites such a primary. Step 5 reduced: the host
+    refuses older builds when updating; panicord cannot check the build at arming (STATUS
+    carries only major.minor.patch, no STATUS change for now). Remaining downgrade paths:
+    development boards keep ROM download mode (anyone with USB can write old signed images; the
+    ROM still refuses bootloaders below the eFuse); app images with the same secure version are
+    refused only by our update path, not by the bootloader — raise `SECURE_VERSION` for app
+    security fixes.
 
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
