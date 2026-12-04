@@ -1746,6 +1746,14 @@ flowchart LR
        in hardware-tests.md stays.
     6. [x] Tests: core, host, interop, builds.
   - Then C43: the PCB for the ESP32-C5 (module choice, pin map, `design.py`, layout).
+
+- [x] C43. **PCB for the ESP32-C5** (requested 2026-12-04, done by a subagent in its own worktree,
+  merged 1d766da): ESP32-C5-MINI-1-N4 (orderable; radio unused, so ground and the tamper mesh
+  run under the antenna), 29.5 x 16.0 mm, 4 layers, routed with Freerouting 2.6.0, ERC/DRC
+  clean, mesh 90.7 % of the module region (85 % under the BNO085). Pin map in
+  `hardware/README.md` and `firmware/main/board.h` (PCB default, devkit via
+  `CONFIG_PANICOR_BOARD_DEVKIT`). Bare ESP32-C5HF4 evaluated (`hardware/bare-chip-evaluation.md`,
+  ~22 mm, not built). Open: human review (checklist in hardware/README.md), plug vs 1.6 mm board.
   - Done 2026-12-04 (ce96c41, 3bc3254, eddee2b + docs): protocol v11 (only the three HELLO
     vectors changed; update mode byte-identical); firmware, tools, host and docs C5 only, also
     without the unverified ESP32-C6 fallback; the H2's settings and eFuse history moved to

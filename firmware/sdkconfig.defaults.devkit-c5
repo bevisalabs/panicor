@@ -2,7 +2,7 @@
 # Layered last; with the software key:
 # idf.py -B build-devkit-c5 -D IDF_TARGET=esp32c5 -D SDKCONFIG=build-devkit-c5/sdkconfig \
 #   -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.swkey;sdkconfig.defaults.devkit-c5" build
-CONFIG_PANICOR_BOARD="devkit-c5"
+CONFIG_PANICOR_BOARD_DEVKIT=y
 # BNO085 NRST wired to IO15: the firmware drives PS0 high and resets the sensor itself.
 CONFIG_PANICOR_DEVKIT_BNO_RST_GPIO=15
 # No free GPIO for a switch loop on this board.

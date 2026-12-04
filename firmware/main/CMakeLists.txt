@@ -4,15 +4,6 @@ set(srcs "app_main.c" "usb_link.c" "session.c" "challenge.c" "provision.c" "sens
 set(priv_requires panicor_core bno08x esp_driver_gpio esp_driver_usb_serial_jtag esp_timer nvs_flash mbedtls
                   bootloader_support efuse app_update esp_app_format esp_bootloader_format spi_flash esp_partition)
 
-# A devkit's defaults file names its board; building it for another chip would put the pins
-# of one board onto the other (the target comes from -D IDF_TARGET, not from that file).
-if(CONFIG_PANICOR_BOARD MATCHES "^devkit-(c5)$")
-    set(board_target "esp32${CMAKE_MATCH_1}")
-    if(NOT IDF_TARGET STREQUAL board_target)
-        message(FATAL_ERROR "board ${CONFIG_PANICOR_BOARD} needs -D IDF_TARGET=${board_target} (target is ${IDF_TARGET})")
-    endif()
-endif()
-
 if(CONFIG_PANICOR_KEYSTORE_EFUSE_ECDSA)
     list(APPEND srcs "keystore_ecdsa.c")
 else()

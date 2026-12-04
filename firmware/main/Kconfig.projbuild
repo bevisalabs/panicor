@@ -1,11 +1,17 @@
 menu "panicor"
 
-    config PANICOR_BOARD
-        string "Board (devkit-c5; empty: the PCB)"
-        default ""
+    choice PANICOR_BOARD
+        prompt "Board"
+        default PANICOR_BOARD_PCB
         help
-            Set by sdkconfig.defaults.devkit-c5. The build stops when the board does not
-            match the target chip.
+            The pin map in main/board.h. The devkit is selected by
+            sdkconfig.defaults.devkit-c5.
+
+        config PANICOR_BOARD_PCB
+            bool "panicor PCB (ESP32-C5-MINI-1-N4, hardware/)"
+        config PANICOR_BOARD_DEVKIT
+            bool "ESP32-C5 devkit with a BNO085 breakout (docs/sensor-wiring.md)"
+    endchoice
 
     choice PANICOR_KEYSTORE
         prompt "Device key storage"
@@ -117,6 +123,7 @@ menu "panicor"
         int "Switch loop GPIO (-1: none)"
         depends on IDF_TARGET_ESP32C5
         range -1 28
+        default 6 if PANICOR_BOARD_PCB
         default -1
         help
             Normally-closed switches in series from this GPIO to GND (PLAN.md C34): the
