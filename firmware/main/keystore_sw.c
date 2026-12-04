@@ -91,12 +91,6 @@ esp_err_t ks_generate(uint8_t pub[KS_PUBKEY_LEN])
     return ks_public_key(pub);
 }
 
-esp_err_t ks_adopt_public_key(const uint8_t pub[KS_PUBKEY_LEN])
-{
-    (void)pub;
-    return ESP_ERR_INVALID_STATE; /* the software key always knows its public key */
-}
-
 esp_err_t ks_sign_hash(const uint8_t hash[32], uint8_t sig[PC_P256_SIG_LEN])
 {
     mbedtls_svc_key_id_t id = MBEDTLS_SVC_KEY_ID_INIT;

@@ -124,9 +124,6 @@ pub struct Store {
     /// The running firmware's version string (UPDATE_STATE); an accepted update sets it from
     /// the image's app description.
     pub running_version: String,
-    /// eFuse backend: the device knows the public key of its burnt key (NVS). Lost with an
-    /// NVS erase, like on the ESP32-H2; SET_PUBKEY hands it back.
-    pub ik_public_lost: bool,
     /// The chip is locked down (PLAN.md C30b): Secure Boot, flash encryption release, JTAG and
     /// ROM download mode off. Reported in STATUS flags and the INFO security report.
     pub release: bool,
@@ -187,8 +184,7 @@ impl Store {
         let keep = (self.ik.take(), self.efuse_backend, self.tamper_marker);
         *self = Self { efuse_backend: keep.1, tamper_marker: keep.2, ..Self::default() };
         if keep.1 {
-            self.ik_public_lost = keep.0.is_some();
-            self.ik = keep.0;
+            self.ik = keep.0; // the ESP32-C5 reads the public key back from the eFuse key
         }
     }
 
@@ -488,9 +484,6 @@ impl Device {
                 };
                 if s.efuse_backend {
                     if let Some(k) = &s.ik {
-                        if s.ik_public_lost {
-                            return (prov::status::PUBKEY_UNKNOWN, vec![]);
-                        }
                         return (prov::status::OK, k.public_raw.clone());
                     }
                     if !burn {
@@ -505,20 +498,6 @@ impl Device {
                         (prov::status::OK, pubkey)
                     }
                     Err(_) => (prov::status::INTERNAL, vec![]),
-                }
-            }
-            prov::CMD_SET_PUBKEY => {
-                // the firmware checks a fresh signature against the offered key; here: equality
-                match &s.ik {
-                    Some(k) if s.efuse_backend && s.ik_public_lost => {
-                        if data == k.public_raw.as_slice() {
-                            s.ik_public_lost = false;
-                            (prov::status::OK, vec![])
-                        } else {
-                            (prov::status::BAD_REQUEST, vec![])
-                        }
-                    }
-                    _ => (prov::status::WRONG_STATE, vec![]),
                 }
             }
             prov::CMD_SET_CERT | prov::CMD_SET_CA => {

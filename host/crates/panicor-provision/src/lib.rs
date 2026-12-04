@@ -88,26 +88,6 @@ pub fn ca_name(dir: &Path) -> Result<String, String> {
 }
 
 /// IK public keys from this host's device records (option B candidates, PLAN.md C32).
-fn known_ik_publics(record_dir: &Path) -> Vec<Vec<u8>> {
-    Record::load_all(record_dir).unwrap_or_default().into_iter().flatten().filter_map(|r| r.ik_public).collect()
-}
-
-/// Public keys `prepare` stored after the key stage (`<dir>/prepared/<serial>.ik_public`, hex):
-/// an ESP32-H2 cannot read its own back once the release flash erased NVS.
-fn prepared_ik_publics(dir: &Path) -> Vec<Vec<u8>> {
-    let Ok(entries) = std::fs::read_dir(dir.join("prepared")) else { return vec![] };
-    entries
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().extension().is_some_and(|x| x == "ik_public"))
-        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
-        .filter_map(|t| {
-            let t = t.trim();
-            (t.len() % 2 == 0).then(|| (0..t.len()).step_by(2).map(|i| u8::from_str_radix(&t[i..i + 2], 16).ok()).collect::<Option<Vec<u8>>>()).flatten()
-        })
-        .filter(|k| k.len() == prov::PUBKEY_LEN && k[0] == 0x04)
-        .collect()
-}
-
 /// The INFO security report, one line per item, then the release verdict.
 pub fn describe_security(r: &prov::SecurityReport) -> String {
     use prov::efuse;
@@ -235,17 +215,6 @@ impl<F: Read + Write + AsRawFd> Client<F> {
         Ok(self.call(prov::CMD_SET_HOST_PIN, pin).map(drop)?)
     }
 
-    /// Hand the device the public key of its burnt eFuse key (ESP32-H2 after an NVS erase);
-    /// the device keeps it only if a fresh signature verifies with it.
-    /// Ok(false): the device refused this key (not the one its eFuse key signs for).
-    pub fn set_pubkey(&mut self, pubkey: &[u8]) -> Result<bool, String> {
-        match self.call(prov::CMD_SET_PUBKEY, pubkey) {
-            Ok(_) => Ok(true),
-            Err(ProvError::Device(_)) => Ok(false),
-            Err(e) => Err(e.into()),
-        }
-    }
-
     pub fn commit(&mut self) -> Result<(), String> {
         Ok(self.call(prov::CMD_COMMIT, &[]).map(drop)?)
     }
@@ -276,9 +245,6 @@ pub struct EnrollOptions {
     pub burn_confirmed: bool,
     /// Accept a device that carries the eFuse tamper marker.
     pub accept_tampered: bool,
-    /// The IK public key, for an ESP32-H2 whose NVS was erased and that this host has no record
-    /// with the key for (from its IK certificate). The records' keys are tried anyway.
-    pub ik_public: Option<Vec<u8>>,
 }
 
 fn host_identity(dir: &Path) -> Result<Identity, String> {
@@ -396,34 +362,7 @@ pub fn enroll<F: Read + Write + AsRawFd>(
         ProvError::Device(prov::status::CONFIRM_REQUIRED) => BURN_REFUSED.to_string(),
         e => e.to_string(),
     };
-    let pubkey = match c.genkey_typed(opts.burn_confirmed) {
-        Ok(k) => k,
-        Err(ProvError::Device(prov::status::PUBKEY_UNKNOWN)) => {
-            // PLAN.md C32 option B (ESP32-H2): offer the public keys this host knows; the
-            // device adopts only the one its eFuse key signs for.
-            let mut candidates: Vec<Vec<u8>> = opts.ik_public.iter().cloned().collect();
-            candidates.extend(known_ik_publics(record_dir));
-            candidates.extend(prepared_ik_publics(dir));
-            // a link failure ends the search; only the device's "not this key" moves on
-            let mut adopted = false;
-            for k in &candidates {
-                if c.set_pubkey(k)? {
-                    adopted = true;
-                    break;
-                }
-            }
-            if !adopted {
-                return Err(format!(
-                    "the dongle's eFuse key is burnt but its public key was lost (NVS erased), and none of the {} \
-                     key(s) this host knows belongs to it: enrol it on the host that enrolled it, or pass its \
-                     public key with --ik-public (from its IK certificate)",
-                    candidates.len()
-                ));
-            }
-            c.genkey_typed(opts.burn_confirmed).map_err(refused)?
-        }
-        Err(e) => return Err(refused(e)),
-    };
+    let pubkey = c.genkey_typed(opts.burn_confirmed).map_err(refused)?;
     let identity = key_id(&pubkey);
     if let Some((issuer, ca_der)) = &ca {
         let ik = issuer.issue_identity(&pubkey).map_err(|e| e.to_string())?;

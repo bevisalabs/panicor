@@ -115,7 +115,7 @@ pub fn build(f: &Facts, env: &Env) -> Vec<Step> {
         danger: Some("Irreversible: the dongle burns its device key, then the first boot locks the chip down for good (Secure Boot with this host's keys, flash encryption release, JTAG and the ROM download mode off).".into()),
         ..step("prepare", "Device", "Prepare a fresh dongle (flash and lock down)",
             if enrolled { State::Done } else if !have_key { State::Blocked("signing keys first".into()) } else if !esptool { State::Blocked("esptool is not installed".into()) } else { State::Open },
-            "A blank ESP32-C5 (revision v1.2 or newer) or ESP32-H2: checks chip, revision and eFuses read-only; on the C5 burns the side-channel protection eFuses; runs the key stage (the dongle burns its device key while that is still possible); then signs the release image set with this host's keys, flashes it, and reads the security report after the first boot. Needs the esptool package (esptool, espefuse, espsecure) and the backup key's medium.",
+            "A blank ESP32-C5 (revision v1.2 or newer): checks chip, revision and eFuses read-only; burns the side-channel protection eFuses; runs the key stage (the dongle burns its device key while that is still possible); then signs the release image set with this host's keys, flashes it, and reads the security report after the first boot. Needs the esptool package (esptool, espefuse, espsecure) and the backup key's medium.",
             "Device → Prepare", Action::Prepare)
     });
     v.push(Step {
@@ -126,7 +126,7 @@ pub fn build(f: &Facts, env: &Env) -> Vec<Step> {
     });
     v.push(Step {
         expert: true,
-        danger: Some("A power loss while the dongle copies the new bootloader (about half a second) leaves it unbootable FOR GOOD unless it has a recovery bootloader (C5 release boards prepared by this version; the ESP32-H2 has none). Keep the machine on mains power and the dongle plugged in.".into()),
+        danger: Some("A power loss while the dongle copies the new bootloader (about half a second) leaves it unbootable FOR GOOD unless it has a recovery bootloader (release boards prepared since PLAN.md C41). Keep the machine on mains power and the dongle plugged in.".into()),
         ..step("update_bootloader", "Device", "Update the dongle's bootloader (risky)",
             if enrolled && have_key { State::Info } else { State::Blocked("enrolled dongle and signing keys first".into()) },
             "Only when a release fixes the bootloader: signed with this host's key and the backup key (both trusted by the dongle), sent in the update mode, checked as a bootloader by the dongle, then copied over its old one. Never older than the one this host installed.",

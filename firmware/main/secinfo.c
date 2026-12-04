@@ -6,18 +6,10 @@
 #include "update.h"
 #include "esp_efuse.h"
 #include "soc/efuse_reg.h"
-#include "soc/soc_caps.h"
 #include "esp_efuse_table.h"
 #include "keystore.h"
 #include "pc_app.h"
 #include "pc_security.h"
-
-/* ESP32-C5: the Reed-Solomon error registers carry DATA in their names (same nibble layout as
- * the H2), and there is no ECDSA_FORCE_USE_HARDWARE_K field (report bit 13 stays 0). */
-#ifndef EFUSE_RD_RS_ERR0_REG
-#define EFUSE_RD_RS_ERR0_REG EFUSE_RD_RS_DATA_ERR0_REG
-#define EFUSE_RD_RS_ERR1_REG EFUSE_RD_RS_DATA_ERR1_REG
-#endif
 
 bool secinfo_tamper_marker(void)
 {
@@ -82,11 +74,7 @@ void secinfo_report(uint8_t out[SECINFO_REPORT_LEN])
         ESP_EFUSE_SECURE_BOOT_KEY_REVOKE2,
         ESP_EFUSE_SECURE_BOOT_AGGRESSIVE_REVOKE,
         ESP_EFUSE_WR_DIS_SPI_BOOT_CRYPT_CNT,
-#if SOC_EFUSE_ECDSA_USE_HARDWARE_K
-        ESP_EFUSE_ECDSA_FORCE_USE_HARDWARE_K,
-#else
-        NULL, /* 13: no such eFuse */
-#endif
+        NULL, /* 13: reserved (ECDSA_FORCE_USE_HARDWARE_K of the ESP32-H2 until protocol v10) */
         ESP_EFUSE_DIS_USB_SERIAL_JTAG_ROM_PRINT,
     };
     uint16_t e = 0;
@@ -109,7 +97,7 @@ void secinfo_report(uint8_t out[SECINFO_REPORT_LEN])
     out[12] = rd;
     put16(out + 14, (uint16_t)esp_app_get_description()->secure_version);
     /* Reed-Solomon error counters of BLOCK1..BLOCK10 (4 bits per block: errors, fail). */
-    put32(out + 16, REG_READ(EFUSE_RD_RS_ERR0_REG));
-    put32(out + 20, REG_READ(EFUSE_RD_RS_ERR1_REG));
+    put32(out + 16, REG_READ(EFUSE_RD_RS_DATA_ERR0_REG));
+    put32(out + 20, REG_READ(EFUSE_RD_RS_DATA_ERR1_REG));
     put32(out + 24, update_bootloader_version());
 }

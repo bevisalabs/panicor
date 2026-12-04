@@ -8,9 +8,7 @@ pub const CMD_SET_CERT: u8 = 0x03;
 pub const CMD_SET_CA: u8 = 0x04;
 pub const CMD_SET_HOST_PIN: u8 = 0x05;
 pub const CMD_COMMIT: u8 = 0x06;
-/// ESP32-H2 only (until the ESP32-C5): the public key of a burnt eFuse key after an NVS
-/// erase, adopted by the device only if a fresh signature verifies with it.
-pub const CMD_SET_PUBKEY: u8 = 0x07;
+// 0x07 (SET_PUBKEY, ESP32-H2 only) removed in protocol v11.
 
 pub const MAX_CERT_LEN: usize = 1000;
 pub const PUBKEY_LEN: usize = 65;
@@ -23,8 +21,7 @@ pub mod status {
     pub const LOCKED: u8 = 4;
     /// GENKEY would burn the key irreversibly, but the request did not confirm it.
     pub const CONFIRM_REQUIRED: u8 = 5;
-    /// GENKEY: the key is burnt but the device no longer knows its public key (SET_PUBKEY).
-    pub const PUBKEY_UNKNOWN: u8 = 6;
+    // 6 (public key unknown, ESP32-H2 only) removed in protocol v11.
 
     pub fn describe(s: u8) -> &'static str {
         match s {
@@ -34,7 +31,6 @@ pub mod status {
             INTERNAL => "internal device error",
             LOCKED => "device is locked",
             CONFIRM_REQUIRED => "generating the key is irreversible and was not confirmed",
-            PUBKEY_UNKNOWN => "the device key is burnt but its public key is unknown on the device",
             _ => "unknown status",
         }
     }
@@ -128,7 +124,7 @@ pub mod efuse {
     pub const REVOKE2: u16 = 1 << 10;
     pub const AGGRESSIVE_REVOKE: u16 = 1 << 11;
     pub const WR_DIS_CRYPT_CNT: u16 = 1 << 12;
-    pub const ECDSA_FORCE_HARDWARE_K: u16 = 1 << 13;
+    // bit 13: reserved (ECDSA_FORCE_USE_HARDWARE_K of the ESP32-H2 until protocol v10)
     pub const DIS_USB_SERIAL_JTAG_ROM_PRINT: u16 = 1 << 14;
 
     pub const NAMES: [&str; 15] = [
@@ -145,15 +141,15 @@ pub mod efuse {
         "SECURE_BOOT_KEY_REVOKE2",
         "SECURE_BOOT_AGGRESSIVE_REVOKE",
         "WR_DIS.SPI_BOOT_CRYPT_CNT",
-        "ECDSA_FORCE_USE_HARDWARE_K",
+        "reserved bit 13",
         "DIS_USB_SERIAL_JTAG_ROM_PRINT",
     ];
 
-    /// The eFuse key purposes (ESP32-H2).
+    /// The eFuse key purposes (ESP32-C5).
     pub fn purpose_name(p: u8) -> &'static str {
         match p {
             0 => "USER",
-            1 => "ECDSA_KEY",
+            1 => "ECDSA_KEY_P256",
             4 => "XTS_AES_128_KEY",
             5 => "HMAC_DOWN_ALL",
             6 => "HMAC_DOWN_JTAG",
@@ -162,6 +158,11 @@ pub mod efuse {
             9 => "SECURE_BOOT_DIGEST0",
             10 => "SECURE_BOOT_DIGEST1",
             11 => "SECURE_BOOT_DIGEST2",
+            12 => "KM_INIT_KEY",
+            15 => "XTS_AES_128_PSRAM_KEY",
+            16 => "ECDSA_KEY_P192",
+            17 => "ECDSA_KEY_P384_L",
+            18 => "ECDSA_KEY_P384_H",
             _ => "RESERVED",
         }
     }

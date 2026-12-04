@@ -6,7 +6,7 @@ All integers are little-endian. Both implementations (`host/crates/panicor-proto
 
 ## 1. Link layer
 
-The USB CDC-ACM byte stream carries link frames. On the ESP32-H2 this is the fixed-function
+The USB CDC-ACM byte stream carries link frames. On the ESP32-C5 this is the fixed-function
 USB-Serial-JTAG (VID/PID `303a:1001`, serial number = MAC address); the host identifies the
 dongle by that serial number (`host/systemd/99-panicor.rules`). At power-up the ROM may print
 boot messages on the same port before the firmware runs; the host resynchronises on the frame
@@ -24,7 +24,7 @@ provisioning is a trusted physical step.
 
 | Kind | Name | Direction | Payload |
 |---|---|---|---|
-| `0x01` | HELLO | host → device | `version u8` (=8; =1 in mode 3), `mode u8` (1 session, 2 provision, 3 update) |
+| `0x01` | HELLO | host → device | `version u8` (=11; =1 in mode 3), `mode u8` (1 session, 2 provision, 3 update) |
 | `0x02` | HELLO_ACK | device → host | `version u8`, `mode u8`, `status u8` |
 | `0x03` | TLS | both | opaque TLS bytes; any chunking |
 | `0x04` | PROV_REQ | host → device | `cmd u8`, data |
@@ -275,10 +275,12 @@ UPDATE_BEGIN_BOOTLOADER (`0x17`, 40 bytes, PLAN.md C30c): the same fields, `secu
 being the bootloader version (`esp_bootloader_desc_t.version`, never below the running one).
 The device refuses it (1) while the running app is still pending (the passive app slot is the
 staging area), checks the image as a bootloader there (with Secure Boot: its signature
-against the burnt digests), then copies it over offset 0 and reads it back before it answers
-UPDATE_END; then it reboots. No UPDATE_CONFIRM: the host checks the reported
-`bootloader_version` and boot +1 in UPDATE_STATE. A power loss during the copy bricks the
-device (no recovery bootloader on the H2).
+against the burnt digests and the bootloader anti-rollback eFuse), then copies it into the
+recovery bootloader slot when the ROM uses one, then over the primary bootloader, reading each
+back before it answers UPDATE_END; then it reboots. No UPDATE_CONFIRM: the host checks the
+reported `bootloader_version` and boot +1 in UPDATE_STATE. Without a recovery bootloader a
+power loss during the copy bricks the device. (Device behaviour only; the messages of the
+update mode are unchanged.)
 
 UPDATE_DATA (`0x13`, 248 bytes): `offset u32` (bytes before this chunk), `len u16` (1–240),
 `u16` 0, `data u8×240` (zero padding after `len`). Chunks are sent in order without gaps; the
@@ -331,7 +333,7 @@ the image's version; otherwise the update rolled back.
 sequenceDiagram
   participant H as Host (panicord)
   participant D as Device
-  H->>D: HELLO(version 10, session)
+  H->>D: HELLO(version 11, session)
   D->>H: HELLO_ACK(ok)
   H-->D: TLS 1.3 handshake, mutual auth, pins checked
   Note over H: nonce appended to the record's pending list, fsync
@@ -401,18 +403,14 @@ Commands (PROV_REQ `cmd`):
 | `0x04` | SET_CA | project CA certificate DER (≤ 1000 bytes), optional | — |
 | `0x05` | SET_HOST_PIN | SHA-256 of host certificate DER (32 bytes) | — |
 | `0x06` | COMMIT | — | — |
-| `0x07` | SET_PUBKEY | IK public key, 65 bytes uncompressed SEC1 | — (ESP32-H2 only, see below) |
+
+`0x07` (SET_PUBKEY) is gone since protocol v11 (PLAN.md C42): it handed an ESP32-H2 the public
+key of its eFuse key after an NVS erase. The ESP32-C5 exports it from the ECDSA peripheral, so
+GENKEY on a device with a burnt key always answers with its public key, also after an NVS
+erase.
 
 PROV_RSP status: `0` ok, `1` bad request, `2` wrong state, `3` internal error, `4` locked,
-`5` confirmation required, `6` public key unknown.
-
-ESP32-H2 public key after an NVS erase (PLAN.md C32 option B; **to be replaced on the
-ESP32-C5**, whose ECDSA peripheral exports it): the H2 cannot export the public key of its
-eFuse key, and PSA has no point arithmetic to recover it. GENKEY on a device whose key is
-burnt but whose NVS no longer holds the public key answers `6`. The host offers keys it knows
-(its device records keep `ik_public`; `--ik-public` from the IK certificate) with SET_PUBKEY;
-the device signs a fresh random value with the eFuse key, verifies it with the offered key and
-keeps it only then (`1` otherwise). GENKEY then answers with it as usual.
+`5` confirmation required (`6`, public key unknown, gone since v11).
 
 #### Security report (in INFO, protocol v7, PLAN.md C30b)
 
@@ -423,7 +421,7 @@ Nothing in it is secret. All integers little endian.
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u16 | STATUS `flags` (as in STATUS) |
-| 2 | u16 | eFuse bits: 0 `SECURE_BOOT_EN`, 1 `DIS_DIRECT_BOOT`, 2 `DIS_DOWNLOAD_MODE`, 3 `ENABLE_SECURITY_DOWNLOAD`, 4 `DIS_DOWNLOAD_MANUAL_ENCRYPT`, 5 `DIS_PAD_JTAG`, 6 `DIS_USB_JTAG`, 7 `SOFT_DIS_JTAG` (odd), 8–10 `SECURE_BOOT_KEY_REVOKE0..2`, 11 `SECURE_BOOT_AGGRESSIVE_REVOKE`, 12 write protection of `SPI_BOOT_CRYPT_CNT`, 13 `ECDSA_FORCE_USE_HARDWARE_K`, 14 `DIS_USB_SERIAL_JTAG_ROM_PRINT` |
+| 2 | u16 | eFuse bits: 0 `SECURE_BOOT_EN`, 1 `DIS_DIRECT_BOOT`, 2 `DIS_DOWNLOAD_MODE`, 3 `ENABLE_SECURITY_DOWNLOAD`, 4 `DIS_DOWNLOAD_MANUAL_ENCRYPT`, 5 `DIS_PAD_JTAG`, 6 `DIS_USB_JTAG`, 7 `SOFT_DIS_JTAG` (odd), 8–10 `SECURE_BOOT_KEY_REVOKE0..2`, 11 `SECURE_BOOT_AGGRESSIVE_REVOKE`, 12 write protection of `SPI_BOOT_CRYPT_CNT`, 13 reserved (0; `ECDSA_FORCE_USE_HARDWARE_K` of the ESP32-H2 until v10), 14 `DIS_USB_SERIAL_JTAG_ROM_PRINT` |
 | 4 | u8 | set bits of `SPI_BOOT_CRYPT_CNT` (1 development, 3 release) |
 | 5 | u8 | set bits of `SECURE_VERSION` |
 | 6 | u8×6 | `KEY_PURPOSE_0..5` |
@@ -449,7 +447,7 @@ restricted or off and the eFuse identity key.
   admin re-enrols it.
 - GENKEY always carries the one flag byte; a missing byte or an unknown bit is a bad request.
 - GENKEY with the software backend creates a new key and discards a stored certificate.
-- With the eFuse ECDSA backend (ESP32-H2), creating the key burns it into an eFuse key block,
+- With the eFuse ECDSA backend (ESP32-C5), creating the key burns it into an eFuse key block,
   which cannot be undone:
   - On a device without a key, GENKEY needs the "burn confirmed" bit; without it the device
     answers `5` and writes nothing. `panicor-provision enroll --burn-ecdsa-key` sets the bit;

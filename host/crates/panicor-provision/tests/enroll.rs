@@ -139,15 +139,10 @@ fn reset_needs_re_enrolment() {
     // certificate and their own record): the device makes a new epoch key.
     sim.store.lock().unwrap().erase_nvs();
     let other_rec = dir.join("someone-else");
-    // ESP32-H2 semantics (PLAN.md C32 option B): the erased dongle lost the public key of its
-    // eFuse key; a host without a record of it cannot enrol it, unless it is handed the key
-    // (public: the IK certificate carries it).
-    let err = enroll(&dir, &other_rec, &sim, &opts).unwrap_err();
-    assert!(err.contains("public key was lost") && err.contains("--ik-public"), "{err}");
-    let wrong = EnrollOptions { ik_public: Some(panicor_pki::generate_software_key().unwrap().public_raw), ..opts.clone() };
-    assert!(enroll(&dir, &other_rec, &sim, &wrong).is_err(), "a foreign public key is refused");
-    let ik = first.record.ik_public.clone().expect("the record keeps the IK public key");
-    enroll(&dir, &other_rec, &sim, &EnrollOptions { ik_public: Some(ik), ..opts.clone() }).unwrap();
+    // ESP32-C5: the erased dongle reads the public key back from its eFuse key, so anyone with
+    // the dongle can provision it again; the original host notices (new epoch).
+    let other = enroll(&dir, &other_rec, &sim, &opts).unwrap();
+    assert_eq!(other.identity, first.identity, "same eFuse key, same identity");
     let err = arm(&dir, &rec, &first, &sim).unwrap_err();
     assert!(err.contains("reset since enrolment"), "{err}");
 

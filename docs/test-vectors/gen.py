@@ -73,7 +73,7 @@ TELEMETRY_TAMPER = telemetry(78, 9020, 3, 0x80, 2, (3, 10, 50, 80, 0),
 TELEMETRY_MAGNETIC = telemetry(79, 9040, 2, 0x0100, 2, (3, 10, 50, 80, 1234),
                                (1, -2, 3), (4, -5, 6), (2600, -300, 4100), (0, 0, 0, 16384))
 
-VERSION = 10
+VERSION = 11
 
 # Firmware update (C29)
 UPD_SHA = bytes(range(0xA0, 0xC0))

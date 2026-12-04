@@ -47,7 +47,8 @@ usage:  (defaults: --dir /etc/panicor, --port /dev/panicor or the only Espressif
       create this host's Secure Boot signing key in DIR and a backup key at FILE (another
       medium, kept offline): every dongle this host prepares trusts exactly these two keys
   panicor-provision prepare [--dir DIR] [--port TTY] --backup FILE [--images IDIR]
-      flash a blank ESP32-H2 with the release image set in IDIR (default
+      a blank ESP32-C5 (v1.2 or newer): side-channel eFuses, the key stage (IDIR/keystage
+      burns the device key), then the release image set in IDIR (default
       /usr/share/panicor/firmware, flash.txt) signed with this host's keys; its first boot
       locks it down for good (Secure Boot, flash encryption, JTAG and download mode off).
       Needs esptool, espefuse, espsecure (esptool package), asks for the typed word 'burn'
@@ -57,11 +58,9 @@ usage:  (defaults: --dir /etc/panicor, --port /dev/panicor or the only Espressif
       learn its epoch in a first session and write the device record to RDIR
       (default /var/lib/panicor). Re-enrolling a reset device increments its enrol count.
       --burn-ecdsa-key   allow a device without a key to burn its P-256 key into eFuse
-                         (irreversible; needed once per ESP32-H2, later enrolments reuse it)
+                         (irreversible; once per dongle, later enrolments reuse it;
+                         `prepare` burns it on release boards)
       --accept-tampered  enrol a device that carries the eFuse tamper marker
-      --ik-public HEX    an ESP32-H2 whose NVS was erased lost the public key of its eFuse
-                         key: hand it this one (from its IK certificate); the keys in this
-                         host's records are offered anyway, the dongle takes only its own
   panicor-provision reconfirm [--dir DIR] [--port TTY] [--record-dir RDIR] [--identity HEX]
                               [--accept-tampered]
       after panicord refused a boot jump or an unknown session and you checked the device:
@@ -93,7 +92,6 @@ struct Args {
     image: Option<PathBuf>,
     images: Option<PathBuf>,
     signed: bool,
-    ik_public: Option<Vec<u8>>,
     backup: Option<PathBuf>,
     yes: bool,
 }
@@ -116,7 +114,6 @@ fn parse(args: &[String]) -> Result<Args, String> {
         image: None,
         images: None,
         signed: false,
-        ik_public: None,
         backup: None,
         yes: false,
     };
@@ -135,11 +132,6 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--image" => a.image = Some(it.next().ok_or("--image needs a path")?.into()),
             "--images" => a.images = Some(it.next().ok_or("--images needs a path")?.into()),
             "--signed" => a.signed = true,
-            "--ik-public" => {
-                let h = it.next().ok_or("--ik-public needs 130 hex digits")?;
-                let k = panicor_proto::parse_hex(&h).filter(|k| k.len() == 65 && k[0] == 4).ok_or("--ik-public: expected a 65-byte uncompressed P-256 point in hex")?;
-                a.ik_public = Some(k);
-            }
             "--backup" => a.backup = Some(it.next().ok_or("--backup needs a path")?.into()),
             "--yes" => a.yes = true,
             other => return Err(format!("unknown argument: {other}")),
@@ -186,7 +178,7 @@ fn run_args(a: Args, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<(),
         "enroll" => {
             let dir = need(&a.dir, "--dir")?;
             let port = need(&a.port, "--port")?;
-            let opts = EnrollOptions { burn_confirmed: a.burn_ecdsa_key, accept_tampered: a.accept_tampered, ik_public: a.ik_public.clone() };
+            let opts = EnrollOptions { burn_confirmed: a.burn_ecdsa_key, accept_tampered: a.accept_tampered };
             let e = enroll(&dir, &a.record_dir, || open(&port), &opts)?;
             pin_link(&a.record_dir, &e.record.identity, &port, out);
             say!(out, 
@@ -325,7 +317,7 @@ fn run_args(a: Args, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<(),
             );
             say!(out, 
                 "WARNING: the dongle copies it over its bootloader. A power loss during that copy (about half a \
-                 second) leaves it unbootable FOR GOOD unless it has a recovery bootloader (C5 release boards; the ESP32-H2 has none)."
+                 second) leaves it unbootable FOR GOOD unless it has a recovery bootloader (release boards prepared since PLAN.md C41)."
             );
             if !a.yes {
                 sayn!(out, "Type 'bootloader' to send it (panicord must be stopped): ");

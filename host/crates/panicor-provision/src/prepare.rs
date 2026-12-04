@@ -1,4 +1,4 @@
-//! Preparing a fresh ESP32-C5 or ESP32-H2 (PLAN.md C30b, C41): the host's own Secure Boot
+//! Preparing a fresh ESP32-C5 (PLAN.md C30b, C41, C42): the host's own Secure Boot
 //! signing key, then the device key, then the project's release image set signed with the host
 //! key, so that the first boot locks the chip down. Needs only esptool's tools (`esptool`,
 //! `espefuse`, `espsecure`, from the esptool package; no ESP-IDF). After the first boot
@@ -28,38 +28,33 @@ pub const MANIFEST: &str = "flash.txt";
 /// The key stage image set (unsigned, no Secure Boot), in this subdirectory of the image set.
 pub const KEY_STAGE: &str = "keystage";
 
-/// The chips the release flow knows.
+/// The chips the release flow knows (one since PLAN.md C42; the place to add another).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Chip {
     C5,
-    H2,
 }
 
 impl Chip {
     pub fn name(self) -> &'static str {
         match self {
             Chip::C5 => "ESP32-C5",
-            Chip::H2 => "ESP32-H2",
         }
     }
     fn esptool(self) -> &'static str {
         match self {
             Chip::C5 => "esp32c5",
-            Chip::H2 => "esp32h2",
         }
     }
     /// Where the ROM looks for the bootloader.
     pub fn bootloader_offset(self) -> u32 {
         match self {
             Chip::C5 => 0x2000,
-            Chip::H2 => 0x0,
         }
     }
     /// `esp_chip_id_t` in the image header.
     fn image_id(self) -> u16 {
         match self {
             Chip::C5 => 0x0017,
-            Chip::H2 => 0x0010,
         }
     }
     /// eFuses burnt with espefuse before the first boot: the side-channel settings no ESP-IDF
@@ -68,17 +63,10 @@ impl Chip {
     fn pre_burn(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Chip::C5 => &[("SEC_DPA_LEVEL", "3"), ("XTS_DPA_CLK_ENABLE", "1"), ("ECC_FORCE_CONST_TIME", "1")],
-            Chip::H2 => &[],
         }
     }
     pub fn from_summary(summary: &str) -> Option<Chip> {
-        if summary.contains("ESP32-C5") {
-            Some(Chip::C5)
-        } else if summary.contains("ESP32-H2") {
-            Some(Chip::H2)
-        } else {
-            None
-        }
+        summary.contains("ESP32-C5").then_some(Chip::C5)
     }
 }
 
@@ -111,16 +99,16 @@ pub fn image_target(img: &[u8]) -> Result<ImageTarget, String> {
     }
     let u16_at = |o: usize| u16::from_le_bytes([img[o], img[o + 1]]);
     let id = u16_at(12);
-    let chip = [Chip::C5, Chip::H2]
+    let chip = [Chip::C5]
         .into_iter()
         .find(|c| c.image_id() == id)
-        .ok_or_else(|| format!("image for chip id {id:#06x}: neither ESP32-C5 nor ESP32-H2"))?;
+        .ok_or_else(|| format!("image for chip id {id:#06x}, not for an ESP32-C5"))?;
     Ok(ImageTarget { chip, min_rev: u16_at(15), max_rev: u16_at(17) })
 }
 
 /// The chip in the summary can run the image.
 pub fn check_target(summary: &str, t: &ImageTarget) -> Result<(), String> {
-    let chip = Chip::from_summary(summary).ok_or("neither an ESP32-C5 nor an ESP32-H2 (espefuse summary)")?;
+    let chip = Chip::from_summary(summary).ok_or("not an ESP32-C5 (espefuse summary)")?;
     if chip != t.chip {
         return Err(format!("the chip is an {}, the image set is for the {}", chip.name(), t.chip.name()));
     }
@@ -320,7 +308,7 @@ pub fn check_layout(files: &[(u32, PathBuf)], chip: Chip) -> Result<(), String> 
 /// A blank chip, from `espefuse summary`: nothing security-relevant burnt yet.
 pub fn check_blank(summary: &str) -> Result<(), String> {
     if Chip::from_summary(summary).is_none() {
-        return Err("neither an ESP32-C5 nor an ESP32-H2 (espefuse summary)".into());
+        return Err("not an ESP32-C5 (espefuse summary)".into());
     }
     let field = |name: &str| summary_field(summary, name);
     let mut problems = vec![];
@@ -351,23 +339,14 @@ pub fn check_blank(summary: &str) -> Result<(), String> {
 
 /// What `prepare` burns, irreversibly, in this order.
 pub fn burn_list(chip: Chip) -> String {
+    let Chip::C5 = chip;
     let mut t = String::from("Burnt irreversibly, in this order:\n");
-    if chip == Chip::C5 {
-        t += "  - now, by espefuse: SEC_DPA_LEVEL=3, XTS_DPA_CLK_ENABLE, ECC_FORCE_CONST_TIME (side-channel\n    protection; write-protected by the first boot)\n";
-    }
+    t += "  - now, by espefuse: SEC_DPA_LEVEL=3, XTS_DPA_CLK_ENABLE, ECC_FORCE_CONST_TIME (side-channel\n    protection; write-protected by the first boot)\n";
     t += "  - the key stage: the device key (KEY0, ECDSA P-256, read-protected), generated on the chip\n";
     t += "  - the first boot of the release image: SECURE_BOOT_EN, DIS_DIRECT_BOOT; KEY1 = digest of this\n    host's signing key, KEY2 = digest of the backup key, the other digest slot(s) revoked (no\n    further key can ever be added); a new flash encryption key (KEY3, read-protected),\n    SPI_BOOT_CRYPT_CNT=0b111 and its write protection, DIS_DOWNLOAD_MANUAL_ENCRYPT (no plaintext\n    flashing); DIS_PAD_JTAG, DIS_USB_JTAG, SOFT_DIS_JTAG (no JTAG, ever); DIS_DOWNLOAD_MODE (no\n    esptool/espefuse on this chip, ever; updates over panicor only); RD_DIS write-protected\n";
-    if chip == Chip::C5 {
-        t += "  - also at the first boot: XTS pseudo rounds HIGH, the side-channel group write-protected,\n    the recovery bootloader sector (0x3F0000); at the next boot bootloader anti-rollback\n";
-    }
+    t += "  - also at the first boot: XTS pseudo rounds HIGH, the side-channel group write-protected,\n    the recovery bootloader sector (0x3F0000); at the next boot bootloader anti-rollback\n";
     t += "From then on the dongle only takes images signed with this host's key or the backup key.";
     t
-}
-
-/// The file `prepare` writes the device key's public key to (hex, uncompressed SEC1): the
-/// ESP32-H2 cannot read it back after the release flash erased NVS (`enroll --ik-public`).
-pub fn ik_public_file(work: &Path, serial: &str) -> PathBuf {
-    work.join(format!("{serial}.ik_public"))
 }
 
 pub struct Prepare<'a> {
@@ -526,11 +505,7 @@ pub fn prepare(
     let ks_info = wait_info(info, "flashing the key stage")?;
     let pubkey = genkey()?;
     let serial: String = ks_info.serial.iter().map(|b| format!("{b:02x}")).collect();
-    let hex: String = pubkey.iter().map(|b| format!("{b:02x}")).collect();
-    let ikf = ik_public_file(&p.work, &serial);
-    let _ = fs::remove_file(&ikf);
-    write_new(&ikf, &format!("{hex}\n"), 0o644)?;
-    w(out, &format!("device key burnt (KEY0); public key in {}", ikf.display()))?;
+    w(out, &format!("device key burnt (KEY0) on {serial}: identity {}", crate::label(&panicor_link::ids::key_id(&pubkey))))?;
 
     write(&flash)?;
     w(out, "release set flashed; first boot running (encrypts the flash in place and burns the eFuses; do not unplug)")?;
@@ -540,10 +515,7 @@ pub fn prepare(
     if !gaps.is_empty() {
         return Err(format!("the dongle is NOT in the release state: {}", gaps.join("; ")));
     }
-    match chip {
-        Chip::C5 => w(out, "prepared: release state. Next: enrol it (panicor-provision enroll).")?,
-        Chip::H2 => w(out, &format!("prepared: release state. Next: enrol it (panicor-provision enroll; it finds the public key in {}, or pass --ik-public {hex}).", ikf.display()))?,
-    }
+    w(out, "prepared: release state. Next: enrol it (panicor-provision enroll).")?;
     Ok(())
 }
 
@@ -553,7 +525,7 @@ mod tests {
 
     #[test]
     fn blank_chip_check() {
-        let blank = "Detecting chip type... ESP32-H2\nSECURE_BOOT_EN (BLOCK0)    Set ... = False R/W (0b0)\n\
+        let blank = "Detecting chip type... ESP32-C5\nSECURE_BOOT_EN (BLOCK0)    Set ... = False R/W (0b0)\n\
 SPI_BOOT_CRYPT_CNT (BLOCK0)  Enables ... = Disable R/W (0b000)\n\
 KEY_PURPOSE_0 (BLOCK0) P = USER R/W (0x0)\nKEY_PURPOSE_1 (BLOCK0) P = USER R/W (0x0)\n\
 KEY_PURPOSE_2 (BLOCK0) P = USER R/W (0x0)\nKEY_PURPOSE_3 (BLOCK0) P = USER R/W (0x0)\n\
@@ -563,8 +535,8 @@ DIS_DOWNLOAD_MODE (BLOCK0) R = False R/W (0b0)\n";
         let devkit = blank.replace("KEY_PURPOSE_0 (BLOCK0) P = USER", "KEY_PURPOSE_0 (BLOCK0) P = ECDSA_KEY").replace("= False R/W (0b0)\nSPI", "= True R/W (0b1)\nSPI");
         let e = check_blank(&devkit).unwrap_err();
         assert!(e.contains("SECURE_BOOT_EN") && e.contains("KEY_PURPOSE_0"), "{e}");
-        assert!(check_blank(&blank.replace("ESP32-H2", "ESP32-C6")).is_err());
-        assert_eq!(check_blank(&blank.replace("ESP32-H2", "ESP32-C5")), Ok(()));
+        assert!(check_blank(&blank.replace("ESP32-C5", "ESP32-C6")).is_err());
+        assert!(check_blank(&blank.replace("ESP32-C5", "ESP32-H2")).is_err());
     }
 
     #[test]
@@ -579,7 +551,6 @@ DIS_DOWNLOAD_MODE (BLOCK0) R = False R/W (0b0)\n";
         assert!(manifest(&d).is_err());
         fs::write(d.join(MANIFEST), "0x1000 bootloader.bin\n0x10000 partition-table.bin\n0x20000 panicor.bin\n").unwrap();
         let m = manifest(&d).unwrap();
-        assert!(check_layout(&m, Chip::H2).unwrap_err().contains("0x0"));
         assert!(check_layout(&m, Chip::C5).unwrap_err().contains("0x2000"));
         fs::write(d.join(MANIFEST), "0x2000 bootloader.bin\n0x10000 partition-table.bin\n0x20000 panicor.bin\n").unwrap();
         assert_eq!(check_layout(&manifest(&d).unwrap(), Chip::C5), Ok(()));
@@ -599,7 +570,7 @@ DIS_DOWNLOAD_MODE (BLOCK0) R = False R/W (0b0)\n";
     fn image_and_chip_revision() {
         let c5_release = image_target(&header(0x17, 102, 199)).unwrap();
         assert_eq!(c5_release, ImageTarget { chip: Chip::C5, min_rev: 102, max_rev: 199 });
-        assert_eq!(image_target(&header(0x10, 0, 199)).unwrap().chip, Chip::H2);
+        assert!(image_target(&header(0x10, 0, 199)).is_err()); // ESP32-H2
         assert!(image_target(&header(0x0d, 0, 199)).is_err()); // ESP32-C6
         assert!(image_target(&[0u8; 32]).is_err());
 
@@ -616,20 +587,15 @@ WAFER_VERSION_MAJOR (BLOCK1)   Major chip version = {major} R/W (0b{major:02b})\
         assert_eq!(check_target(&summary("ESP32-C5", 1, 2), &c5_release), Ok(()));
         assert_eq!(check_target(&summary("ESP32-C5", 1, 3), &c5_release), Ok(()));
         assert!(check_target(&summary("ESP32-C5", 2, 0), &c5_release).is_err()); // above max
-        assert!(check_target(&summary("ESP32-H2", 1, 2), &c5_release).unwrap_err().contains("ESP32-H2"));
-        let h2 = image_target(&header(0x10, 0, 199)).unwrap();
-        assert_eq!(check_target(&summary("ESP32-H2", 0, 1), &h2), Ok(()));
+        assert!(check_target(&summary("ESP32-H2", 1, 2), &c5_release).unwrap_err().contains("not an ESP32-C5"));
     }
 
     #[test]
     fn burn_lists() {
         let c5 = burn_list(Chip::C5);
         assert!(c5.contains("SEC_DPA_LEVEL=3") && c5.contains("XTS_DPA_CLK_ENABLE") && c5.contains("recovery bootloader"));
-        let h2 = burn_list(Chip::H2);
-        assert!(!h2.contains("SEC_DPA_LEVEL") && h2.contains("device key (KEY0"));
-        // the device key before the first secure boot in both
-        for l in [&c5, &h2] {
-            assert!(l.find("key stage").unwrap() < l.find("first boot of the release image").unwrap());
-        }
+        // the side-channel eFuses and the device key before the first secure boot
+        assert!(c5.find("SEC_DPA_LEVEL").unwrap() < c5.find("key stage").unwrap());
+        assert!(c5.find("key stage").unwrap() < c5.find("first boot of the release image").unwrap());
     }
 }
