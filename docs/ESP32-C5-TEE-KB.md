@@ -311,6 +311,21 @@ flashed with `esptool --before no-reset`.
 - Measured: 200 KB transfer 1.9 s, switch and boot into the new TEE ~1 s; the host's
   attestation then reports the new `calc_digest`.
 
+## 9f. Release storage, the locked devkit and bootloader writes (2026-12-04)
+
+- Second devkit: KEY3 = HMAC_UP burnt by espefuse (RD_DIS already locked: not
+  read-protected; readable by espefuse until secure download mode closed that), TEE built
+  with `SECURE_TEE_SEC_STG_EFUSE_HMAC_KEY_ID=3` in release mode: the TEE starts, secure
+  storage, EK rotation, attestation key and a TEE update all work.
+- The app (REE) can still burn BLOCK0 eFuses under ESP-TEE: fast wake off, DIS_USB_JTAG,
+  DIS_PAD_JTAG, ENABLE_SECURITY_DOWNLOAD all ESP_OK from `secfuse.c`.
+- **The TEE refuses app writes to the bootloader region** (0x2000 up to the partition table)
+  and the partition table, whatever the app's own dangerous-write setting, unless
+  `CONFIG_SPI_FLASH_DANGEROUS_WRITE_ALLOWED` (which would open it for good). The recovery
+  bootloader slot (0x3F0000) is not protected. panicor's bootloader update therefore wrote
+  the recovery copy and failed at the primary ("copy to PrimaryBTLDR failed"); the primary
+  stayed intact. Plan: a TEE service writes the verified bootloader (PLAN.md C46 6b).
+
 ## 10. Security assessment for panicor
 
 - Gains: device key (IK) usable only through our TEE service with a certify-only policy;

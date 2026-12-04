@@ -2025,6 +2025,21 @@ flowchart LR
        firmware burns fast wake off, USB/pad JTAG off, secure download mode; (4) updates of
        app, bootloader and TEE over the link, arming. After (3) esptool can no longer rescue
        the board.
+       Done 2026-12-04 (user go "A and B"): (1) KEY3 = HMAC_UP (host RNG, key file shredded,
+       not read-protected, block and purpose write-protected); (2) reflash with the TEE in
+       release storage mode: the TEE starts, re-enrolment, arming with attestation, 3 epoch
+       rotations, a TEE update into tee_1, arming again; (3) the locked app over the link
+       burnt fast wake off, USB and pad JTAG off, secure download mode (all ESP_OK under the
+       TEE; STATUS flags secure-boot,secure-download); (4) on the locked board: app update
+       and TEE update over the link, arming with attestation. FAILED: the bootloader update —
+       the TEE refuses every app write to the primary bootloader region
+       (`esp_tee_flash_check_prange_write_protected` without
+       SPI_FLASH_DANGEROUS_WRITE_ALLOWED); the recovery copy was written, the primary stayed
+       intact. Bootloader updates under the TEE need step 6b. The JTAG-disabled STATUS flag
+       stays off: it also asks for SOFT_DIS_JTAG, which the locked profile does not burn.
+    6b. [ ] Bootloader updates under the TEE: a panicor TEE service copies the staged,
+       verified bootloader over the primary (the TEE may write there; the app never), instead of
+       allowing dangerous writes for the app.
 
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
