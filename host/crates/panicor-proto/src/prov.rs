@@ -67,7 +67,7 @@ pub enum DeviceProvState {
 pub enum KeyBackend {
     /// Key in flash (development only).
     Software,
-    /// P-256 key in an eFuse key block, used by the ECDSA peripheral (ESP32-H2).
+    /// P-256 key in an eFuse key block, used by the ECDSA peripheral (ESP32-C5).
     EfuseEcdsa,
 }
 

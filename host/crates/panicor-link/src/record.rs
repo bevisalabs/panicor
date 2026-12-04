@@ -44,8 +44,8 @@ pub struct Record {
     pub pending: Vec<[u8; 16]>,
     /// The bootloader version this host installed last (0: none); never installs an older one.
     pub bootloader_version: u32,
-    /// The IK public key (65 bytes), so this host can hand it back to an ESP32-H2 whose NVS was
-    /// erased (PLAN.md C32 option B). None in records from before.
+    /// The IK public key (65 bytes) the device was enrolled with (for audits; the ESP32-C5
+    /// reads its own back). None in records from before.
     pub ik_public: Option<Vec<u8>>,
     /// The dongle's USB path at enrolment (`usbpath::UsbPath::pinned`, PLAN.md C34 #8), and
     /// the epoch key challenge round trip then, ms. None: pinned at the next arming.
