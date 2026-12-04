@@ -1705,9 +1705,11 @@ flowchart LR
        option exists only in the insecure menu) and by the firmware (development builds);
        recovery and anti-rollback in the firmware; `prepare` for both chips with the key stage;
        tests: core 1700 checks, host 219, interop 52/52 (no change in the linux build's paths),
-       `prepare` against the real devkit refused v1.0 before burning. NOT yet run on hardware:
-       the firmware's eFuse burns, the recovery copy, anti-rollback, the key stage, the C5
-       release first boot (needs a fresh C5 v1.2+).
+       `prepare` against the real devkit refused v1.0 before burning. On hardware 2026-12-04
+       (second devkit D0:CF:13:E5:12:24, hardware-tests.md): key stage, firmware eFuse burns
+       in the right order, recovery copy and sector, anti-rollback, bootloader update through
+       the recovery slot — all pass. Open: the ROM loading the recovery bootloader for real;
+       a C5 release first boot via `prepare` (needs chip v1.2+).
     4. [x] d. Built for the newest chip revision: C5 release images require revision v1.2
        (`ESP32C5_REV_MIN_102`: HUK-576 fixed; v1.3 when the ordered chips are v1.3); the
        release flow refuses an older chip before burning. Key Manager / XTS-AES-256 and ECDSA

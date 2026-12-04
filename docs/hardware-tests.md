@@ -316,6 +316,25 @@ factory-fresh before; wiring as in `docs/sensor-wiring.md` (C5 devkit). Dev CA
 | Same 4 warm reboots, brownout sleep OFF (app 12d2238, ESP-IDF default: detector level 7 = 2.51 V, reset) | 4/4 the dongle came back: each time `rst:0xf (RTC_BOD_SYS)`, `boot:0x3e (SPI_FAST_FLASH_BOOT)`, no ROM loop. Reboot 1 had a second reset 0.45 s into the app (`rst:0x12 (RTC_SWDT_SYS)`, the hardware super watchdog, most likely a second dip; after `ks-ecdsa: device key in eFuse block 4`), so one boot more. **Result: brownout sleep makes no difference on the C5**; both variants count one boot per host reboot (once two) |
 | Afterwards on the development machine | `secure.sh update` refused: "boot 10 expected 3" (the warm reboots and replugs counted, as designed); `reconfirm` accepted it. The reason for the extra boots is visible only on the console, not to the host (PLAN.md C41) |
 
+### Second ESP32-C5 devkit: hardening eFuses (PLAN.md C41 c, 2026-12-04)
+
+ESP32-C5HF4 rev v1.0, USB serial D0:CF:13:E5:12:24, eFuses factory-fresh before. Dev CA
+`~/.local/share/panicor-hw`, records `records-c5b`; build `secure.sh build dev` with
+`PANICOR_EXTRA_DEFAULTS=sdkconfig.defaults.harden-devkit`.
+
+| Step | Result |
+|---|---|
+| Wiring check (software key) | first `bno08x: reset failed: ESP_ERR_TIMEOUT` (a loose wire on the breakout, fixed); then enrolment, dry-run arming 1.27 s, 50 frames/s. Once after replugging the firmware did not answer the host until a USB reset (console: "ready") — watch whether it recurs |
+| Key stage: plain eFuse-key image, `enroll --burn-ecdsa-key` | KEY0 = ECDSA_KEY_P256, read-protected, identity 8e5ce0a7f77de13f |
+| `secure.sh flash-first dev`, first boot | bootloader: SECURE_BOOT_EN, KEY1 digest, KEY2 XTS key, CRYPT_CNT 1, XTS_DPA_PSEUDO_LEVEL 3, WR_DIS RD_DIS; ESP-IDF app start: ECC_FORCE_CONST_TIME; firmware (`secfuse`): SEC_DPA_LEVEL 3, XTS_DPA_CLK_ENABLE, **then** WR_DIS bit 14 (all five values set before the lock), bootloader copied to 0x3F0000 and read back, **then** RECOVERY_BOOTLOADER_FLASH_SECTOR 0x3F0 |
+| Next boot | BOOTLOADER_ANTI_ROLLBACK_EN (version 0, not raised) |
+| Re-enrolment after the flash erase | same identity (public key from the eFuse key), enrol count 2 |
+| Dry-run arming | authenticated 0.29 s, armed 1.37 s, 50 frames/s, flags secure-boot, efuse-identity |
+| Bootloader update over the link | "writing the recovery bootloader (version 3)", then the primary, "installed (recovery copy too)", rebooted through Secure Boot, boot 1 |
+
+Not tested yet: the ROM actually loading the recovery bootloader when the primary is broken;
+the release flow (`prepare`, needs chip v1.2+: this devkit is v1.0).
+
 ## 5. Release hardening (irreversible: production device)
 
 Follow `docs/hardening.md` "Procedure". Then:
