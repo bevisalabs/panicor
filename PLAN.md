@@ -1843,6 +1843,9 @@ flowchart LR
        so a locked board is updated only over the link. JTAG: off for good, no
        re-enabling (user, 2026-12-04; an HMAC unlock token is a fixed secret outside the chip,
        a CA signature around it adds nothing, and its key block is needed by the TEE).
+       Corrected the same day: a JTAG key block stays free (KEY5), and a CA signature does
+       help when the token is stored on the dongle. Unlock variants (passphrase, CA
+       signature, both) recorded in docs/jtag-unlock.md, not decided.
        4. PMP/IDRAM split, memory protection, hardware stack guard and stack protector
        on in every build; input hysteresis per pin in software (no `HYS_EN_PAD` eFuse).
        5. `sdkconfig.defaults.rev12` builds; tests wait for v1.2 boards.

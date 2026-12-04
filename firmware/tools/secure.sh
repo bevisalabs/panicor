@@ -9,6 +9,9 @@
 #   secure.sh sign   MODE            signed bootloader and app in build-secure-<MODE>/signed/
 #   secure.sh efuse-check            read-only eFuse summary (then the chip is reset into the app)
 #   secure.sh flash-first dev        erase + flash the signed images; the first boot burns
+#   secure.sh reflash dev            a board secured before (development flash encryption,
+#                                    ROM download open): erase + write the signed images
+#                                    encrypted, also a new flash layout (TEE); burns nothing
 #   secure.sh update MODE            signed app over the authenticated link (panicor-provision)
 #   secure.sh update-bootloader dev  the signed bootloader over the link (RISK: power loss
 #                                    during the device's copy bricks it; a dev board can be
@@ -146,6 +149,13 @@ sign)
     echo "bootloader signed with ${#keys[@]} key(s)"
     espsecure sign-data --version 2 --keyfile "$PANICOR_SIGNING_KEY" --output "$b/signed/panicor.bin" "$b/panicor.bin"
     espsecure verify-signature --version 2 --keyfile "$PANICOR_SIGNING_KEY" "$b/signed/panicor.bin"
+    # ESP-TEE (PLAN.md C46): the TEE image is checked by the bootloader with the same key.
+    if [ -f "$b/esp_tee/esp_tee.bin" ]; then
+        espsecure sign-data --version 2 --keyfile "$PANICOR_SIGNING_KEY" --output "$b/signed/esp_tee.bin" "$b/esp_tee/esp_tee.bin"
+        espsecure verify-signature --version 2 --keyfile "$PANICOR_SIGNING_KEY" "$b/signed/esp_tee.bin"
+    else
+        rm -f "$b/signed/esp_tee.bin"
+    fi
     sha256sum "$b/signed/"*.bin
     ;;
 efuse-check)
@@ -178,6 +188,44 @@ flash-first)
     echo "== eFuses after the first boot (read-only)"
     efuse_summary "after-first-$m"
     diff <(grep -E "= " "$s") <(grep -E "= " "$state/efuse-after-first-$m.txt") || true
+    ;;
+reflash)
+    m=$(mode_of "${1:-}")
+    [ "$m" = dev ] || { echo "only development boards (release boards have no ROM download mode)"; exit 2; }
+    b=$(build_dir "$m")
+    for f in signed/bootloader.bin signed/panicor.bin partition_table/partition-table.bin; do
+        [ -f "$b/$f" ] || { echo "missing $b/$f (build, then sign)"; exit 1; }
+    done
+    echo "== eFuses now (read-only)"
+    efuse_summary "before-reflash"
+    s="$state/efuse-before-reflash.txt"
+    [ "$(field "$s" SECURE_BOOT_EN)" = True ] || { echo "Secure Boot is not on: use flash-first"; exit 1; }
+    case "$(field "$s" SPI_BOOT_CRYPT_CNT)" in Enable|0b001|1) ;; *)
+        echo "flash encryption is not in development mode (SPI_BOOT_CRYPT_CNT $(field "$s" SPI_BOOT_CRYPT_CNT))"; exit 1 ;; esac
+    [ "$(field "$s" DIS_DOWNLOAD_MODE)" = False ] && [ "$(field "$s" ENABLE_SECURITY_DOWNLOAD)" = False ] \
+        || { echo "ROM download mode is closed or secure: no encrypted writes"; exit 1; }
+    pt=$(sed -n 's/^CONFIG_PARTITION_TABLE_OFFSET=//p' "$b/sdkconfig")
+    bl=$(sed -n 's/^CONFIG_BOOTLOADER_OFFSET_IN_FLASH=//p' "$b/sdkconfig")
+    app=$(python3 "$IDF_PATH/components/partition_table/parttool.py" -q --partition-table-file \
+        "$b/partition_table/partition-table.bin" --partition-table-offset "$pt" get_partition_info \
+        --partition-name ota_0 --info offset)
+    imgs=("$bl" "$b/signed/bootloader.bin" "$pt" "$b/partition_table/partition-table.bin" "$app" "$b/signed/panicor.bin")
+    rec=$(sed -n 's/^CONFIG_BOOTLOADER_RECOVERY_OFFSET=//p' "$b/sdkconfig")
+    [ -n "$rec" ] && imgs+=("$rec" "$b/signed/bootloader.bin")
+    if grep -q '^CONFIG_SECURE_ENABLE_TEE=y' "$b/sdkconfig"; then
+        [ -f "$b/signed/esp_tee.bin" ] || { echo "missing $b/signed/esp_tee.bin (sign)"; exit 1; }
+        tee=$(python3 "$IDF_PATH/components/partition_table/parttool.py" -q --partition-table-file \
+            "$b/partition_table/partition-table.bin" --partition-table-offset "$pt" get_partition_info \
+            --partition-name tee_0 --info offset)
+        imgs+=("$tee" "$b/signed/esp_tee.bin")
+    fi
+    echo "Erase the whole flash of $PANICOR_SERIAL, then write encrypted:"
+    for ((i = 0; i < ${#imgs[@]}; i += 2)); do echo "  ${imgs[i]}  ${imgs[i+1]#"$b"/}"; done
+    echo "No eFuse is burnt. All data on the dongle is lost: re-enrol it afterwards."
+    read -r -p "Type 'reflash' to go on: " a
+    [ "$a" = reflash ] || { echo "stopped"; exit 1; }
+    esptool --chip "$chip" --port "$PANICOR_PORT" erase-flash
+    esptool --chip "$chip" --port "$PANICOR_PORT" --after hard-reset write-flash --encrypt --force "${imgs[@]}"
     ;;
 update)
     m=$(mode_of "${1:-}")
