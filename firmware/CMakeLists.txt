@@ -3,8 +3,9 @@ cmake_minimum_required(VERSION 3.16)
 # (ESP-IDF 6.1's esp-tls did not compile with TLS 1.3 for the earlier ESP32-H2, an upstream bug).
 # esp_tee and the REE side of its secure storage: their Kconfig must be visible for the TEE
 # profile (PLAN.md C46); without SECURE_ENABLE_TEE they add no code.
-set(EXTRA_COMPONENT_DIRS "$ENV{IDF_PATH}/components/esp_tee/subproject/components/tee_sec_storage")
-set(COMPONENTS main esp_tee tee_sec_storage panicor_tee)
+set(EXTRA_COMPONENT_DIRS "$ENV{IDF_PATH}/components/esp_tee/subproject/components/tee_sec_storage"
+                         "$ENV{IDF_PATH}/components/esp_tee/subproject/components/tee_ota_ops")
+set(COMPONENTS main esp_tee tee_sec_storage tee_ota_ops panicor_tee)
 
 # Image version (esp_app_desc_t.version, PLAN.md C44): "<major>.<minor>.<patch>+<build>.g<commit>"
 # with <build> = commits on this branch, which only grows; the dongle and the host refuse an

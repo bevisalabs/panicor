@@ -22,3 +22,7 @@ secure_services:
         type: custom
         function: panicor_tee_att_pubkey
         args: 1
+      - id: 215
+        type: custom
+        function: panicor_tee_secure_version
+        args: 1

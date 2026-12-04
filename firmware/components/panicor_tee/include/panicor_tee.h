@@ -29,6 +29,8 @@ esp_err_t panicor_tee_init(void);
 /* Self-test builds only: runs the TEE brownout handler (resets the chip). */
 esp_err_t panicor_tee_bod_test(void);
 esp_err_t panicor_tee_ik_pubkey(uint8_t pub[PANICOR_TEE_PUB_LEN]);
+/* Secure version of the running TEE image (refuse TEE updates below it). */
+esp_err_t panicor_tee_secure_version(uint32_t *out);
 /* Public key of ESP-TEE's attestation key (created on first use), to be certified by IK. */
 esp_err_t panicor_tee_att_pubkey(uint8_t pub[PANICOR_TEE_PUB_LEN]);
 /* An ESP-TEE attestation token (JSON) for a 32-byte challenge, through the normal call

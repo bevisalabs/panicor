@@ -260,6 +260,7 @@ static size_t host_msg_len(uint8_t type)
         return PC_CHALLENGE_LEN;
     case PC_MSG_UPDATE_BEGIN:
     case PC_MSG_UPDATE_BEGIN_BOOTLOADER:
+    case PC_MSG_UPDATE_BEGIN_TEE:
         return PC_UPDATE_BEGIN_LEN;
     case PC_MSG_UPDATE_DATA:
         return PC_UPDATE_DATA_LEN;
@@ -297,10 +298,13 @@ static pc_msg_rx_result_t decode_host(const uint8_t *m, pc_host_msg_t *out)
         return PC_MSG_RX_CHALLENGE;
     case PC_MSG_UPDATE_BEGIN:
     case PC_MSG_UPDATE_BEGIN_BOOTLOADER:
+    case PC_MSG_UPDATE_BEGIN_TEE:
         out->begin.size = r32(b);
         out->begin.secure_version = r32(b + 4);
         memcpy(out->begin.sha256, b + 8, 32);
-        return m[0] == PC_MSG_UPDATE_BEGIN ? PC_MSG_RX_UPDATE_BEGIN : PC_MSG_RX_UPDATE_BEGIN_BOOTLOADER;
+        return m[0] == PC_MSG_UPDATE_BEGIN            ? PC_MSG_RX_UPDATE_BEGIN
+               : m[0] == PC_MSG_UPDATE_BEGIN_TEE      ? PC_MSG_RX_UPDATE_BEGIN_TEE
+                                                      : PC_MSG_RX_UPDATE_BEGIN_BOOTLOADER;
     case PC_MSG_UPDATE_DATA: {
         uint16_t n = r16(b + 4);
         if (n == 0 || n > PC_UPDATE_CHUNK || b[6] != 0 || b[7] != 0 || !all_zero(b + 8 + n, PC_UPDATE_CHUNK - n)) {

@@ -271,6 +271,36 @@ flashed with `esptool --before no-reset`.
 - Verified on the devkit: certificate issued on first use, digests pinned at the first
   arming, checked at the next ones; a wrong expected app digest refuses arming.
 
+## 9e. TEE updates over the link (PLAN.md C46 step 4, verified 2026-12-04)
+
+- API (REE, `tee_ota_ops`, noniram service calls): `esp_tee_ota_begin()` erases the passive
+  `tee_N` slot, `esp_tee_ota_write(rel_offset, data, size)`, `esp_tee_ota_end()` verifies the
+  image (`esp_image_verify`: format, hash, with Secure Boot the signature), marks it NEW and
+  calls `esp_tee_system_reset()` (no return on success). The component must be in
+  `EXTRA_COMPONENT_DIRS` and `COMPONENTS` like `tee_sec_storage`.
+- **Write alignment:** the TEE writes with `bootloader_flash_write`; with flash encryption
+  address and size must be **32-byte aligned** and the source 4-byte aligned, otherwise
+  `ESP_ERR_FLASH_OP_FAIL` (the reason is logged only by the TEE, invisible with TEE logging
+  off). 240-byte chunks fail; panicor collects 1 KB blocks in an aligned buffer and pads the
+  last one with 0xFF.
+- Erasing the 256 KB slot is reported after ~18 ms (measured around the call). The erase works
+  (a correctly signed image written over a previous, refused one in the same slot verifies), so
+  the timing remains unexplained.
+- The restart by ESP-TEE shows as `rst:0x10 (RTC_WDT_SYS)`; the app sees no brownout or
+  panic. A refused image: `ESP_ERR_IMAGE_INVALID` returned to the app, the old TEE stays.
+- Boot states: NEW → PENDING_VERIFY at the first boot, valid once the REE starts, else
+  INVALID and the other slot boots. Not provoked on hardware.
+- No TEE anti-rollback in v6.1 (master 35950be70c adds it). The TEE's `esp_app_desc` is its
+  own; `secure_version` = `CONFIG_BOOTLOADER_APP_SECURE_VERSION` of the app's config, version
+  string `ESP_TEE_VERSION_STR` ("1.1.0~v6.1.1", the same for every build). panicor's service
+  215 returns it; a TEE without that service returns -1 for an ID above its table (the
+  dispatcher checks `id >= MAX_SECURE_SERVICES_ID`; IDs inside the table without a service
+  assert).
+- Order: update the app first (it must work with the running TEE), then the TEE. App and TEE
+  share the secure service table; new services only append IDs.
+- Measured: 200 KB transfer 1.9 s, switch and boot into the new TEE ~1 s; the host's
+  attestation then reports the new `calc_digest`.
+
 ## 10. Security assessment for panicor
 
 - Gains: device key (IK) usable only through our TEE service with a certify-only policy;

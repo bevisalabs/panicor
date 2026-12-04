@@ -288,7 +288,8 @@ static int read_first(tls_t *t, pc_host_msg_t *m, pc_msg_rx_result_t *kind, bool
             continue;
         }
         bool ok = update_mode ? (res == PC_MSG_RX_UPDATE_QUERY || res == PC_MSG_RX_UPDATE_CONFIRM ||
-                                 res == PC_MSG_RX_UPDATE_BEGIN || res == PC_MSG_RX_UPDATE_BEGIN_BOOTLOADER)
+                                 res == PC_MSG_RX_UPDATE_BEGIN || res == PC_MSG_RX_UPDATE_BEGIN_BOOTLOADER ||
+                                 res == PC_MSG_RX_UPDATE_BEGIN_TEE)
                               : res == PC_MSG_RX_CONFIG;
         if (!ok || used != (size_t)r) {
             return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
@@ -316,11 +317,12 @@ static int send_update_ack(tls_t *t, uint8_t stage, uint8_t status)
 
 /* An update session (docs/protocol.md "Firmware update"): BEGIN was read; DATA chunks in
  * order, each answered, then END. Returns 0 only when the new image is set to boot. */
-static int serve_update(tls_t *t, const pc_update_begin_t *begin, bool bootloader)
+static int serve_update(tls_t *t, const pc_update_begin_t *begin, pc_msg_rx_result_t kind)
 {
-    uint8_t st = tamper_detected() ? PC_UPDATE_TAMPERED
-                 : bootloader      ? update_begin_bootloader(begin)
-                                   : update_begin(begin);
+    uint8_t st = tamper_detected()                         ? PC_UPDATE_TAMPERED
+                 : kind == PC_MSG_RX_UPDATE_BEGIN_BOOTLOADER ? update_begin_bootloader(begin)
+                 : kind == PC_MSG_RX_UPDATE_BEGIN_TEE        ? update_begin_tee(begin)
+                                                             : update_begin(begin);
     int r = send_update_ack(t, PC_UPDATE_STAGE_BEGIN, st);
     if (r != 0 || st != PC_UPDATE_OK) {
         update_abort();
@@ -498,8 +500,9 @@ static int serve_update_mode(tls_t *t, bool *updated)
         if (r != 0) {
             return r;
         }
-        if (kind == PC_MSG_RX_UPDATE_BEGIN || kind == PC_MSG_RX_UPDATE_BEGIN_BOOTLOADER) {
-            r = serve_update(t, &m.begin, kind == PC_MSG_RX_UPDATE_BEGIN_BOOTLOADER);
+        if (kind == PC_MSG_RX_UPDATE_BEGIN || kind == PC_MSG_RX_UPDATE_BEGIN_BOOTLOADER ||
+            kind == PC_MSG_RX_UPDATE_BEGIN_TEE) {
+            r = serve_update(t, &m.begin, kind);
             *updated = r == 0;
             return r;
         }

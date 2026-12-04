@@ -104,6 +104,8 @@ UPDATE_ACK_CONFIRM = struct.pack("<BBHI", 4, 0, 0, 0)
 LOG_TEXT = b"W (1234) session: session failed: -0x7280"
 LOG = struct.pack("<IHBB", 17, 2, ord("W"), len(LOG_TEXT)) + LOG_TEXT.ljust(128, b"\0")
 UPDATE_BEGIN_BOOTLOADER = struct.pack("<II", 45056, 2) + UPD_SHA  # size, bootloader version
+# Update mode extension (C46): a TEE image follows; size, secure version, SHA-256
+UPDATE_BEGIN_TEE = struct.pack("<II", 196608, 1) + UPD_SHA
 
 # Attestation (protocol v12, C46). ATTEST_REQUEST: nonce[32], offset u16, reserved u16.
 # ATTEST_DATA: status u8, len u8, total u16, offset u16, reserved u16, data[200] zero-padded.
@@ -144,6 +146,7 @@ VECTORS = [
     ("msg_update_ack_confirm", msg(0x04, UPDATE_ACK_CONFIRM)),
     ("msg_update_begin_bootloader", msg(0x17, UPDATE_BEGIN_BOOTLOADER)),
     ("msg_log", msg(0x06, LOG)),
+    ("msg_update_begin_tee", msg(0x19, UPDATE_BEGIN_TEE)),
     ("msg_attest_request", msg(0x18, ATTEST_REQUEST)),
     ("msg_attest_data", msg(0x07, ATTEST_DATA)),
     ("msg_attest_data_last", msg(0x07, ATTEST_DATA_LAST)),

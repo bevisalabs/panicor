@@ -37,6 +37,10 @@ usage:  (defaults: --dir /etc/panicor, --port /dev/panicor or the only Espressif
   panicor-provision state [--dir DIR] [--port TTY] [--record-dir RDIR] [--identity HEX]
       read-only: firmware and bootloader versions, pending update, counters (update mode,
       answered by every firmware from 1.0 on)
+  panicor-provision update-tee [--dir DIR] [--port TTY] --image FILE [--identity HEX] [--yes]
+      replace the dongle's TEE (update mode, PLAN.md C46): FILE is the signed ESP-TEE image
+      (esp_tee.bin); never a lower secure version than the running TEE. The new TEE is
+      confirmed by an attestation and pinned in the device record
   panicor-provision update-bootloader [--dir DIR] [--port TTY] --image FILE [--backup FILE]
                                       [--signed] [--identity HEX] [--yes]
       replace the dongle's bootloader (update mode): FILE is signed with this host's key (and
@@ -348,6 +352,48 @@ fn run_args(a: Args, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<(),
                 }
             };
             say!(out, "bootloader {} running; record: boot {}", info.version, r.boot_count);
+            Ok(())
+        }
+        "update-tee" => {
+            let dir = need(&a.dir, "--dir")?;
+            let port = need(&a.port, "--port")?;
+            let path = need(&a.image, "--image")?;
+            let identity = match &a.identity {
+                Some(h) => panicor_link::parse_fingerprint(h).ok_or("--identity must be 64 hex digits")?,
+                None => single_identity(&a.record_dir)?,
+            };
+            let img = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let info = crate::tee_image_info(&img)?;
+            say!(out, "TEE image {} ({} bytes, secure version {}) for device {}", info.version, info.size, info.secure_version, label(&identity));
+            if !a.yes {
+                sayn!(out, "Send it? The device switches to it and restarts; panicord must be stopped. [y/N] ");
+                let mut l = String::new();
+                input.read_line(&mut l).map_err(|e| e.to_string())?;
+                if !matches!(l.trim(), "y" | "Y" | "yes") {
+                    return Err("not sent".into());
+                }
+            }
+            let mut last = 0;
+            crate::send_tee_update(&dir, &a.record_dir, &identity, open(&port)?, &img, &mut |at, size| {
+                let pct = u64::from(at) * 100 / u64::from(size.max(1));
+                if pct >= last + 25 || at == size {
+                    say!(out, "  {pct:>3} % ({at} of {size} bytes)");
+                    last = pct;
+                }
+            })?;
+            say!(out, "accepted by the device; waiting for its restart into the new TEE");
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(40);
+            let r = loop {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                match open(&port).and_then(|io| crate::confirm_tee_update(&dir, &a.record_dir, &identity, io, || open(&port), &info)) {
+                    Ok(r) => break r,
+                    Err(e) if e.contains("not explained") || e.contains("does not run") || e.contains("unverified") => return Err(e),
+                    Err(e) if std::time::Instant::now() >= end => return Err(e),
+                    Err(_) => continue,
+                }
+            };
+            say!(out, "TEE {} running and attested; record: boot {}", info.version, r.boot_count);
             Ok(())
         }
         "signing-key" => {

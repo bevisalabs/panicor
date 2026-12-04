@@ -41,6 +41,66 @@ pub struct Expected {
     pub app: Option<[u8; 32]>,
 }
 
+/// Why `fetch` failed: the transport, or the device's answers.
+#[derive(Debug)]
+pub enum FetchError {
+    Link(crate::LinkError),
+    Device(String),
+}
+
+impl std::fmt::Display for FetchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Link(e) => write!(f, "{e}"),
+            Self::Device(s) => write!(f, "{s}"),
+        }
+    }
+}
+
+/// Fetches the attestation bundle for `nonce` over a session (before CONFIG). None: the
+/// device answers "unsupported" (firmware without ESP-TEE).
+pub fn fetch<F: std::io::Read + std::io::Write + std::os::fd::AsRawFd>(
+    session: &mut crate::session::Session<F>,
+    nonce: &[u8; 32],
+    deadline: std::time::Instant,
+) -> Result<Option<Vec<u8>>, FetchError> {
+    use panicor_proto::app::{attest as a, Message};
+    let dev = |s: &str| FetchError::Device(s.to_string());
+    let mut bundle: Vec<u8> = Vec::new();
+    session.send(&Message::AttestRequest { nonce: *nonce, offset: 0 }).map_err(FetchError::Link)?;
+    loop {
+        match session.recv(deadline) {
+            Ok(Message::AttestData { status, total, offset, data }) => {
+                if status == a::UNSUPPORTED {
+                    return Ok(None);
+                }
+                if status != a::OK {
+                    return Err(FetchError::Device(format!("attestation: {}", a::describe(status))));
+                }
+                let total = total as usize;
+                if offset as usize != bundle.len()
+                    || total > a::MAX
+                    || bundle.len() + data.len() > total
+                    || (data.is_empty() && bundle.len() < total)
+                {
+                    return Err(dev("attestation: inconsistent chunks"));
+                }
+                bundle.extend_from_slice(&data);
+                if bundle.len() == total {
+                    return Ok(Some(bundle));
+                }
+                session
+                    .send(&Message::AttestRequest { nonce: *nonce, offset: bundle.len() as u16 })
+                    .map_err(FetchError::Link)?;
+            }
+            Ok(_) => return Err(dev("unexpected message during attestation")),
+            Err(crate::LinkError::Interrupted) => continue,
+            Err(crate::LinkError::Timeout) => return Err(dev("attestation timed out")),
+            Err(e) => return Err(FetchError::Link(e)),
+        }
+    }
+}
+
 /// Splits the bundle into the certificate (DER) and the token (JSON).
 pub fn split_bundle(b: &[u8]) -> Result<(&[u8], &[u8]), String> {
     if b.len() < 2 {

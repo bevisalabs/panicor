@@ -1,4 +1,5 @@
 #include "update.h"
+#include "update_tee.h"
 
 #include <string.h>
 
@@ -24,6 +25,9 @@
 #include "sdkconfig.h"
 
 static const char *TAG = "update";
+
+/* A TEE update runs (update_tee.c): begin/write/finish/abort/reboot go there. */
+static bool s_tee;
 
 static struct {
     const esp_partition_t *part;
@@ -112,6 +116,11 @@ static uint32_t min_secure_version(void)
 
 void update_abort(void)
 {
+    if (s_tee) {
+        update_tee_abort();
+        s_tee = false;
+        return;
+    }
     if (s.open) {
         esp_ota_abort(s.h);
     }
@@ -196,6 +205,17 @@ uint8_t update_begin_bootloader(const pc_update_begin_t *b)
     return begin(b, true);
 }
 
+uint8_t update_begin_tee(const pc_update_begin_t *b)
+{
+    update_abort();
+    if (s_scrubbing || update_pending()) {
+        return PC_UPDATE_NOT_NOW; /* one change at a time: the running app must be confirmed */
+    }
+    uint8_t st = update_tee_begin(b);
+    s_tee = st == PC_UPDATE_OK;
+    return st;
+}
+
 /* The checked bootloader in the staging slot goes over the bootloader. With a recovery
  * bootloader the ROM uses (C5, PLAN.md C41 c) it is written there first, then over the
  * primary one, each read back: a power loss during either copy leaves one valid bootloader.
@@ -231,6 +251,9 @@ static uint8_t install_bootloader(void)
 
 uint8_t update_write(uint32_t offset, const uint8_t *data, size_t len)
 {
+    if (s_tee) {
+        return update_tee_write(offset, data, len);
+    }
     if (!s.open) {
         return PC_UPDATE_NOT_NOW;
     }
@@ -246,11 +269,17 @@ uint8_t update_write(uint32_t offset, const uint8_t *data, size_t len)
 
 uint32_t update_written(void)
 {
+    if (s_tee) {
+        return update_tee_written();
+    }
     return s.written;
 }
 
 uint8_t update_finish(void)
 {
+    if (s_tee) {
+        return update_tee_finish();
+    }
     if (!s.open) {
         return PC_UPDATE_NOT_NOW;
     }
@@ -302,6 +331,9 @@ uint8_t update_finish(void)
 
 void update_reboot(void)
 {
+    if (s_tee) {
+        update_tee_reboot();
+    }
     esp_restart();
 }
 

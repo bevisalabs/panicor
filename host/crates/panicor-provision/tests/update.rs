@@ -274,3 +274,75 @@ fn bootloader_update_waits_for_a_confirmed_firmware() {
     confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3", false, None).unwrap();
     send_bootloader(&dir, &rec, &id, open(&sim.path), &bootloader(2, 1), 1, &mut |_, _| {}).unwrap();
 }
+
+/// A TEE-shaped image (C46): one segment starting with the app description (project
+/// "esp_tee"), then the appended SHA-256 ESP-TEE's attestation reports.
+fn tee_image(secure_version: u32, fill: u8) -> Vec<u8> {
+    let seg = 4000usize;
+    let mut v = vec![0u8; 32 + seg];
+    v[0] = 0xE9;
+    v[1] = 1;
+    v[23] = 1;
+    v[28..32].copy_from_slice(&(seg as u32).to_le_bytes());
+    v[32..36].copy_from_slice(&0xABCD_5432u32.to_le_bytes());
+    v[36..40].copy_from_slice(&secure_version.to_le_bytes());
+    v[48..48 + 12].copy_from_slice(b"1.1.0~v6.1.1");
+    v[80..87].copy_from_slice(b"esp_tee");
+    for b in v.iter_mut().skip(112) {
+        *b = fill;
+    }
+    let end = (v.len() + 1).div_ceil(16) * 16;
+    v.resize(end, 0);
+    let d = ring::digest::digest(&ring::digest::SHA256, &v);
+    v.extend_from_slice(d.as_ref());
+    v
+}
+
+fn attesting_setup(name: &str) -> (PathBuf, PathBuf, SimHandle, Enrolled) {
+    let dir = tmp(name);
+    let rec = dir.join("records");
+    panicor_provision::init(&dir, "test", true, "", panicor_link::role::CaRole::Dev).unwrap();
+    let store = Store { attesting: true, tee_secure_version: 1, ..Store::default() };
+    let sim = panicor_sim::spawn(store, Quirks::default()).unwrap();
+    let mut e = panicor_provision::enroll(&dir, &rec, || Ok(open(&sim.path)), &EnrollOptions::default()).unwrap();
+    // panicord records this at the first arming
+    e.record.attests = true;
+    e.record.store(&rec).unwrap();
+    (dir, rec, sim, e)
+}
+
+#[test]
+fn tee_update_installs_attests_and_never_goes_back() {
+    use panicor_provision::{confirm_tee_update, send_tee_update, tee_image_info};
+    let (dir, rec, sim, e) = attesting_setup("tee");
+    let id = e.record.identity;
+    assert!(tee_image_info(&image(1, "panicor", 4096)).is_err(), "an app is not a TEE");
+
+    let img = tee_image(2, 0x5A);
+    let info = send_tee_update(&dir, &rec, &id, open(&sim.path), &img, &mut |_, _| {}).unwrap();
+    let r = confirm_tee_update(&dir, &rec, &id, open(&sim.path), || Ok(open(&sim.path)), &info).unwrap();
+    assert_eq!(r.attest.tee, Some(info.digest));
+    assert_eq!(r.boot_count, e.record.boot_count + 1);
+    assert_eq!(sim.store.lock().unwrap().tee_secure_version, 2);
+
+    // a lower secure version: the dongle refuses
+    let err = send_tee_update(&dir, &rec, &id, open(&sim.path), &tee_image(1, 0x11), &mut |_, _| {}).unwrap_err();
+    assert!(err.contains("older"), "{err}");
+
+    // ESP-TEE refuses the image at the switch (signature): the host notices the old TEE
+    sim.store.lock().unwrap().tee_switch_fails = true;
+    let img = tee_image(2, 0x77);
+    let info = send_tee_update(&dir, &rec, &id, open(&sim.path), &img, &mut |_, _| {}).unwrap();
+    let err = confirm_tee_update(&dir, &rec, &id, open(&sim.path), || Ok(open(&sim.path)), &info).unwrap_err();
+    assert!(err.contains("does not run the TEE image"), "{err}");
+    let r = panicor_link::record::Record::load(&rec, &id).unwrap();
+    assert_ne!(r.attest.tee, Some(info.digest), "the record keeps expecting the running TEE");
+}
+
+#[test]
+fn tee_update_needs_an_attesting_dongle() {
+    use panicor_provision::send_tee_update;
+    let (dir, rec, sim, e) = setup("tee-none");
+    let err = send_tee_update(&dir, &rec, &e.record.identity, open(&sim.path), &tee_image(1, 1), &mut |_, _| {}).unwrap_err();
+    assert!(err.contains("not attested"), "{err}");
+}

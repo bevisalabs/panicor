@@ -79,6 +79,14 @@ pub struct Quirks {
     pub answer_challenges: u32,
 }
 
+/// What an update session replaces.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    App,
+    Bootloader,
+    Tee,
+}
+
 /// Device-side persistent state (what the firmware keeps in eFuse and NVS), PLAN.md C14.
 #[derive(Default)]
 pub struct Store {
@@ -111,6 +119,11 @@ pub struct Store {
     pub att: Option<(panicor_pki::SoftwareKey, Vec<u8>)>,
     /// Digests the token reports for bootloader, TEE and app.
     pub att_digests: [[u8; 32]; 3],
+    /// Secure version of the running TEE (UPDATE_BEGIN_TEE refuses lower ones, PLAN.md C46).
+    pub tee_secure_version: u32,
+    /// ESP-TEE refuses the received TEE image at the switch (bad signature): the old TEE
+    /// stays, the device restarts all the same.
+    pub tee_switch_fails: bool,
     /// The last image accepted by an update session (the simulated "boot slot").
     pub updated_image: Option<Vec<u8>>,
     /// Running an updated image not yet confirmed by an accepted session.
@@ -592,17 +605,30 @@ impl Device {
     /// An update session, like the firmware's `serve_update` (size, secure version, SHA-256,
     /// image and app-description magic). Success "reboots": boot count +1, new secure version.
     /// `bootloader`: a bootloader update (C30c), `secure_version` is then its version.
-    fn serve_update(&mut self, s: &mut Session<File>, size: u32, secure_version: u32, sha256: [u8; 32], bootloader: bool) -> Result<(), LinkError> {
+    fn serve_update(&mut self, s: &mut Session<File>, size: u32, secure_version: u32, sha256: [u8; 32], kind: Target) -> Result<(), LinkError> {
+        let bootloader = kind == Target::Bootloader;
         use panicor_proto::app::update as u;
         let ack = |s: &mut Session<File>, stage, status, offset| s.send(&Message::UpdateAck { stage, status, offset });
         let (current, pending) = {
             let st = self.store.lock().unwrap();
-            (if bootloader { st.bootloader_version.max(1) } else { st.secure_version }, st.pending_verify)
+            let current = match kind {
+                Target::Bootloader => st.bootloader_version.max(1),
+                Target::Tee if !st.attesting => u32::MAX, // no ESP-TEE: refused below
+                Target::Tee => st.tee_secure_version,
+                Target::App => st.secure_version,
+            };
+            (current, st.pending_verify)
         };
-        let limit = if bootloader { 0x10000 } else { SLOT_SIZE };
+        let limit = match kind {
+            Target::Bootloader => 0x10000,
+            Target::Tee => 0x40000,
+            Target::App => SLOT_SIZE,
+        };
         let status = if self.quirks.tampered {
             u::TAMPERED
-        } else if bootloader && pending {
+        } else if kind == Target::Tee && current == u32::MAX {
+            u::NO_SLOT
+        } else if kind != Target::App && pending {
             u::NOT_NOW
         } else if size == 0 || size > limit {
             u::TOO_LARGE
@@ -639,6 +665,8 @@ impl Device {
                         u::HASH_MISMATCH
                     } else if bootloader && (img[0] != 0xE9 || img.get(32) != Some(&0x50) || le32(36) != Some(secure_version)) {
                         u::IMAGE_REJECTED
+                    } else if kind == Target::Tee && img.get(80..87) != Some(b"esp_tee") {
+                        u::IMAGE_REJECTED
                     } else if !bootloader && (img[0] != 0xE9 || le32(32) != Some(0xABCD_5432) || le32(36) != Some(secure_version)) {
                         u::IMAGE_REJECTED
                     } else {
@@ -647,6 +675,18 @@ impl Device {
                     ack(s, u::STAGE_END, status, img.len() as u32)?;
                     if status != u::OK {
                         let _ = s.recv(Instant::now() + Duration::from_secs(5));
+                        return Ok(());
+                    }
+                    if kind == Target::Tee {
+                        let mut st = self.store.lock().unwrap();
+                        if !st.tee_switch_fails {
+                            st.tee_secure_version = secure_version;
+                            st.att_digests[1] = panicor_link::attest::image_digest(&img).unwrap_or([0; 32]);
+                        }
+                        st.counters.boot_count += 1; // the restart (into the new TEE)
+                        drop(st);
+                        self.emit(Event::Updated(size, secure_version));
+                        s.close();
                         return Ok(());
                     }
                     if bootloader {
@@ -715,8 +755,15 @@ impl Device {
                     };
                     s.send(&Message::UpdateAck { stage: u::STAGE_CONFIRM, status, offset: 0 })?;
                 }
-                Message::UpdateBegin { size, secure_version, sha256 } => return self.serve_update(s, size, secure_version, sha256, false),
-                Message::UpdateBeginBootloader { size, version, sha256 } => return self.serve_update(s, size, version, sha256, true),
+                Message::UpdateBegin { size, secure_version, sha256 } => {
+                    return self.serve_update(s, size, secure_version, sha256, Target::App)
+                }
+                Message::UpdateBeginBootloader { size, version, sha256 } => {
+                    return self.serve_update(s, size, version, sha256, Target::Bootloader)
+                }
+                Message::UpdateBeginTee { size, secure_version, sha256 } => {
+                    return self.serve_update(s, size, secure_version, sha256, Target::Tee)
+                }
                 _ => return Err(LinkError::Unexpected("update mode: expected UPDATE_QUERY, UPDATE_CONFIRM or UPDATE_BEGIN")),
             }
         }
@@ -725,7 +772,12 @@ impl Device {
     fn serve(&mut self, s: &mut Session<File>) -> Result<(), LinkError> {
         // Before CONFIG: attestation requests (protocol v12, PLAN.md C46), like the firmware.
         let cfg = loop {
-            match s.recv(Instant::now() + Duration::from_secs(5))? {
+            let m = match s.recv(Instant::now() + Duration::from_secs(5)) {
+                // an attestation-only session (PLAN.md C46): not counted, the next HELLO follows
+                Err(LinkError::PeerClosed) | Err(LinkError::Eof) => return Ok(()),
+                other => other?,
+            };
+            match m {
                 Message::Config(c) => break c,
                 Message::AttestRequest { nonce, offset } => {
                     let bundle = attest_bundle(&self.store.lock().unwrap(), &nonce);

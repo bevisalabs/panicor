@@ -237,3 +237,11 @@ fn attest_vectors() {
         assert!(d.next_message().is_err(), "{name}");
     }
 }
+
+#[test]
+fn update_begin_tee_vector() {
+    let sha: [u8; 32] = core::array::from_fn(|i| 0xA0 + i as u8);
+    let m = Message::UpdateBeginTee { size: 196608, secure_version: 1, sha256: sha };
+    assert_eq!(one_message("msg_update_begin_tee"), m);
+    assert_eq!(m.encode(), vector("msg_update_begin_tee"));
+}

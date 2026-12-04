@@ -1967,8 +1967,28 @@ flowchart LR
           cases), simulator support, interop (linux device: unsupported path), hardware:
           enrol, arm with attestation, tampered expectations refuse arming.
        Estimate (my effort): about 3–4 h plus hardware tests; a human review on top.
-    4. [ ] TEE updates: an extension of the update mode (new stage/messages, existing vectors
+    4. [x] TEE updates: an extension of the update mode (new stage/messages, existing vectors
        unchanged), signed TEE images, rollback, never older (as C44).
+       Facts (ESP-IDF 6.1): esp_tee_ota_begin/write/end; `end` verifies the image
+       (esp_image_verify: hash, with Secure Boot the signature), switches the TEE slot and
+       restarts at once (no answer possible); a new TEE is NEW → PENDING_VERIFY → valid when the
+       app starts, else INVALID and the old TEE runs; no TEE anti-rollback in this ESP-IDF;
+       the TEE image version string is ESP-IDF's ("1.1.0~v6.1.1", the same for all our builds).
+       Design: UPDATE_BEGIN_TEE (0x19, update mode, like UPDATE_BEGIN_BOOTLOADER: size,
+       secure version, SHA-256), then UPDATE_DATA/END/ACK; the dongle refuses a lower secure
+       version than the running TEE (TEE service) and checks the image's own (app descriptor)
+       and the SHA-256, acknowledges END, then esp_tee_ota_end. The host confirms with an
+       attestation (uncounted session): the TEE digest must be the sent image's, the record
+       then expects it. "Never older" = never a lower secure version (raise
+       BOOTLOADER_APP_SECURE_VERSION for security fixes, as for the app).
+       Done 2026-12-04: codecs + vector `msg_update_begin_tee` (frozen vectors byte-identical),
+       `update_tee.c` (1 KB aligned blocks: encrypted TEE writes need 32-byte alignment), TEE
+       service 215 (running TEE secure version; fallback for older TEEs: the app's),
+       `panicor-provision update-tee` / `secure.sh update-tee`, `attest::fetch` shared with
+       panicord, simulator + tests. Devkit D0:CF:13:E5:12:24: older secure version refused
+       (both with and without service 215), an image with a broken signature refused by ESP-TEE
+       at the switch (old TEE stays, the host notices), the signed TEE installed into tee_1 and
+       attested, then arming with the new pinned TEE. Not provoked: the TEE boot rollback.
     5. [ ] Release: the HMAC_UP key block (generated on the chip in the key stage, never on the
        host), `prepare` and c5-release.md; tests on the second devkit (development mode first,
        nothing burnt), then on a v1.2 board.

@@ -103,6 +103,7 @@ Every type has one fixed length; anything else is a protocol error.
 | `0x16` | UPDATE_CONFIRM | host → device | 4 (update mode) |
 | `0x17` | UPDATE_BEGIN_BOOTLOADER | host → device | 40 (update mode) |
 | `0x18` | ATTEST_REQUEST | host → device | 36 (sessions only, protocol v12) |
+| `0x19` | UPDATE_BEGIN_TEE | host → device | 40 (update mode extension, PLAN.md C46) |
 
 UPDATE_* messages are only valid in the update mode (HELLO mode 3, below); a session takes
 CONFIG first.
@@ -279,9 +280,12 @@ and C tests hold them as fixed hex).
   or for another update protocol version (1).
 - TLS 1.3 exactly as for a session: the host checks the device's EK chain and pins, the device
   the host certificate and pin. Only the pinned host can update.
-- Inside, the host sends any number of UPDATE_QUERY / UPDATE_CONFIRM, or one UPDATE_BEGIN or
-  UPDATE_BEGIN_BOOTLOADER, which ends the mode (image written, or refused). An update-mode
-  session is not counted.
+- Inside, the host sends any number of UPDATE_QUERY / UPDATE_CONFIRM, or one UPDATE_BEGIN,
+  UPDATE_BEGIN_BOOTLOADER or UPDATE_BEGIN_TEE, which ends the mode (image written, or
+  refused). An update-mode session is not counted.
+- Extensions (user decision, PLAN.md C46): new messages only, for TEE images; the messages
+  above and their vectors stay unchanged. A device that does not know a new message drops the
+  session (the host reports the error); nothing else changes for it.
 
 | Type | Name | Direction | Body |
 |---|---|---|---|
@@ -327,6 +331,30 @@ back before it answers UPDATE_END; then it reboots. No UPDATE_CONFIRM: the host 
 reported `bootloader_version` and boot +1 in UPDATE_STATE. Without a recovery bootloader a
 power loss during the copy bricks the device. (Device behaviour only; the messages of the
 update mode are unchanged.)
+
+UPDATE_BEGIN_TEE (`0x19`, 40 bytes, extension, PLAN.md C46 step 4, vector
+`msg_update_begin_tee`): the same fields, for an ESP-TEE image (`esp_tee.bin`, project
+`esp_tee`); `secure_version` from its app description (the TEE is built with the app's
+configuration: it carries the app's secure version). Then UPDATE_DATA / UPDATE_END /
+UPDATE_ACK as for an app. The device:
+
+- refuses (1) while the running app is pending or the passive app slot is still being erased,
+  (9) without ESP-TEE, (3) below the running TEE's secure version (TEE service; a TEE from
+  before that service: the running app's secure version as the floor);
+- erases the passive TEE slot, writes it through ESP-TEE (`esp_tee_ota_*`: in 1 KB blocks,
+  the last one padded to 32 bytes with 0xFF: encrypted writes need 32-byte alignment);
+- at UPDATE_END checks the SHA-256 and the image's app description (secure version as
+  announced), answers, closes TLS, then lets ESP-TEE verify the image (format, hash, with
+  Secure Boot the signature) and switch the TEE slot; ESP-TEE restarts the chip. A refused
+  image leaves the old TEE; the chip restarts all the same.
+- A new TEE boots "pending verify" and becomes valid when the app starts; otherwise the
+  bootloader goes back to the previous TEE (ESP-TEE). No TEE anti-rollback eFuse in this
+  ESP-IDF: "never older" is the device's secure-version check plus the host's pinned digest.
+
+The host confirms with UPDATE_STATE (exactly one boot more) and an attestation in a session
+(no CONFIG, not counted): the reported TEE digest must be the sent image's (`calc_digest`:
+SHA-256 up to the appended hash); the record then expects it. Update the app first: the app
+must work with the running TEE (same service table; new TEE services only added).
 
 UPDATE_DATA (`0x13`, 248 bytes): `offset u32` (bytes before this chunk), `len u16` (1–240),
 `u16` 0, `data u8×240` (zero padding after `len`). Chunks are sent in order without gaps; the

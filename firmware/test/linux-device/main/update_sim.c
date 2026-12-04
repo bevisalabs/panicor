@@ -53,6 +53,13 @@ uint8_t update_begin(const pc_update_begin_t *b)
     return begin(b, false);
 }
 
+/* No TEE on the linux target (PLAN.md C46): like a firmware without ESP-TEE. */
+uint8_t update_begin_tee(const pc_update_begin_t *b)
+{
+    (void)b;
+    return PC_UPDATE_NO_SLOT;
+}
+
 uint8_t update_begin_bootloader(const pc_update_begin_t *b)
 {
     if (s_pending) {

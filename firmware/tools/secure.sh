@@ -16,6 +16,8 @@
 #   secure.sh update-bootloader dev  the signed bootloader over the link (RISK: power loss
 #                                    during the device's copy bricks it; a dev board can be
 #                                    reflashed over USB, a release board not)
+#   secure.sh update-tee MODE        the signed TEE image (esp_tee.bin) over the link; ESP-TEE
+#                                    verifies it at the switch, the host confirms by attestation
 #   secure.sh export release DIR     the unsigned release image set + flash.txt and the key
 #                                    stage (DIR/keystage) for `panicor-provision prepare`
 #                                    (each host signs with its own keys)
@@ -260,6 +262,15 @@ update-bootloader)
     check_port
     "${PANICOR_PROVISION:-$here/../host/target/release/panicor-provision}" update-bootloader --dir "$PANICOR_DIR" \
         --record-dir "$PANICOR_RECORD_DIR" --port "$PANICOR_PORT" --image "$b/signed/bootloader.bin" --signed
+    ;;
+update-tee)
+    m=$(mode_of "${1:-}")
+    b=$(build_dir "$m")
+    [ -f "$b/signed/esp_tee.bin" ] || { echo "missing $b/signed/esp_tee.bin (TEE build, then sign)"; exit 1; }
+    : "${PANICOR_DIR:?set PANICOR_DIR (panicor-provision --dir) in secure.env}" "${PANICOR_RECORD_DIR:?}"
+    check_port
+    "${PANICOR_PROVISION:-$here/../host/target/release/panicor-provision}" update-tee --dir "$PANICOR_DIR" \
+        --record-dir "$PANICOR_RECORD_DIR" --port "$PANICOR_PORT" --image "$b/signed/esp_tee.bin"
     ;;
 export)
     m=$(mode_of "${1:-}")

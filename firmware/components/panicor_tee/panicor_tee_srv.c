@@ -14,6 +14,7 @@
 #include "hal/ecdsa_types.h"
 #include "bootloader_flash.h"
 #include "esp32c5/rom/rtc.h"
+#include "esp_app_desc.h"
 #include "esp_attr.h"
 #include "esp_rom_sys.h"
 #include "esp_system.h"
@@ -284,4 +285,17 @@ esp_err_t _ss_panicor_tee_att_pubkey(uint8_t *pub)
     (void)pub;
     return ESP_ERR_NOT_SUPPORTED;
 #endif
+}
+
+/* The running TEE's secure version (its app descriptor), for the app's TEE update check:
+ * a TEE image with a lower one is refused (ESP-TEE has no TEE anti-rollback in this ESP-IDF). */
+extern const esp_app_desc_t esp_app_desc;
+
+esp_err_t _ss_panicor_tee_secure_version(uint32_t *out)
+{
+    if (!esp_tee_buf_in_ree(out, sizeof(*out))) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *out = esp_app_desc.secure_version;
+    return ESP_OK;
 }

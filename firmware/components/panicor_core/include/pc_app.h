@@ -27,6 +27,8 @@ enum {
     PC_MSG_UPDATE_BEGIN_BOOTLOADER = 0x17, /* update mode (frozen): like UPDATE_BEGIN, the
                                             * version field is the bootloader version */
     PC_MSG_ATTEST_REQUEST = 0x18, /* session only (protocol v12, PLAN.md C46) */
+    PC_MSG_UPDATE_BEGIN_TEE = 0x19, /* update mode (extension, PLAN.md C46): like UPDATE_BEGIN,
+                                     * a TEE image follows */
 };
 
 #define PC_NONCE_LEN 16
@@ -234,6 +236,7 @@ typedef enum {
     PC_MSG_RX_UPDATE_CONFIRM = 7,
     PC_MSG_RX_UPDATE_BEGIN_BOOTLOADER = 8,
     PC_MSG_RX_ATTEST_REQUEST = 9,
+    PC_MSG_RX_UPDATE_BEGIN_TEE = 10,
     PC_MSG_RX_ERROR = -1,
 } pc_msg_rx_result_t;
 
@@ -252,7 +255,7 @@ typedef struct {
 typedef struct {
     pc_config_t config;                    /* PC_MSG_RX_CONFIG */
     uint8_t challenge[PC_CHALLENGE_LEN];   /* PC_MSG_RX_CHALLENGE */
-    pc_update_begin_t begin;               /* PC_MSG_RX_UPDATE_BEGIN, _BEGIN_BOOTLOADER */
+    pc_update_begin_t begin;               /* PC_MSG_RX_UPDATE_BEGIN, _BEGIN_BOOTLOADER, _BEGIN_TEE */
     pc_update_data_t data;                 /* PC_MSG_RX_UPDATE_DATA */
     struct {
         uint8_t nonce[PC_ATTEST_NONCE_LEN];

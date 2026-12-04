@@ -723,41 +723,28 @@ fn attest_device<F: std::io::Read + std::io::Write + std::os::fd::AsRawFd>(
     record: &mut Record,
     cfg: &Config,
 ) -> Result<(), ArmError> {
-    use panicor_proto::app::attest;
     let ik = session
         .peer_ik_point()
         .ok_or_else(|| ArmError::Device("attestation: no device key in the session chain".into()))?;
     let nonce = challenge::new_challenge();
-    let deadline = Instant::now() + ATTEST_TIMEOUT;
-    let mut bundle: Vec<u8> = Vec::new();
-    session.send(&Message::AttestRequest { nonce, offset: 0 })?;
-    loop {
-        match session.recv(deadline) {
-            Ok(Message::AttestData { status, total, offset, data }) => {
-                if status == attest::UNSUPPORTED && !record.attests {
-                    log::info("attestation: the device firmware has no ESP-TEE (not attested)");
-                    return Ok(());
-                }
-                if status != attest::OK {
-                    return Err(ArmError::Device(format!("attestation: {}", attest::describe(status))));
-                }
-                let total = total as usize;
-                if offset as usize != bundle.len() || total > attest::MAX || bundle.len() + data.len() > total || (data.is_empty() && bundle.len() < total) {
-                    return Err(ArmError::Device("attestation: inconsistent chunks".into()));
-                }
-                bundle.extend_from_slice(&data);
-                if bundle.len() < total {
-                    session.send(&Message::AttestRequest { nonce, offset: bundle.len() as u16 })?;
-                    continue;
-                }
-                break;
-            }
-            Ok(_) => return Err(ArmError::Device("unexpected message during attestation".into())),
-            Err(LinkError::Interrupted) => continue,
-            Err(LinkError::Timeout) => return Err(ArmError::Device("attestation timed out".into())),
-            Err(e) => return Err(e.into()),
+    use panicor_link::attest::FetchError;
+    let fetched = panicor_link::attest::fetch(session, &nonce, Instant::now() + ATTEST_TIMEOUT).map_err(|e| match e {
+        FetchError::Link(e) => ArmError::Link(e),
+        FetchError::Device(s) => ArmError::Device(s),
+    });
+    let bundle = match fetched? {
+        Some(b) => b,
+        None if !record.attests => {
+            log::info("attestation: the device firmware has no ESP-TEE (not attested)");
+            return Ok(());
         }
-    }
+        None => {
+            return Err(ArmError::Device(format!(
+                "attestation: {} (this device attested before)",
+                panicor_proto::app::attest::describe(panicor_proto::app::attest::UNSUPPORTED)
+            )))
+        }
+    };
     let claims = panicor_link::attest::verify(&bundle, &ik, &nonce).map_err(ArmError::Device)?;
     let pinned = panicor_link::attest::check(&claims, &record.attest).map_err(ArmError::Device)?;
     if pinned != record.attest || !record.attests {

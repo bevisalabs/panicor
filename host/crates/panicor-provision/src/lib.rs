@@ -908,6 +908,103 @@ pub fn confirm_bootloader<F: Read + Write + AsRawFd>(
     Ok(record)
 }
 
+/// A TEE image (PLAN.md C46 step 4): ESP-TEE's app image (project `esp_tee`).
+#[derive(Debug, Clone)]
+pub struct TeeInfo {
+    pub size: u32,
+    pub secure_version: u32,
+    pub version: String,
+    pub sha256: [u8; 32],
+    /// What the attestation will report for it (`calc_digest`).
+    pub digest: [u8; 32],
+}
+
+/// The TEE update slot (firmware/partitions-tee.csv: tee_0 / tee_1).
+pub const TEE_SLOT_SIZE: u32 = 0x4_0000;
+
+pub fn tee_image_info(img: &[u8]) -> Result<TeeInfo, String> {
+    let app = image_info(img)?;
+    if app.project != "esp_tee" {
+        return Err(format!("not a TEE image (project \"{}\", expected \"esp_tee\")", app.project));
+    }
+    if app.size > TEE_SLOT_SIZE {
+        return Err(format!("TEE image of {} bytes does not fit the TEE slot", app.size));
+    }
+    let digest = panicor_link::attest::image_digest(img).ok_or("TEE image without an appended hash")?;
+    Ok(TeeInfo { size: app.size, secure_version: app.secure_version, version: app.version, sha256: app.sha256, digest })
+}
+
+/// Sends a TEE image (update mode, UPDATE_BEGIN_TEE). The dongle refuses a lower secure
+/// version than its running TEE; after the answer to UPDATE_END it lets ESP-TEE verify the
+/// image (signature) and restarts into it.
+pub fn send_tee_update<F: Read + Write + AsRawFd>(
+    dir: &Path,
+    record_dir: &Path,
+    identity: &[u8; 32],
+    io: Framed<F>,
+    img: &[u8],
+    progress: &mut dyn FnMut(u32, u32),
+) -> Result<TeeInfo, String> {
+    let info = tee_image_info(img)?;
+    let host = host_identity(dir)?;
+    let record = Record::load(record_dir, identity)?;
+    if !record.attests {
+        return Err("this dongle has not attested yet (no ESP-TEE seen): arm it once first".into());
+    }
+    let tls = client_config(&host, *identity, EpochPin::Expect(record.epoch)).map_err(|e| e.to_string())?;
+    let mut s = Session::connect_update(io, tls, Instant::now() + TIMEOUT).map_err(|e| e.to_string())?;
+    let state = query_state(&mut s)?;
+    if state.pending {
+        s.close();
+        return Err("the dongle runs an unconfirmed firmware update: confirm it first".into());
+    }
+    let begin = Message::UpdateBeginTee { size: info.size, secure_version: info.secure_version, sha256: info.sha256 };
+    transfer(&mut s, begin, img, progress)?;
+    Ok(info)
+}
+
+/// After the restart with the new TEE: exactly one boot more (update mode), then an
+/// attestation in a session (not counted: no CONFIG) must report the TEE image this host sent.
+/// The record then expects it.
+pub fn confirm_tee_update<F: Read + Write + AsRawFd, G: Read + Write + AsRawFd>(
+    dir: &Path,
+    record_dir: &Path,
+    identity: &[u8; 32],
+    io_update: Framed<F>,
+    io_session: impl FnOnce() -> Result<Framed<G>, String>,
+    info: &TeeInfo,
+) -> Result<Record, String> {
+    let (mut record, mut s) = open_update(dir, record_dir, identity, io_update)?;
+    let st = query_state(&mut s)?;
+    s.close();
+    drop(s); // releases the tty lock for the next session
+    let counters = explained_by_one_boot(&record, &st, "the TEE update")?;
+    let chain = record.chain;
+    record.accept(&counters, chain);
+    record.store(record_dir)?;
+
+    let host = host_identity(dir)?;
+    let tls = client_config(&host, *identity, EpochPin::Expect(record.epoch)).map_err(|e| e.to_string())?;
+    let mut s = Session::connect(io_session()?, tls, Instant::now() + TIMEOUT).map_err(|e| e.to_string())?;
+    let ik = s.peer_ik_point().ok_or("no device key in the session chain")?;
+    let nonce: [u8; 32] = new_nonce().repeat(2).try_into().expect("32");
+    let bundle = panicor_link::attest::fetch(&mut s, &nonce, Instant::now() + Duration::from_secs(15));
+    s.close();
+    let bundle = bundle.map_err(|e| e.to_string())?.ok_or("the dongle no longer attests (TEE missing?)")?;
+    let claims = panicor_link::attest::verify(&bundle, &ik, &nonce)?;
+    if !claims.tee.digest_validated || !claims.tee.sign_verified {
+        return Err("the dongle reports its TEE image as unverified".into());
+    }
+    if claims.tee.digest != info.digest {
+        record.log(record_dir, "TEE update NOT running (the old TEE stayed or rolled back)");
+        return Err("the dongle does not run the TEE image that was sent (refused at the switch, or rolled back)".into());
+    }
+    record.attest.tee = Some(info.digest);
+    record.store(record_dir)?;
+    record.log(record_dir, &format!("TEE {} (secure version {}) installed: boot {}", info.version, info.secure_version, record.boot_count));
+    Ok(record)
+}
+
 /// UPDATE_QUERY -> UPDATE_STATE in an update-mode session.
 fn query_state<F: Read + Write + AsRawFd>(s: &mut Session<F>) -> Result<panicor_proto::app::UpdateState, String> {
     s.send(&Message::UpdateQuery).map_err(|e| e.to_string())?;

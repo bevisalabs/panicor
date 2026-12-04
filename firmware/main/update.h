@@ -18,6 +18,9 @@ uint8_t update_begin(const pc_update_begin_t *b);
  * its signature), then update_finish() copies it over the bootloader: first into the recovery
  * slot when the ROM uses one (its sector burnt), then over the primary one. */
 uint8_t update_begin_bootloader(const pc_update_begin_t *b);
+/* The same for a TEE image (PLAN.md C46, update_tee.c): never below the running TEE's
+ * secure version; update_reboot() then lets ESP-TEE verify and switch to it. */
+uint8_t update_begin_tee(const pc_update_begin_t *b);
 /* Next chunk; must continue exactly at the bytes written so far. */
 uint8_t update_write(uint32_t offset, const uint8_t *data, size_t len);
 /* All bytes there: SHA-256, image check (with Secure Boot: signature), boot slot set. */

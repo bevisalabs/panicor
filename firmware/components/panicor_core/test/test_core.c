@@ -365,6 +365,19 @@ static void test_log_message(void)
     CHECK(out[2 + 7] == PC_LOG_TEXT);
 }
 
+/* C46: UPDATE_BEGIN_TEE (update mode extension; the frozen messages are untouched) */
+static void test_update_begin_tee(void)
+{
+    uint8_t v[2 + PC_UPDATE_BEGIN_LEN + 8];
+    pc_msg_rx_t rx;
+    pc_host_msg_t hm;
+    size_t used;
+    int n = load_vector("msg_update_begin_tee", v, sizeof(v));
+    pc_msg_rx_init(&rx);
+    CHECK(n == 2 + PC_UPDATE_BEGIN_LEN && pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_UPDATE_BEGIN_TEE);
+    CHECK(hm.begin.size == 196608 && hm.begin.secure_version == 1 && hm.begin.sha256[0] == 0xA0);
+}
+
 /* C46: attestation request and data (protocol v12) */
 static void test_attest_messages(void)
 {
@@ -1196,6 +1209,7 @@ int main(void)
     test_update_messages();
     test_log_message();
     test_attest_messages();
+    test_update_begin_tee();
     test_update_mode_frozen();
     test_config_validation();
     test_detect_quiet_and_debounce();

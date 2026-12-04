@@ -16,6 +16,8 @@ pub const TYPE_UPDATE_STATE: u8 = 0x05;
 pub const TYPE_UPDATE_QUERY: u8 = 0x15;
 pub const TYPE_UPDATE_CONFIRM: u8 = 0x16;
 pub const TYPE_UPDATE_BEGIN_BOOTLOADER: u8 = 0x17;
+/// Update mode extension (PLAN.md C46): like UPDATE_BEGIN, a TEE image follows.
+pub const TYPE_UPDATE_BEGIN_TEE: u8 = 0x19;
 /// Device -> host, sessions only (protocol v8, PLAN.md C31): one log line of the device.
 pub const TYPE_LOG: u8 = 0x06;
 pub const LOG_TEXT: usize = 128;
@@ -502,6 +504,9 @@ pub enum Message {
     /// Update mode, host -> device: a bootloader follows (C30c); `version` is the bootloader
     /// version, never below the running one.
     UpdateBeginBootloader { size: u32, version: u32, sha256: [u8; 32] },
+    /// Update mode, host -> device: a TEE image follows (C46); `secure_version` never below
+    /// the running TEE's.
+    UpdateBeginTee { size: u32, secure_version: u32, sha256: [u8; 32] },
     /// Update mode, host -> device: send UPDATE_STATE.
     UpdateQuery,
     /// Update mode, host -> device: keep the running (pending) image.
@@ -632,6 +637,13 @@ impl Message {
                 b.extend_from_slice(sha256);
                 (TYPE_UPDATE_BEGIN_BOOTLOADER, b)
             }
+            Self::UpdateBeginTee { size, secure_version, sha256 } => {
+                let mut b = Vec::with_capacity(update::BEGIN_LEN);
+                b.extend_from_slice(&size.to_le_bytes());
+                b.extend_from_slice(&secure_version.to_le_bytes());
+                b.extend_from_slice(sha256);
+                (TYPE_UPDATE_BEGIN_TEE, b)
+            }
             Self::UpdateQuery => (TYPE_UPDATE_QUERY, vec![0u8; update::QUERY_LEN]),
             Self::UpdateConfirm => (TYPE_UPDATE_CONFIRM, vec![0u8; update::CONFIRM_LEN]),
             Self::UpdateState(s) => (TYPE_UPDATE_STATE, s.encode().to_vec()),
@@ -690,7 +702,7 @@ fn expected_len(t: u8) -> Result<usize, ProtoError> {
         TYPE_CONFIG => Ok(Config::LEN),
         TYPE_CHALLENGE => Ok(32),
         TYPE_RESPONSE => Ok(RESPONSE_LEN),
-        TYPE_UPDATE_BEGIN | TYPE_UPDATE_BEGIN_BOOTLOADER => Ok(update::BEGIN_LEN),
+        TYPE_UPDATE_BEGIN | TYPE_UPDATE_BEGIN_BOOTLOADER | TYPE_UPDATE_BEGIN_TEE => Ok(update::BEGIN_LEN),
         TYPE_UPDATE_DATA => Ok(update::DATA_LEN),
         TYPE_UPDATE_END => Ok(update::END_LEN),
         TYPE_UPDATE_ACK => Ok(update::ACK_LEN),
@@ -778,6 +790,11 @@ impl MessageDecoder {
             TYPE_UPDATE_BEGIN_BOOTLOADER => Message::UpdateBeginBootloader {
                 size: u32::from_le_bytes(body[0..4].try_into().expect("4")),
                 version: u32::from_le_bytes(body[4..8].try_into().expect("4")),
+                sha256: body[8..40].try_into().expect("32"),
+            },
+            TYPE_UPDATE_BEGIN_TEE => Message::UpdateBeginTee {
+                size: u32::from_le_bytes(body[0..4].try_into().expect("4")),
+                secure_version: u32::from_le_bytes(body[4..8].try_into().expect("4")),
                 sha256: body[8..40].try_into().expect("32"),
             },
             TYPE_UPDATE_QUERY | TYPE_UPDATE_CONFIRM => {
