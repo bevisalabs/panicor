@@ -1,5 +1,0 @@
-# ESP32-C5 part of the file without the suffix (ESP-IDF loads <defaults file>.<target> after it).
-# The C5 numbers its brownout levels the other way round from the H2: level 7 is its lowest
-# (2.51 V). Level 4 (2.92 V) matches the H2's level 7 (2.94 V) for the earliest reaction
-# (PLAN.md C35, C40).
-CONFIG_ESP_BROWNOUT_DET_LVL_SEL_4=y

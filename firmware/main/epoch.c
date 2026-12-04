@@ -107,10 +107,10 @@ static size_t der_len(uint8_t *p, size_t n)
  *
  * mbedTLS writes the certificate with a throwaway issuer key; its TBSCertificate and
  * signatureAlgorithm (ecdsa-with-SHA256, the same for every P-256 issuer) are kept, and
- * the signature is replaced by IK's over SHA-256(TBSCertificate). The eFuse key on the H2 can
- * be used through PSA only for signing (no public key export), which mbedTLS's pk layer
- * needs for an issuer key. The result is checked against IK's public key before it is
- * stored. */
+ * the signature is replaced by IK's over SHA-256(TBSCertificate). Written for the ESP32-H2,
+ * whose eFuse key had no public key export (mbedTLS's pk layer needs one for an issuer key);
+ * the C5 has it, so mbedtls_pk_wrap_psa would now work too (TODO.md). The result is checked
+ * against IK's public key before it is stored. */
 static esp_err_t issue(mbedtls_x509write_cert *crt, store_blob_t blob)
 {
     static uint8_t buf[CERT_BUF], out[CERT_BUF];

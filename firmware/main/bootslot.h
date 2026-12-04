@@ -1,5 +1,5 @@
 /* The bootloader regions in flash as partitions (PLAN.md C30c, C41 c): the primary bootloader
- * (H2 0x0, C5 0x2000, up to the partition table) and, where the ROM supports it, the recovery
+ * (0x2000, up to the partition table) and the recovery
  * bootloader (CONFIG_BOOTLOADER_RECOVERY_OFFSET, same size). Both are bootloader-type regions:
  * with flash encryption every read and write goes through it. Chip builds only. */
 #pragma once

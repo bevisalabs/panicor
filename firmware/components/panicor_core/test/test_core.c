@@ -865,7 +865,7 @@ static void test_mesh(void)
     CHECK(!mesh_run(LINE_GLITCH_ONCE, 0x0f0f0f0fu, 0xf0f0f0f0u, 0, 35, NULL));
 }
 
-/* The locked-down ESP32-H2 devkit (docs/hardware-tests.md, C30e): every release flag. */
+/* A locked-down release board (as the former ESP32-H2 devkit, hardware-tests.md C30e): every release flag. */
 static pc_efuse_view_t locked_view(void)
 {
     pc_efuse_view_t e = {
@@ -1015,11 +1015,11 @@ static void test_harden(void)
     pc_harden_decide(&dis, &RELEASE, &p);
     CHECK(!p.recovery_setup && p.arb_enable);
 
-    /* chips without these features (H2): nothing */
-    pc_harden_view_t h2 = {.secure_boot_en = true, .flash_enc_on = true};
-    pc_harden_decide(&h2, &RELEASE, &p);
+    /* a chip or build without these features: nothing */
+    pc_harden_view_t bare = {.secure_boot_en = true, .flash_enc_on = true};
+    pc_harden_decide(&bare, &RELEASE, &p);
     CHECK(!p.sca_burn && !p.sca_lock && !p.recovery_setup && !p.arb_enable);
-    CHECK(pc_harden_bootloader_ok(&h2, 0));
+    CHECK(pc_harden_bootloader_ok(&bare, 0));
 
     /* partly set values: only the missing bits, levels never lowered */
     pc_harden_view_t part = fresh_c5();

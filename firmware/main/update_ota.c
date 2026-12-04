@@ -30,7 +30,7 @@ static struct {
     uint32_t written;
     uint32_t secure_version; /* bootloader update: the bootloader version */
     bool bootloader;
-    const esp_partition_t *primary; /* bootloader update: the primary bootloader (H2 0x0, C5 0x2000) */
+    const esp_partition_t *primary; /* bootloader update: the primary bootloader (0x2000) */
     uint8_t sha256[32];
     psa_hash_operation_t sha;
 } s;
@@ -147,7 +147,7 @@ uint8_t update_begin_bootloader(const pc_update_begin_t *b)
 /* The checked bootloader in the staging slot goes over the bootloader. With a recovery
  * bootloader the ROM uses (C5, PLAN.md C41 c) it is written there first, then over the
  * primary one, each read back: a power loss during either copy leaves one valid bootloader.
- * Without one (H2) a power loss during the copy (about half a second) leaves none
+ * Without one a power loss during the copy (about half a second) leaves none
  * (PLAN.md C30c, risk accepted). */
 static uint8_t install_bootloader(void)
 {

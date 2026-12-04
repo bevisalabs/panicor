@@ -11,7 +11,7 @@ typedef struct {
     bool tamper_marker;               /* "TMPR" in BLOCK3 */
     bool secure_boot_en;
     uint8_t crypt_cnt_set;            /* SPI_BOOT_CRYPT_CNT bits set */
-    uint8_t crypt_cnt_width;          /* its width (3 on the ESP32-H2) */
+    uint8_t crypt_cnt_width;          /* its width (3 on the ESP32-C5) */
     bool wr_dis_crypt_cnt;            /* CRYPT_CNT write-protected */
     bool dis_download_manual_encrypt;
     bool dis_pad_jtag, dis_usb_jtag;

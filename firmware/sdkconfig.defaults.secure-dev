@@ -26,8 +26,8 @@ CONFIG_NVS_ENCRYPTION=y
 CONFIG_NVS_SEC_KEY_PROTECT_USING_FLASH_ENC=y
 
 # Anti-rollback (TODO-SEC 7): an image runs only if its secure version is at least the
-# eFuse value; confirming an image with a higher version burns it (16 raises on the H2).
-# 1 since 2026-11-29 (the H2 devkit has SECURE_VERSION 1 burnt): raise it only for security fixes.
+# eFuse value; confirming an image with a higher version burns it (9 raises on the C5).
+# 1 since 2026-11-29: raise it only for security fixes.
 CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=y
 CONFIG_BOOTLOADER_APP_SECURE_VERSION=1
 
@@ -36,3 +36,23 @@ CONFIG_PARTITION_TABLE_OFFSET=0x10000
 
 # The eFuse tamper marker stays off here; enable it with a later signed update.
 CONFIG_PANICOR_TAMPER_EFUSE_MARKER=n
+
+# Hardening for the next board that is burnt (PLAN.md C41 c, docs/c5-release.md).
+# XTS-AES pseudo rounds at HIGH, burnt by the bootloader at the first boot (AR2026-001: LOW
+# is bypassed by power analysis on the C5).
+CONFIG_SECURE_FLASH_PSEUDO_ROUND_FUNC=y
+CONFIG_SECURE_FLASH_PSEUDO_ROUND_FUNC_STRENGTH_HIGH=y
+# ESP-IDF's app start must not write-protect the side-channel group before the firmware has
+# burnt SEC_DPA_LEVEL and XTS_DPA_CLK_ENABLE (no ESP-IDF code burns them); the firmware sets
+# the write protection itself afterwards (PANICOR_HARDEN_EFUSES).
+CONFIG_SECURE_BOOT_SKIP_WRITE_PROTECTION_SCA=y
+# ECC constant-time point multiplication forced by eFuse (ESP-IDF's app start burns it).
+CONFIG_ESP_CRYPTO_FORCE_ECC_CONSTANT_TIME_POINT_MUL=y
+# Recovery bootloader in the last 64 KB of the 4 MB flash; the firmware copies the bootloader
+# there and burns the sector; bootloader updates write it first.
+CONFIG_BOOTLOADER_RECOVERY_ENABLE=y
+CONFIG_BOOTLOADER_RECOVERY_OFFSET=0x3F0000
+# Bootloader anti-rollback (ROM): raise BOOTLOADER_SECURE_VERSION (0-4) with a bootloader that
+# fixes a security problem; the firmware raises the eFuse to the running bootloader's version.
+CONFIG_BOOTLOADER_ANTI_ROLLBACK_ENABLE=y
+CONFIG_BOOTLOADER_SECURE_VERSION=0

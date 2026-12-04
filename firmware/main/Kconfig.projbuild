@@ -1,11 +1,11 @@
 menu "panicor"
 
     config PANICOR_BOARD
-        string "Board (devkit-c5, devkit-h2; empty: the PCB)"
+        string "Board (devkit-c5; empty: the PCB)"
         default ""
         help
-            Set by sdkconfig.defaults.devkit-c5 / -h2. The build stops when the board does not
-            match the target chip (-D IDF_TARGET).
+            Set by sdkconfig.defaults.devkit-c5. The build stops when the board does not
+            match the target chip.
 
     choice PANICOR_KEYSTORE
         prompt "Device key storage"
@@ -15,7 +15,7 @@ menu "panicor"
             Where the device's P-256 identity key lives.
 
         config PANICOR_KEYSTORE_EFUSE_ECDSA
-            bool "eFuse key block, ECDSA peripheral (ESP32-C5, ESP32-H2)"
+            bool "eFuse key block, ECDSA peripheral (ESP32-C5)"
             depends on SOC_ECDSA_SUPPORTED
             select MBEDTLS_HARDWARE_ECDSA_SIGN
             help
@@ -27,8 +27,7 @@ menu "panicor"
             bool "Software key in NVS (development only)"
             help
                 The key is generated on the device and stored in NVS. Only acceptable with
-                flash and NVS encryption, and still extractable with physical access. The
-                ESP32-C6 fallback builds use this until a DS (RSA) backend is needed.
+                flash and NVS encryption, and still extractable with physical access.
     endchoice
 
     config PANICOR_HARDEN_EFUSES
@@ -93,8 +92,9 @@ menu "panicor"
             interrupt puts the chip into deep sleep instead of restarting: microamps instead of
             milliamps, so the supply capacitors may bridge the dip, and the deep-sleep wake
             (PANICOR_BROWNOUT_SLEEP_MS later) is no power-on reset. Combine with the highest
-            brownout level for the earliest reaction (H2: ESP_BROWNOUT_DET_LVL_SEL_7, 2.94 V; C5:
-            ESP_BROWNOUT_DET_LVL_SEL_4, 2.92 V, its levels count the other way round).
+            brownout level for the earliest reaction (ESP_BROWNOUT_DET_LVL_SEL_4, 2.92 V on the
+            C5, whose levels count down). On the C5 the dip ends in its glitch reset either way
+            (hardware-tests.md); the option stays because it does no harm.
             On in release builds (sdkconfig.defaults.release).
 
     config PANICOR_BROWNOUT_SLEEP_MS
@@ -115,20 +115,19 @@ menu "panicor"
 
     config PANICOR_SWITCH_GPIO
         int "Switch loop GPIO (-1: none)"
-        depends on IDF_TARGET_ESP32H2 || IDF_TARGET_ESP32C5
+        depends on IDF_TARGET_ESP32C5
         range -1 28
-        default 11 if IDF_TARGET_ESP32H2
         default -1
         help
             Normally-closed switches in series from this GPIO to GND (PLAN.md C34): the
             internal pull-up makes an open switch or a cut wire read high, which counts as
             motion when the host enables the switch loop (CONFIG input bit 0). The PCB brings
-            IO11 to the connector J2 through R12. On a devkit choose a GPIO the board brings
-            out; it must not be the BNO085 NRST GPIO.
+            it to the connector J2 through R12 (pin: hardware/README.md). On a devkit choose a
+            GPIO the board brings out; it must not be the BNO085 NRST GPIO.
 
     config PANICOR_DEVKIT_BNO_RST_GPIO
-        int "BNO085 NRST GPIO on an ESP32-H2/C5 devkit (-1: none, PCB)"
-        depends on IDF_TARGET_ESP32H2 || IDF_TARGET_ESP32C5
+        int "BNO085 NRST GPIO on a devkit (-1: none, PCB)"
+        depends on IDF_TARGET_ESP32C5
         range -1 28
         default -1
         help

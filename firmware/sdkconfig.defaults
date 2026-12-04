@@ -1,7 +1,5 @@
 # panicor firmware defaults (development). Release hardening: sdkconfig.defaults.release
-# Chips: ESP32-C5 and ESP32-H2 (both with the eFuse ECDSA device key); choose one per build
-# with -D IDF_TARGET=esp32c5|esp32h2 (only this file may name a target: CMake takes the first
-# one it finds). Without a choice: the C5. ESP32-C6 (software key only): -D IDF_TARGET=esp32c6.
+# Chip: ESP32-C5 (eFuse ECDSA device key), the only one since PLAN.md C42.
 CONFIG_IDF_TARGET="esp32c5"
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
@@ -47,7 +45,7 @@ CONFIG_MBEDTLS_ASYMMETRIC_CONTENT_LEN=n
 
 # Anti-DPA (PLAN.md C41): random clock division of the crypto peripherals at the highest
 # level, set in software at every start (no eFuse; on C5 release boards SEC_DPA_LEVEL is
-# burnt as well). C5 and H2.
+# burnt as well).
 CONFIG_ESP_CRYPTO_DPA_PROTECTION_AT_STARTUP=y
 CONFIG_ESP_CRYPTO_DPA_PROTECTION_LEVEL_HIGH=y
 
