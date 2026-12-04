@@ -150,7 +150,10 @@ esp_err_t bno08x_create(const bno08x_pins_t *p, bno08x_t **out)
 #endif
     };
     ESP_RETURN_ON_ERROR(gpio_config(&in), TAG, "gpio intn");
-    esp_err_t err = gpio_install_isr_service(0);
+    /* IRAM dispatcher (intn_isr is IRAM_ATTR too). WORKAROUND for ESP-TEE, which delivers app
+     * interrupts even while they are masked for a flash write: a handler in flash would then
+     * run with the cache off (docs/ESP32-C5-TEE-KB.md 9b). Keep when fixed upstream: harmless. */
+    esp_err_t err = gpio_install_isr_service(ESP_INTR_FLAG_IRAM);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
         return err;
     }

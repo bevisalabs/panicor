@@ -1911,8 +1911,14 @@ flowchart LR
        Epoch rotation (NVS erased, TEE key kept, re-enrol): the new epoch key is generated and
        certified (self-test passes after it), but every round ended in a crash right after
        COMMIT: the TEE hands a masked flash-resident interrupt (USB-Serial-JTAG driver) to the
-       app during the NVS write (KB 9b). Open: IRAM-safe handlers (own USB link interrupt
-       handler, GPIO in IRAM) or an ESP-TEE fix; TEE-side brownout handling (KB 9c).
+       app during the NVS write (KB 9b). Workaround (user decision 2026-12-04, to be
+       replaced when ESP-IDF fixes it — upstream drafts docs/research/espressif-issues.md):
+       own IRAM-safe USB transport `usj.c`, GPIO dispatcher in IRAM. Verified: 3 rotations
+       (3 new epoch keys, self-test 0 failures, no crash), firmware update over the link,
+       35 s dry-run armed. Open: TEE-side brownout handling (KB 9c).
+    7. [ ] When ESP-IDF fixes the ESP-TEE interrupt handover: remove the WORKAROUNDs
+       (`firmware/main/usj.c` → ESP-IDF's usb_serial_jtag driver; SPI transfer-done disable in
+       bno08x.c may stay), re-run the rotation/update/arming tests.
     3. [ ] Attestation: a protocol message (session mode, version bump) with the TEE token;
        the host checks the firmware hashes against what it installed.
     4. [ ] TEE updates: an extension of the update mode (new stage/messages, existing vectors

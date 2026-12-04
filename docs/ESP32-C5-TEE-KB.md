@@ -211,6 +211,15 @@ flashed with `esptool --before no-reset`.
   interrupt handler must be IRAM-safe**, or flash writes can crash the app.
 - A proper fix belongs into the TEE (filter the handover by the CLIC enable/threshold, and
   keep the level-triggered pass-through interrupt from re-firing for filtered lines).
+- **WORKAROUND in panicor (replace when fixed upstream, docs/research/espressif-issues.md):**
+  `firmware/main/usj.c` — own USB-Serial-JTAG transport with an IRAM handler and DRAM rings
+  (ESP-IDF's stream buffers are not IRAM-safe either: `xStreamBufferSendFromISR` calls
+  `xStreamBufferSpacesAvailable`, which lies in flash — seen as the next crash); with real
+  flow control (the hardware NAKs the host when the receive ring is full). The sensor's GPIO
+  interrupt dispatcher in IRAM (`ESP_INTR_FLAG_IRAM`). Verified 2026-12-04: 3 epoch
+  rotations without a crash (3 of 3 crashed before), a 462 KB firmware update over the link,
+  35 s dry-run armed. Remaining flash-resident handlers: TG0 watchdog (only on a watchdog
+  timeout), MSPI error interrupt (`MSPI_ISR_FLAGS`, ESP-IDF).
 
 ## 9c. Brownout under the TEE
 
