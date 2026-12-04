@@ -1807,6 +1807,35 @@ flowchart LR
     refused only by our update path, not by the bootloader — raise `SECURE_VERSION` for app
     security fixes.
 
+- [ ] C45. **Remaining hardening; a locked-down development profile; ready for chip v1.2**
+  (requested 2026-12-04)
+  - Goal: everything that can still be hardened is implemented: release boards get it all,
+    development boards get it too except what development needs (reflashing over USB,
+    diagnosis) — and that remains possible only in a controlled way. Builds and tests are
+    ready for chip revision v1.2 (the ordered modules).
+  - Steps:
+    1. [ ] Secure Boot fast wake: check whether the ROM skips the full Secure Boot check on a
+       deep-sleep wake (we sleep on brownouts); if so burn `SECURE_BOOT_DISABLE_FAST_WAKE`
+       (only that bit: its write-protection group 18 also holds `SECURE_VERSION`, which must
+       stay writable) — release and development.
+    2. [ ] ROM messages off on release boards (C31): `DIS_USB_SERIAL_JTAG_ROM_PRINT`,
+       `UART_PRINT_CONTROL` — in `prepare` or the first boot; development keeps them.
+    3. [ ] Development profile "locked": secure download mode (`ENABLE_SECURITY_DOWNLOAD`)
+       instead of the open ROM download mode — check first that encrypted development flashing
+       and our test steps still work with it; JTAG soft-disabled with an HMAC key
+       (`SOFT_DIS_JTAG` + `HMAC_DOWN_JTAG` key block, re-enable only with the key, kept with the
+       signing keys); flash encryption stays in development mode; ROM messages stay on.
+    4. [ ] Memory protection: check that PMP / IDRAM split and the other ESP-IDF protections
+       are on in all builds; evaluate `HYS_EN_PAD` (pad input hysteresis, glitch robustness).
+    5. [ ] Chip v1.2: a development configuration with the minimum revision v1.2 (same images
+       as the release), the revision-dependent ESP-IDF workarounds checked; when v1.2 boards
+       arrive: the C41/C44 test sequence (key stage, hardening eFuses, recovery bootloader,
+       downgrade attempts) on one, the full release flow (`prepare`) on a second.
+    6. [ ] Docs: c5-release.md (sequence, write-protection groups), hardening.md.
+  - Every step that burns eFuses: listed first, tested on the second devkit
+    (D0:CF:13:E5:12:24) where possible, only with the user's go.
+  - Then: ESP-TEE evaluation (C41 e).
+
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
       (check-in within an interval while armed, warning, grace period, then coordinated
