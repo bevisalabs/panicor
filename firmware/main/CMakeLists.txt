@@ -7,6 +7,10 @@ set(priv_requires panicor_core bno08x esp_driver_gpio esp_driver_usb_serial_jtag
 
 if(CONFIG_SECURE_ENABLE_TEE)
     list(APPEND srcs "keystore_tee.c")
+    if(CONFIG_PANICOR_TEE_SELFTEST)
+        list(APPEND srcs "tee_selftest.c")
+        set(selftest_inc "../components/panicor_core/test")
+    endif()
 elseif(CONFIG_PANICOR_KEYSTORE_EFUSE_ECDSA)
     list(APPEND srcs "keystore_ecdsa.c")
 else()
@@ -15,4 +19,5 @@ endif()
 
 idf_component_register(SRCS ${srcs}
                        INCLUDE_DIRS "."
+                       PRIV_INCLUDE_DIRS ${selftest_inc}
                        PRIV_REQUIRES ${priv_requires})

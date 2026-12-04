@@ -219,6 +219,10 @@ void app_main(void)
         ESP_LOGI(TAG, "boot %lu of this epoch", (unsigned long)boot);
     }
     esp_err_t ks = ks_init();
+#if CONFIG_PANICOR_TEE_SELFTEST
+    extern void tee_selftest(void);
+    tee_selftest();
+#endif
     if (ks != ESP_OK) {
         /* Without the identity key no session can be established; provisioning INFO still
          * works so the problem is visible from the host. */

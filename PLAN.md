@@ -1905,7 +1905,14 @@ flowchart LR
        driver, details docs/ESP32-C5-TEE-KB.md). On the devkit 2026-12-04: enrolment through
        the TEE (GENKEY, EK in secure storage, IK certificate), TLS 1.3 sessions, 30 s dry-run
        armed with challenges. Builds without the TEE unchanged (interop 52/52).
-       Open in step 2: negative test of the certify policy on the chip; epoch rotation.
+       Certify policy on the chip (2026-12-04, `CONFIG_PANICOR_TEE_SELFTEST`): foreign P-256
+       key → NOT_ALLOWED; SHA-384 / P-384 / junk / bad lengths / pointers into TEE memory →
+       INVALID_ARG; stored epoch and identity certificates certified and verified: 0 failures.
+       Epoch rotation (NVS erased, TEE key kept, re-enrol): the new epoch key is generated and
+       certified (self-test passes after it), but every round ended in a crash right after
+       COMMIT: the TEE hands a masked flash-resident interrupt (USB-Serial-JTAG driver) to the
+       app during the NVS write (KB 9b). Open: IRAM-safe handlers (own USB link interrupt
+       handler, GPIO in IRAM) or an ESP-TEE fix; TEE-side brownout handling (KB 9c).
     3. [ ] Attestation: a protocol message (session mode, version bump) with the TEE token;
        the host checks the firmware hashes against what it installed.
     4. [ ] TEE updates: an extension of the update mode (new stage/messages, existing vectors

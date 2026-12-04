@@ -193,6 +193,32 @@ used under the TEE (reads TEE-owned registers, the chip resets). A board in a re
 is caught into ROM download mode with `firmware/tools/catch-download.py /dev/ttyACM0`, then
 flashed with `esptool --before no-reset`.
 
+## 9b. Flash-resident interrupt handlers crash during flash writes (open, 2026-12-04)
+
+- Seen: after COMMIT (the firmware writes NVS) "Guru Meditation Error … Illegal instruction"
+  at the first instruction of `usb_serial_jtag_isr_handler_default` (flash), Origin U-mode,
+  then a TEE reset (`RTC_WDT_SYS`); reproducible in 3 of 3 rotation rounds with USB traffic.
+- Mechanism: during a flash write the cache is off and ESP-IDF masks every interrupt whose
+  handler lies in flash (`esp_intr_noniram_disable`). The TEE's handover
+  (`_tee_ns_intr_handler`, `esp_tee_vectors_clic.S`) takes the lowest set bit of
+  `INTMTX_SEC_STATUS_REG` and never checks the CLIC enable bit, priority or threshold: the
+  masked USB interrupt is handed to the app, its handler is fetched from flash with the cache
+  off → garbage → illegal instruction. The same defect as section 9 (disabled lines are
+  handed over).
+- Flash-resident handlers in panicor (allocation log, flags without `ESP_INTR_FLAG_IRAM`):
+  USB-Serial-JTAG (ESP-IDF driver, hard-coded flags 0, carries the panicor link), GPIO (sensor
+  INT), TG0 watchdog. Rule under ESP-TEE until Espressif fixes the handover: **every
+  interrupt handler must be IRAM-safe**, or flash writes can crash the app.
+- A proper fix belongs into the TEE (filter the handover by the CLIC enable/threshold, and
+  keep the level-triggered pass-through interrupt from re-firing for filtered lines).
+
+## 9c. Brownout under the TEE
+
+- The brownout interrupt belongs to the TEE (`esp_tee/subproject/main/common/brownout.c`):
+  it resets the chip (`esp_rom_software_reset_system`). The app's brownout handling (panicor
+  C35 "brownout sleep", release builds) does not run next to the TEE — to be redesigned
+  before a TEE release (a custom TEE service or a TEE-side handler).
+
 ## 10. Security assessment for panicor
 
 - Gains: device key (IK) usable only through our TEE service with a certify-only policy;
