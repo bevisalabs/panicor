@@ -1664,9 +1664,9 @@ flowchart LR
        no eFuse); measure the cost (TLS handshake, arming time, 100 Hz telemetry).
        Measured on the C5 (ESP-IDF 6.1.1, 3 dry-run armings each): LOW authenticated 0.28 s,
        armed 1.34 s, 50 frames/s; HIGH 0.28 s, 1.36-1.37 s, 50 frames/s (+25 ms).
-    3. [ ] c. Everything ready so the next C5 that is burnt gets the higher security (user,
+    3. [x] c. Everything ready so the next C5 that is burnt gets the higher security (user,
        2026-12-04: "prepare everything"; nothing burnt on the devkit):
-       1. [ ] Side-channel eFuses at the first secure boot (C5, secure-dev and release):
+       1. [x] Side-channel eFuses at the first secure boot (C5, secure-dev and release):
           the bootloader burns XTS pseudo rounds HIGH (`SECURE_FLASH_PSEUDO_ROUND_FUNC`,
           strength HIGH); ESP-IDF's app start burns ECC_FORCE_CONST_TIME
           (`ESP_CRYPTO_FORCE_ECC_CONSTANT_TIME_POINT_MUL`) and does NOT set WR_DIS bit 14
@@ -1674,25 +1674,41 @@ flowchart LR
           in panicor_core with host tests) then burns SEC_DPA_LEVEL 3 and XTS_DPA_CLK_ENABLE
           (no ESP-IDF code burns them, AR2026-001) and only then sets WR_DIS bit 14. Only with
           Secure Boot on; a group already write-protected (this devkit) is left alone.
-       2. [ ] Recovery bootloader (C5): `BOOTLOADER_RECOVERY_ENABLE`, region 0x3F0000 (64 KB,
+       2. [x] Recovery bootloader (C5): `BOOTLOADER_RECOVERY_ENABLE`, region 0x3F0000 (64 KB,
           outside the partition table, encrypted like the primary). First secure boot: copy
           the running primary bootloader there, read back, then burn
           RECOVERY_BOOTLOADER_FLASH_SECTOR. Bootloader update: recovery first, then primary,
           each read back: a power loss during either copy leaves one valid bootloader.
-       3. [ ] Bootloader anti-rollback (C5): `BOOTLOADER_ANTI_ROLLBACK_ENABLE`,
+       3. [x] Bootloader anti-rollback (C5): `BOOTLOADER_ANTI_ROLLBACK_ENABLE`,
           `BOOTLOADER_SECURE_VERSION` 0 (raise for security fixes, 4 steps in eFuse). The
           firmware burns BOOTLOADER_ANTI_ROLLBACK_EN once the recovery copy exists, raises the
           eFuse version only to the version of the bootloader that is running, and refuses a
           bootloader update below the eFuse version (the ROM would not boot it).
-       4. [ ] Release flow for the C5: `panicor-provision prepare` / panicorctl accept a blank
+       4. [x] Release flow for the C5: `panicor-provision prepare` / panicorctl accept a blank
           ESP32-C5 (chip id and minimum revision from the image header against the chip,
           bootloader offset 0x2000), as for the H2.
-       5. [ ] `docs/c5-release.md`: the whole eFuse sequence of a C5 release board in order,
+          FOUND 2026-12-04 (both chips): the first secure boot burns WR_DIS_RD_DIS, so the
+          `enroll --burn-ecdsa-key` after `prepare` cannot read-protect a new key: a fresh
+          release board could never get its device key (the locked H2 had its key before).
+          New order in `prepare`: blank check -> C5: SEC_DPA_LEVEL 3, XTS_DPA_CLK_ENABLE,
+          ECC_FORCE_CONST_TIME by espefuse (the release build cannot skip ESP-IDF's
+          write protection of that group: the option is in the insecure menu) -> key stage
+          (plain eFuse-backend image, GENKEY with burn, public key stored for the H2's
+          `--ik-public`) -> signed release set, first boot -> security report; `enroll` as
+          usual. `secure.sh export release` also exports the key-stage set.
+       5. [x] `docs/c5-release.md`: the whole eFuse sequence of a C5 release board in order,
           with every WR_DIS group, what burns it (bootloader, ESP-IDF app start, our
           firmware, host) and what the devkit taught us.
        Verification: builds, core tests, interop; on hardware only on the next board that is
        burnt (or on this devkit if the user allows the recovery/anti-rollback eFuses here).
-    4. [ ] d. Built for the newest chip revision: C5 release images require revision v1.2
+       Done 2026-12-04 (f7a8507): side-channel burns by `prepare` (release; ESP-IDF's skip
+       option exists only in the insecure menu) and by the firmware (development builds);
+       recovery and anti-rollback in the firmware; `prepare` for both chips with the key stage;
+       tests: core 1700 checks, host 219, interop 52/52 (no change in the linux build's paths),
+       `prepare` against the real devkit refused v1.0 before burning. NOT yet run on hardware:
+       the firmware's eFuse burns, the recovery copy, anti-rollback, the key stage, the C5
+       release first boot (needs a fresh C5 v1.2+).
+    4. [x] d. Built for the newest chip revision: C5 release images require revision v1.2
        (`ESP32C5_REV_MIN_102`: HUK-576 fixed; v1.3 when the ordered chips are v1.3); the
        release flow refuses an older chip before burning. Key Manager / XTS-AES-256 and ECDSA
        Secure Boot are not offered by ESP-IDF for any revision yet (withdrawn / AR2026-006):

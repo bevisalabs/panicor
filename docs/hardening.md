@@ -140,24 +140,32 @@ image set. Everything runs from `panicorctl control` (section Device) or by hand
 
 ```mermaid
 flowchart TD
-  A["project: secure.sh build release + export release DIR<br/>(unsigned image set, flash.txt)"] --> B
+  A["project: secure.sh build release + export release DIR<br/>(unsigned image set, flash.txt, keystage/)"] --> B
   B["host: init (CA 'panicor CA &lt;host&gt;', role release)"] --> C["signing-key: host key + backup key on a stick"]
-  C --> D["prepare: eFuses read-only (must be blank), sign (bootloader with both keys),<br/>typed 'burn', flash"]
-  D --> E["first boot burns: Secure Boot (DIGEST0 host, DIGEST1 backup, slot 2 revoked),<br/>flash encryption release, JTAG off, ROM download mode off"]
+  C --> D["prepare: chip, revision, eFuses read-only (must be blank), sign (bootloader with both keys),<br/>typed 'burn'"]
+  D --> D2["C5: side-channel eFuses by espefuse"]
+  D2 --> D3["key stage: plain image, GENKEY burns the device key (KEY0)"]
+  D3 --> E["release set, first boot burns: Secure Boot (host + backup digests, other slot revoked),<br/>flash encryption release, JTAG off, ROM download mode off, RD_DIS locked"]
   E --> F["INFO security report: release state yes"]
-  F --> G["enrol (burns the device key, KEY3); release CA checks the report"]
+  F --> G["enrol (key exists: C5 reads its public key back; H2 gets it from prepare)"]
   G --> H["panicord arms only while STATUS shows the release flags"]
 ```
+
+The device key comes first since PLAN.md C41 c.4: the first secure boot write-protects RD_DIS,
+after which no read-protected key block can be added (the earlier order, enrolment after the
+first boot, could not burn the key on a fresh board). The C5's full sequence with every
+write-protection group: `docs/c5-release.md`.
 
 In `sudo panicorctl`, level Expert (**x**), section Device, in this order:
 1. *Create the host identity* (CA named after the host, role release);
 2. *Create the firmware signing keys* (the backup key goes to another medium, e.g. a stick);
-3. *Prepare a fresh dongle* (the release image set from `/usr/share/panicor/firmware`);
-4. *Enrol the dongle* (burns the device key after a typed `burn`).
+3. *Prepare a fresh dongle* (the release image set from `/usr/share/panicor/firmware`; burns
+   the device key in its key stage);
+4. *Enrol the dongle*.
 
 Needs on the host: the esptool package (`esptool`, `espefuse`, `espsecure`) for `prepare` only;
-no ESP-IDF. Key blocks afterwards: KEY0 host digest, KEY1 backup digest, KEY2 flash encryption,
-KEY3 device key, KEY4 free, KEY5 digest only; digest slot 2 revoked.
+no ESP-IDF. Key blocks afterwards: KEY0 device key, KEY1 host digest, KEY2 backup digest, KEY3
+flash encryption, KEY4–KEY5 free (H2: KEY5 digest only); the unused digest slot revoked.
 
 What stays possible: signed updates over the authenticated session (with the host key or the
 backup key), the INFO security report before enrolment, the STATUS flags. What is gone:
