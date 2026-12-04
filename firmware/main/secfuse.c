@@ -84,6 +84,28 @@ const esp_partition_t *secfuse_recovery_active(void)
     return NULL;
 }
 
+/* A bootloader description the ROM would accept: readable, and with bootloader anti-rollback
+ * on, its secure version at least the eFuse value. */
+static bool bootable(const esp_partition_t *p, esp_bootloader_desc_t *d)
+{
+    if (esp_ota_get_bootloader_description(p, d) != ESP_OK || d->magic_byte != ESP_BOOTLOADER_DESC_MAGIC_BYTE) {
+        return false;
+    }
+#if HAVE_ARB
+    if (esp_efuse_read_field_bit(ESP_EFUSE_BOOTLOADER_ANTI_ROLLBACK_EN) &&
+        d->secure_version < pc_arb_version(arb_bits())) {
+        return false;
+    }
+#endif
+    return true;
+}
+
+bool secfuse_primary_bootable(void)
+{
+    esp_bootloader_desc_t d;
+    return bootable(NULL, &d);
+}
+
 bool secfuse_heal_bootloader(void)
 {
 #if HAVE_RECOVERY && CONFIG_BOOTLOADER_RECOVERY_ENABLE
@@ -91,12 +113,11 @@ bool secfuse_heal_bootloader(void)
     const esp_partition_t *rec = secfuse_recovery_active();
     const esp_partition_t *prim = bootslot_primary();
     esp_bootloader_desc_t d;
-    if (rec == NULL || prim == NULL ||
-        (esp_ota_get_bootloader_description(NULL, &d) == ESP_OK && d.magic_byte == ESP_BOOTLOADER_DESC_MAGIC_BYTE)) {
+    if (rec == NULL || prim == NULL || bootable(NULL, &d)) {
         return false; /* no recovery slot in use, or the primary is fine */
     }
-    if (esp_ota_get_bootloader_description(rec, &d) != ESP_OK || d.magic_byte != ESP_BOOTLOADER_DESC_MAGIC_BYTE) {
-        ESP_LOGE(HTAG, "primary and recovery bootloader both unreadable");
+    if (!bootable(rec, &d)) {
+        ESP_LOGE(HTAG, "neither the primary nor the recovery bootloader is bootable");
         return false;
     }
     uint8_t want[32];

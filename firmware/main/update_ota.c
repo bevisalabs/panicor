@@ -44,10 +44,12 @@ static struct {
 uint32_t update_bootloader_version(void)
 {
     esp_bootloader_desc_t d;
-    if (esp_ota_get_bootloader_description(NULL, &d) == ESP_OK && d.magic_byte == ESP_BOOTLOADER_DESC_MAGIC_BYTE) {
+    if (secfuse_primary_bootable() && esp_ota_get_bootloader_description(NULL, &d) == ESP_OK &&
+        d.magic_byte == ESP_BOOTLOADER_DESC_MAGIC_BYTE) {
         return d.version;
     }
-    /* Primary broken: the ROM runs the recovery bootloader (PLAN.md C44 self-heal). */
+    /* Primary broken or below the anti-rollback eFuse: the ROM runs the recovery bootloader
+     * (PLAN.md C44 self-heal). */
     const esp_partition_t *rec = secfuse_recovery_active();
     return rec && esp_ota_get_bootloader_description(rec, &d) == ESP_OK && d.magic_byte == ESP_BOOTLOADER_DESC_MAGIC_BYTE
                ? d.version
