@@ -17,7 +17,7 @@ triggers at once.
 | 4 | Magnet placed before arming saturates the magnetometer: the mag check is blind, slow translation passes | **not covered** | `pc_detect.c` compares against the baseline only, no range/saturation check |
 | 5 | Opening the case / clamping without moving the chassis (DIMM pull, probes) | **not covered** | the dongle senses chassis motion only |
 | 6 | Person at the keyboard or ports: SysRq B, unlocked session, HID or Thunderbolt DMA | partial (warnings) | `checks.rs` sysrq warning; no hotplug trigger, no IOMMU check |
-| 7 | Secure Boot fault injection → code execution → IK oracle + EK = perfect clone | not covered (out of scope); H2 glitch detector permanently off | `hardware-tests.md` C30e row 5 |
+| 7 | Secure Boot fault injection → code execution → IK oracle + EK = perfect clone | not covered (out of scope); the C5 bootloader enables its glitch reset, no eFuse for it (`docs/c5-release.md`) | `hardware-tests.md` C30e row 5 (former H2) |
 | 8 | Relay / USB extender in place before arming; delays the trigger up to ~7 s | partial | `Tracker::check`: seq and monotonic uptime only, no device time vs. host time |
 | 9 | Fault injection on the running dongle that zeroes a threshold (0 = off) | partial (any crash triggers) | `pc_detect.c` `c->x && …` |
 | 10 | Smooth/slow motion, turntable, vibration | mostly covered (mag check); residual: gyro auto-calibration (A) | `pc_detect.c`, defaults in `config.rs` |
@@ -56,7 +56,7 @@ emulator does not touch the mesh; bridging the lead vias (0.8 mm apart) defeats 
 count +1 per session is allowed: a dongle unplugged while disarmed, modified unpowered and
 plugged back in looks like a host reboot. F: flash is in-package and XTS-encrypted; an old NVS
 image is caught by `session_count`; the eFuse tamper marker survives erases. A: voltage/EM
-fault injection on Secure Boot is published for ESP32-V1/C3/C6, the H2 is unstudied; success
+fault injection on Secure Boot is published for ESP32-V1/C3/C6, the C5 is unstudied; success
 means a clone that cannot be told apart. On a running dongle any crash is a reboot → trigger;
 a clean instruction skip that zeroes `s_cfg` would silently disable a check.
 
@@ -84,7 +84,7 @@ Effort: S = hours, M = days, L = hardware revision.
    rotation-vector accuracy; while armed, saturation is a fault reason.
 4. **Host, S:** bound the lag: `uptime_ms` delta against `CLOCK_BOOTTIME` within ~2 % + one
    frame period, frame rate = `frame_rate_hz`; tighten `challenge_timeout` to ~200–300 ms
-   (measure the H2 signing time first). Optionally pin challenge RTT and USB topology at
+   (measure the C5 signing time first; the challenge round trip on the C5 devkit: 29 ms). Optionally pin challenge RTT and USB topology at
    enrolment.
 5. **Host, S:** host `boot_id` in the device record: boot +1 without a host reboot/suspend
    means the dongle was re-plugged → refuse or loud `reconfirm`. Closes the unpowered-swap gap.
@@ -103,5 +103,5 @@ Effort: S = hours, M = days, L = hardware revision.
     directly in the machine's port; Secure Boot signing key offline like `ca.key`; every
     `reconfirm` is an incident; loud notification on failed arming, distinct LED for "armed".
 
-Assumptions to measure on the devkit: magnetometer range and gyro auto-calibration, H2 fault
-injection feasibility, case-opening accelerations, DRAM remanence, H2 signing time.
+Assumptions to measure on the devkit: magnetometer range and gyro auto-calibration, C5 fault
+injection feasibility, case-opening accelerations, DRAM remanence, C5 signing time.

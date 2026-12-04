@@ -5,9 +5,10 @@
 > key. A wrong key or a lost signing key means a device that can never be updated again.
 > Practise on a spare module. Nothing in this repository runs these steps automatically.
 
-> **Target: ESP32-H2** (`firmware/sdkconfig.defaults.release`, ESP-IDF 5.5.6). The release
-> configuration builds; it has not been flashed to a device yet. Anything marked VERIFY is
-> checked on the first sacrificial module.
+> **Target: ESP32-C5** v1.2 or newer (`firmware/sdkconfig.defaults.release`, ESP-IDF pinned in
+> `firmware/idf-version`). The release configuration builds; the development configuration
+> runs on the C5 devkit. The full release eFuse sequence: `docs/c5-release.md`. Anything marked
+> VERIFY is checked on the first sacrificial board.
 
 ## What protects what
 
@@ -30,17 +31,17 @@
 
 Remaining risks:
 
-- **ECDSA peripheral as a signing oracle.** Code running on the H2 can have the peripheral sign
+- **ECDSA peripheral as a signing oracle.** Code running on the C5 can have the peripheral sign
   without reading the key. Secure Boot prevents foreign code. Unlike the ATECC608B there is no
   external bus to attach to.
 - **Fault injection and side channels on the SoC** (lab-grade) are out of scope. Published
-  fault-injection attacks against Secure Boot on other ESP32 variants exist; whether the H2
-  is affected is VERIFY.
-- **ECDSA erratum on the H2.** ESP-IDF flags ECDSA *Secure Boot* on the H2 as not working
-  for certain inputs, so Secure Boot uses RSA-3072. Whether the same erratum can make the
-  peripheral produce a wrong TLS signature is VERIFY (H2 errata sheet, `PLAN.md` C0). A wrong
-  signature only fails a handshake (arming fails, systemd retries); it cannot make a forged
-  device pass.
+  fault-injection attacks against Secure Boot on other ESP32 variants exist; whether the C5
+  is affected is VERIFY. Its bootloader enables the glitch reset; side-channel settings:
+  `docs/c5-release.md`.
+- **ECDSA erratum on the C5** (advisory AR2026-006, errata ECC-833): the ROM's ECDSA *Secure
+  Boot* check can accept invalid signatures, so Secure Boot uses RSA-3072. The runtime ECDSA
+  path is not affected: ESP-IDF's PSA driver range-checks r and s and powers the ECC block up
+  before each verification (PLAN.md C41).
 - **Tamper mesh limits.** There is no battery: while unplugged nothing is checked, and the
   next boot only sees damage that is still there. A carefully bridged or repaired line passes
   (no resistance measurement: the ~2.4 Ω line is below what the ADC resolves), and every via
@@ -56,26 +57,24 @@ Remaining risks:
   readable by root only. Keep `ca.key` offline after enrolling (panicorctl prints this
   reminder).
 
-## eFuse key blocks (ESP32-H2: KEY0–KEY5)
+## eFuse key blocks (ESP32-C5: KEY0–KEY5)
 
 | Use | Blocks | Note |
 |---|---|---|
-| Device key, purpose `ECDSA_KEY` | 1 | burnt by the firmware at enrolment into the first free block (devkit: KEY0); never KEY5 |
-| Secure Boot v2 digest (RSA-3072 signing key) | 1 (up to 3 for key rotation) | the bootloader takes the first free block at the first secure boot (after an enrolment: KEY1). KEY5 (BLOCK9) is the only block that can *only* take a digest (`SOC_EFUSE_BLOCK9_KEY_PURPOSE_QUIRK`) |
-| Flash encryption, XTS-AES-128 | 1 | generated on the chip at the first secure boot, next free block (devkit: KEY2) |
+| Device key, purpose `ECDSA_KEY_P256` | 1 | burnt before the first secure boot (key stage of `prepare`; devkit: by hand) into KEY0; read- and write-protected |
+| Secure Boot v2 digests (RSA-3072 host key and backup key) | 2 (3 slots) | the bootloader takes the next free blocks at the first secure boot (KEY1, KEY2); the third slot is revoked |
+| Flash encryption, XTS-AES-128 | 1 | generated on the chip at the first secure boot (KEY3) |
 | NVS encryption | 0 | keys in the `nvs_keys` partition, protected by flash encryption (`NVS_SEC_KEY_PROTECT_USING_FLASH_ENC`) |
 
-That uses 3 of 6 blocks and leaves room for two more Secure Boot digests.
+That uses 4 of 6 blocks. Write-protection groups and the order of every burn:
+`docs/c5-release.md`.
 
-Other permanent effects on the H2:
+Other permanent effects on the C5:
 
 - The ROM prints boot messages on USB-Serial-JTAG too. They only precede the firmware and
   the host resynchronises on the frame magic. `EFUSE_DIS_USB_SERIAL_JTAG_ROM_PRINT` would
   silence them (optional, irreversible, not part of the release config).
-- Up to chip revision v1.2, burning an `ECDSA_KEY` also permanently forces hardware-TRNG
-  nonces (`ECDSA_FORCE_USE_HARDWARE_K`), so there are no deterministic signatures. TLS is not
-  affected.
-- Revision 1.2 and newer disable P-192 ECDSA by default; P-256 is the curve used here.
+- The first secure boot write-protects RD_DIS: no read-protected key can be added afterwards.
 
 ## Development configuration (default)
 
@@ -94,17 +93,17 @@ the eFuse key (`PLAN.md` C0b) before re-enrolment.
 
 | Option | Effect |
 |---|---|
-| `SECURE_BOOT_V2_ENABLED`, `SECURE_SIGNED_APPS_RSA_SCHEME` | RSA-3072 (PSS) signature check of bootloader and app. ESP-IDF 5.5 marks ECDSA-based Secure Boot on the H2 as insecure (`SECURE_BOOT_V2_ECDSA_INSECURE`: a hardware erratum, some inputs are not verified correctly) and offers it only as a forced insecure option, so RSA it is. This key only signs firmware images; the TLS device key stays P-256 |
+| `SECURE_BOOT_V2_ENABLED`, `SECURE_SIGNED_APPS_RSA_SCHEME` | RSA-3072 (PSS) signature check of bootloader and app. ESP-IDF marks ECDSA-based Secure Boot on the C5 as insecure (`SECURE_BOOT_V2_ECDSA_INSECURE`, advisory AR2026-006: the ROM can accept invalid signatures) and offers it only as a forced insecure option, so RSA it is. This key only signs firmware images; the TLS device key stays P-256 |
 | `SECURE_BOOT_BUILD_SIGNED_BINARIES=n` | images are signed offline; the signing key never needs to be on the build machine |
 | no `SECURE_BOOT_ENABLE_AGGRESSIVE_KEY_REVOKE` | with it, one failed signature check would revoke that key for good (C30: the board must stay updatable) |
 | no `SECURE_BOOT_ALLOW_UNUSED_DIGEST_SLOTS` | the first boot burns one digest per bootloader signature (primary, and the backup key if `PANICOR_SIGNING_KEY_BACKUP` is set) and revokes the unused slots: nobody can add a key later, and a revoked slot never comes back |
-| `SECURE_FLASH_ENC_ENABLED`, `SECURE_FLASH_ENCRYPTION_MODE_RELEASE` | XTS-AES-128 flash encryption (the H2's only mode) with a key generated on the chip, never readable; release mode also disables plaintext reflashing |
+| `SECURE_FLASH_ENC_ENABLED`, `SECURE_FLASH_ENCRYPTION_MODE_RELEASE` | XTS-AES-128 flash encryption (XTS-AES-256 would need the C5's withdrawn Key Manager), pseudo rounds HIGH, with a key generated on the chip, never readable; release mode also disables plaintext reflashing |
 | `SECURE_BOOT_ALLOW_JTAG` off (default) | the bootloader permanently disables JTAG on the first secure boot, including the JTAG part of USB-Serial-JTAG. The USB serial part stays, because it carries the panicor link (VERIFY that it remains usable) |
 | `NVS_ENCRYPTION` with `NVS_SEC_KEY_PROTECT_USING_FLASH_ENC` | provisioning data (certificates, host pin, committed flag, public key) encrypted with keys in the `nvs_keys` partition |
 | `SECURE_DISABLE_ROM_DL_MODE` | ROM download mode permanently off (C30): no RAM loading, no flash access, no eFuse access, also no read-only check. Burnt on the first boot; the firmware reports the burnt eFuses in INFO instead (C30b) |
 | `BOOTLOADER_APP_ANTI_ROLLBACK`, secure version 1 | as in the development configuration (one numbering for all boards) |
-| `PANICOR_TAMPER_EFUSE_MARKER` on, except on devkits | `sdkconfig.defaults.devkit-c5` / `-h2` come last and switch it off: the devkit "mesh" is a jumper wire (C5 IO4–IO5, H2 GPIO13–GPIO14), a loose wire would mark the die for good |
-| `PANICOR_KEYSTORE_EFUSE_ECDSA` (default on the C5 and the H2) → `MBEDTLS_HARDWARE_ECDSA_SIGN` | TLS signs through the eFuse key; also in development builds |
+| `PANICOR_TAMPER_EFUSE_MARKER` on, except on devkits | `sdkconfig.defaults.devkit-c5` comes last and switches it off: the devkit "mesh" is a jumper wire (IO4–IO5), a loose wire would mark the die for good |
+| `PANICOR_KEYSTORE_EFUSE_ECDSA` (default) → `MBEDTLS_HARDWARE_ECDSA_SIGN` | TLS signs through the eFuse key; also in development builds |
 | `ESP_SYSTEM_PANIC_SILENT_REBOOT`, log level WARN | less information on the UART pins |
 
 After the release image is flashed and booted once, the firmware can no longer be replaced
@@ -147,7 +146,7 @@ flowchart TD
   D2 --> D3["key stage: plain image, GENKEY burns the device key (KEY0)"]
   D3 --> E["release set, first boot burns: Secure Boot (host + backup digests, other slot revoked),<br/>flash encryption release, JTAG off, ROM download mode off, RD_DIS locked"]
   E --> F["INFO security report: release state yes"]
-  F --> G["enrol (key exists: C5 reads its public key back; H2 gets it from prepare)"]
+  F --> G["enrol (the key exists; the C5 reads its public key back)"]
   G --> H["panicord arms only while STATUS shows the release flags"]
 ```
 
@@ -165,7 +164,7 @@ In `sudo panicorctl`, level Expert (**x**), section Device, in this order:
 
 Needs on the host: the esptool package (`esptool`, `espefuse`, `espsecure`) for `prepare` only;
 no ESP-IDF. Key blocks afterwards: KEY0 device key, KEY1 host digest, KEY2 backup digest, KEY3
-flash encryption, KEY4–KEY5 free (H2: KEY5 digest only); the unused digest slot revoked.
+flash encryption, KEY4–KEY5 free; the unused digest slot revoked.
 
 What stays possible: signed updates over the authenticated session (with the host key or the
 backup key), the INFO security report before enrolment, the STATUS flags. What is gone:
@@ -186,10 +185,12 @@ The bootloader can be replaced over the link (update mode, `UPDATE_BEGIN_BOOTLOA
 - only while the running app is confirmed (the passive app slot is the staging area; the
   previous app image is gone afterwards).
 
-Risk, accepted: the H2 has no recovery bootloader in ROM and no bootloader anti-rollback
-(ESP-IDF 5.5.6 `soc_caps.h`). A power loss during the copy (about 0.5 s) leaves a release
-board unbootable for good; a development board can be reflashed over USB. The ESP32-C5 has a
-recovery bootloader (relevant for TODO.md "C6 instead of the H2").
+With a recovery bootloader (C5 boards prepared since PLAN.md C41: the firmware copies the
+bootloader to 0x3F0000 and burns its sector) the dongle writes the recovery slot first, then
+the primary one: a power loss during either copy leaves one valid bootloader. Bootloader
+anti-rollback in ROM refuses bootloaders below the eFuse version; the dongle refuses to install
+one. Without a recovery bootloader a power loss during the copy (about 0.5 s) leaves a release
+board unbootable for good; a development board can be reflashed over USB.
 
 ## Host side
 

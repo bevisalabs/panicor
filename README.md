@@ -7,15 +7,15 @@ are wiped from the kernel.
 ```mermaid
 flowchart LR
   subgraph Dongle["USB-A dongle"]
-    IMU["BNO085<br/>9-axis IMU (SPI)"] --> MCU["ESP32-H2<br/>motion detection<br/>P-256 device key in eFuse"]
+    IMU["BNO085<br/>9-axis IMU (SPI)"] --> MCU["ESP32-C5<br/>motion detection<br/>P-256 device key in eFuse"]
   end
   MCU -- "USB-Serial-JTAG, TLS 1.3<br/>X25519, mutual auth + pinning" --> D["panicord<br/>(root, Rust)"]
   D -- "motion / fault / timeout /<br/>unplug / TLS failure" --> T["wipe dm-crypt keys<br/>→ power off"]
 ```
 
-> **Not yet tested on hardware.** Firmware (ESP32-H2, fallback ESP32-C6), host tools and the
-> PCB (ESP32-H2-MINI-1, unrouted) are built and checked in software only; the device steps
-> are listed in `PLAN.md` (C0, C8).
+> **Devkit stage.** Firmware and host tools run on an ESP32-C5 devkit with a BNO085 breakout
+> (`docs/hardware-tests.md`); the PCB for the ESP32-C5 is being designed (`PLAN.md` C43). The
+> earlier ESP32-H2 design and devkit are history (C42).
 
 **Dry run is the default.** `panicord` only logs the trigger until `dry_run = false` is set
 in its configuration. Test in dry run first.
@@ -42,20 +42,19 @@ cargo build --release
 cargo test --release
 ```
 
-Firmware (ESP-IDF v6.1, targets esp32c5 and esp32h2, both with the device key in eFuse;
-without `-D IDF_TARGET` the C5):
+Firmware (ESP32-C5, device key in eFuse; ESP-IDF release/v6.1 pinned in `firmware/idf-version`,
+installed at `~/esp/esp-idf-v6.1`; a build with another ESP-IDF stops):
 ```
 cd firmware
-idf.py -B build-c5 -D IDF_TARGET=esp32c5 -D SDKCONFIG=build-c5/sdkconfig build
-idf.py -B build-h2 -D IDF_TARGET=esp32h2 -D SDKCONFIG=build-h2/sdkconfig build
+idf.py -B build -D SDKCONFIG=build/sdkconfig build
 make -C components/panicor_core/test        # host-run unit tests (ASan/UBSan)
 ```
 Variants:
 ```
-idf.py -B build-devkit-c5 -D IDF_TARGET=esp32c5 -D SDKCONFIG=build-devkit-c5/sdkconfig \
+idf.py -B build-devkit -D SDKCONFIG=build-devkit/sdkconfig \
        -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.swkey;sdkconfig.defaults.devkit-c5" build
-                                     # devkit with the software key (devkit-h2 for the H2)
-idf.py -B build-c6 -D SDKCONFIG=build-c6/sdkconfig -D IDF_TARGET=esp32c6 build      # ESP32-C6 fallback
+                                     # devkit with the software key
+firmware/tools/secure.sh build dev|release   # Secure Boot builds (docs/hardening.md)
 ```
 
 Firmware/host interop (the firmware's link, TLS and provisioning code built for the ESP-IDF
@@ -110,7 +109,7 @@ thresholds as old → new with their margin, and the live chart on **g**.
 No paths are needed: the configuration is `/etc/panicor/panicor.toml` (created with only
 `dry_run = true`; every value left out has its default), the identity is in `/etc/panicor`, the
 device records in `/var/lib/panicor`, the dongle is `/dev/panicor` (the udev rule the
-enrolment installs; the ESP32-H2 shares VID/PID `303a:1001` with every Espressif board, so the
+enrolment installs; the ESP32-C5 shares VID/PID `303a:1001` with every Espressif board, so the
 rule matches its serial number).
 
 Unattended (test machines, VM tests, fleets): `sudo panicorctl setup --answers FILE`, the

@@ -80,5 +80,5 @@ denial-of-service risk.
 - Device key after the first secure boot: impossible (RD_DIS). The devkit got its key first by
   hand; the release flow now does the same (key stage).
 - Side-channel values locked at 0 by ESP-IDF's app start: they must be burnt before.
-- Brownout levels count the other way round from the H2 (level 4 on the C5 ≈ level 7 on the H2).
+- Brownout levels count down: level 4 = 2.92 V, level 7 = 2.51 V (the earlier ESP32-H2 counted up).
 - esptool refuses region erases on chips with Secure Boot unless `--force`.
