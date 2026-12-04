@@ -17,70 +17,17 @@ import pcbnew
 import design
 import gen_pro
 import gen_sch
+from layout import (  # board data, see layout.py
+    X0, X1, Y0, Y1, CORNER, COPPER_LAYERS, MESH_PAIR, MX, MY, MODULE_X1, TOP, BOTTOM, PLACE,
+    TP_LABELS, TP_LABEL_DX, PREROUTED, PREROUTED_VIAS, MESH_NET, MESH_W, MESH_PITCH, MESH_UNIT,
+    MESH_CELL, MESH_ROOT, MESH_TIP_X, MESH_X0, MESH_X1, MESH_CLEAR,
+)
 
 HW = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
 LIB = os.path.join(HW, "lib", "panicor.pretty")
 PCB = os.path.join(HW, "panicor.kicad_pcb")
 DSN = os.path.join(HW, "panicor.dsn")
 NS = uuid.UUID("6f1b8f0e-2c55-4d0e-9a51-7a1c0c8f3a10")  # same as gen_sch.py
-
-# Board outline: 31.5 x 15.2 mm stick, plug at +x. ESP32-H2-MINI-1 on top with its antenna at
-# the tip; the BNO085 with its crystal and passives on the BOTTOM, directly under the module's
-# sensor-side pin row, so the bus is a few vias hidden between the two packages. LED, LDO and
-# ESD follow the module on top, then the plug.
-X0, X1, Y0, Y1 = 49.0, 80.5, 42.4, 57.6
-CORNER = 1.5
-COPPER_LAYERS = 4
-MESH_PAIR = False   # tamper mesh style, see add_mesh()
-# ESP32-H2-MINI-1 centre. Rotation 90: antenna (local -y) at -x, pins 12-24 (sensor bus) at
-# board x = MX + 4.9, pins 1-11 (3V3, EN, IO0) at y = MY + 5.9, pins 25-35 (USB) at y = MY - 5.9.
-MX, MY = 60.0, 50.0
-ANTENNA_X = (X0, MX - 5.6)   # module antenna region: no copper, no parts on either side
-
-TOP, BOTTOM = "F", "B"
-# ref: (x, y, rotation, side)
-PLACE = {
-    "J1": (X1 + 3.8, 50.0, 0, TOP),          # footprint "PCB Edge" line at local x = -3.8
-    "U1": (MX, MY, 90, TOP),
-    # --- bottom, under the module (x 54.6 .. 65.8, outside the antenna region) ---
-    "U4": (62.0, 50.0, 0, BOTTOM),           # BNO085 under pins 12-24
-    # Every part next to the BNO pad it serves (pads: XI/XO 27/26 on the +y row, WAKE 6,
-    # CAP 9, ENV_SCL 15 on the -y row, BOOTN 4 on the -x side, ENV_SDA 16 / CS 18 on the +x
-    # side, where the bus vias to module pins 16-20 go).
-    "Y1": (60.4, 53.6, 180, BOTTOM),         # 32.768 kHz, under XI/XO (180: XI left, no crossing)
-    "C9": (57.8, 53.6, 90, BOTTOM),
-    "C10": (63.0, 53.6, 90, BOTTOM),
-    "C6": (58.0, 49.0, 90, BOTTOM),
-    "C7": (58.0, 51.0, 90, BOTTOM),
-    "C8": (61.5, 46.9, 0, BOTTOM),           # CAP (pad 9)
-    "R8": (58.9, 46.9, 0, BOTTOM),           # WAKE pull-up (pad 6)
-    "R3": (64.2, 46.5, 90, BOTTOM),          # ENV_SCL pull-up (pad 15)
-    "R4": (65.3, 46.5, 90, BOTTOM),          # ENV_SDA pull-up (pad 16)
-    "R2": (56.9, 50.0, 90, BOTTOM),          # BOOTN pull-up (pad 4)
-    "R9": (66.9, 50.3, 90, BOTTOM),          # CS pull-up, beyond the bus vias
-    "C3": (55.6, 53.3, 90, BOTTOM),          # 3V3 bulk (module pin 3 at y = MY + 5.9)
-    "C4": (55.6, 48.6, 90, BOTTOM),
-    "R1": (56.0, 45.8, 90, BOTTOM),          # EN RC
-    "C5": (55.0, 45.8, 90, BOTTOM),
-    "R11": (66.6, 46.8, 90, BOTTOM),         # IO8 strap pull-up
-    # --- top, after the module ---
-    "D1": (67.4, 50.0, 90, TOP),
-    "U3": (68.6, 46.0, 90, TOP),
-    "U2": (68.6, 54.0, 90, TOP),
-    "C1": (71.2, 45.0, 90, TOP),
-    "C2": (71.2, 47.0, 90, TOP),
-    "R7": (71.2, 50.0, 90, TOP),
-    # --- bottom, after the module: test pads ---
-    "TP1": (68.4, 55.6, 0, BOTTOM),
-    "TP2": (70.5, 55.6, 0, BOTTOM),
-    "TP3": (72.6, 55.6, 0, BOTTOM),
-    # PROVISIONAL (C34 #5, 2026-11-30): the switch-loop connector (5.8 x 6.6 mm courtyard) does
-    # not fit the 31.5 mm stick: the plug's pads and holes take x > 73. Needs a longer board
-    # between the module and the plug, then routing and fab.sh (KiCad was not available).
-    "J2": (75.0, 50.0, 90, BOTTOM),
-    "R12": (66.6, 53.2, 90, BOTTOM),
-}
-TP_LABELS = {"TP1": "IO9", "TP2": "GND", "TP3": "3V3"}
 
 
 def mm(v):
@@ -222,13 +169,11 @@ def add_silk(board):
         t.SetMirrored(mirror)
         board.Add(t)
 
-    text("panicor v0.5", 74.5, 56.7, pcbnew.F_SilkS, 0.5)
+    text("panicor v0.6", 67.2, 55.5, pcbnew.F_SilkS, 0.5)
     for ref, label in TP_LABELS.items():
         x, y, _, _ = PLACE[ref]
-        # first row labelled above, second row below
-        text(label, x, y - 1.6, pcbnew.B_SilkS, 0.6, True)
-    text("panicor v0.5", 75.5, 44.0, pcbnew.B_SilkS, 0.5, True)
-    # TP labels: first row above (y - 1.6), second row below (y + 1.6)
+        text(label, x + TP_LABEL_DX, y, pcbnew.B_SilkS, 0.6, True)
+    text("panicor v0.6", 68.2, 43.0, pcbnew.B_SilkS, 0.5, True)
 
 
 def build(outer_pours=True, dsn=False):
@@ -350,9 +295,8 @@ def write_router_rules():
 
 
 STITCH_PITCH = 0.5       # mm, candidate grid
-# no stitching left of the module antenna region (keep-out) or in the rounded tip corner
-# 4 layers: not in the tamper mesh region either (every via is a hole in the mesh)
-STITCH_X_MIN = 67.3 if COPPER_LAYERS == 4 else (ANTENNA_X[1] + 0.8)
+# no stitching under the module: the tamper mesh region (every via is a hole in the mesh)
+STITCH_X_MIN = MODULE_X1 + 0.6
 STITCH_KEEP = 0.46       # mm from other-net copper: via radius (0.3) + clearance (0.15) + margin
 STITCH_PAD_KEEP = 0.5    # mm from any pad edge (no via in or right next to a pad: solder wicking)
 STITCH_VIA_PITCH = 0.9   # mm between stitching vias
@@ -410,30 +354,6 @@ class ClearanceMap:
         self.vias.append((x, y, 0.3, True))
 
 
-# Hand-routed, locked copper that Freerouting keeps: the 32 MHz crystal (short, per the
-# ESP32-H2 design guidelines) and the thermal vias in the chip's exposed pad.
-# Chip pins (rotation 270, centre MX/MY): 28 XTAL_N at (MX+2, MY+0.2), 29 XTAL_P at
-# (MX+2, MY-0.2). Y2 (rotation 180) pin 3 at (Y2x-1.1, Y2y+0.85), pin 1 at (Y2x+1.1, Y2y-0.85);
-# L1 (rotation 90) pad 1 at (L1x, L1y+0.485), pad 2 at (L1x, L1y-0.485).
-# Tamper mesh leads: module pins 13 (IO14) and 12 (IO13) -> vias -> In2.Cu, where the mesh
-# line A starts at the stem tip (MESH_TIP); the GND line B is tied to a GND via. "MESH@13" is
-# the net MESH, kept as a separate one-pad net in the DSN so the router does not join the ends.
-PREROUTED = {        # net: [(layer, [points])]; locked copper Freerouting keeps
-    "MESH@13": [("F", [(64.9, 54.0), (64.0, 54.0)]), ("In2", [(63.4, 54.25), (64.0, 54.0)])],
-    "MESH@12": [("F", [(64.9, 54.8), (64.0, 54.8)]), ("In2", [(63.4, 54.55), (64.0, 54.8)])],
-    # 32.768 kHz crystal, bottom: BNO pads 27 XI (60.75, 51.66) / 26 XO (61.25, 51.66) ->
-    # Y1 pads (59.15 / 61.65, 53.6) -> load caps C9 / C10 (pad 1 at y 54.08). Freerouting
-    # took 7-15 mm detours for these.
-    "BNO_XI": [("B", [(60.75, 51.66), (60.75, 52.3), (59.45, 53.6), (59.15, 53.6)]),
-               ("B", [(57.8, 54.08), (58.9, 54.08)])],
-    "BNO_XO": [("B", [(61.25, 51.66), (61.25, 52.3), (61.65, 52.7), (61.65, 53.6)]),
-               ("B", [(63.0, 54.08), (61.9, 54.08)])],
-} if COPPER_LAYERS == 4 else {}
-PREROUTED_VIAS = [("MESH@13", (64.0, 54.0)), ("MESH@12", (64.0, 54.8))] \
-    if COPPER_LAYERS == 4 else []  # [(net, (x, y))]
-if COPPER_LAYERS == 4 and MESH_PAIR:   # GND line B: tied to a GND via at its first end
-    PREROUTED["GND"] = [("In2", [(63.4, 53.95), (63.4, 53.0)])]
-    PREROUTED_VIAS.append(("GND", (63.4, 53.0)))
 EP_VIAS = False      # thermal vias in a QFN exposed pad (bare chip only)
 
 
@@ -472,23 +392,10 @@ def add_prerouted(board, net):
 # it); the outline drawn 0.45 mm wide is the GND line B. Both are 0.15 mm tracks with a
 # 0.15 mm gap, so a drill, probe or cut of 0.3 mm or more anywhere in the covered area opens
 # A or bridges A to GND. The firmware drives a pattern on one end and reads the other.
-MESH_NET = "MESH"
-MESH_W = 0.15            # track width (gap = pitch - width)
-MESH_PITCH = 0.3         # fine raster
-# True: line A plus an interleaved GND line B (tree grid 4 x pitch). False: line A alone on a
-# 2 x pitch tree grid, which wraps much closer around the vias; the rest of the region on
-# In2 is a GND fill. Each via in the region is a hole either way. (MESH_PAIR is set on top.)
-MESH_UNIT = 4 if MESH_PAIR else 2
-MESH_CELL = MESH_UNIT * MESH_PITCH
-MESH_ROOT = (62.65, 54.4)
-MESH_TIP_X = MESH_ROOT[0] + 2.5 * MESH_PITCH   # stem tip (lead tracks start here)
-MESH_X0 = ANTENNA_X[1] + 0.3   # left of it: module antenna
-MESH_X1 = 67.0                 # right of it: +3V3 plane on In2
-MESH_CLEAR = 0.127 + 0.01
 
 
 def lead_net(name, dsn):
-    """'MESH@13' -> 'MESH' on the board, 'MESH_13' (one-pad net) in the DSN."""
+    """'MESH@8' -> 'MESH' on the board, 'MESH_8' (one-pad net) in the DSN."""
     if "@" not in name:
         return name
     base, pin = name.split("@")

@@ -25,29 +25,43 @@ def C(ref, value, a, b, lcsc, mpn, fp="C_0402_1005Metric"):
     return part(ref, value, "C", fp, {"1": a, "2": b}, lcsc, mpn)
 
 
-# ESP32-H2-MINI-1 (datasheet v1.6, Table 3). Pin map = firmware/main/board.h.
+# ESP32-C5-MINI-1U-N4 (ESP32-C5-MINI-1 & MINI-1U datasheet v1.4, Table 3-2; research.md 0).
+# Pin map = firmware/main/board.h. Module on top, rotated 90 degrees: pins 16-30 (USB, SPI)
+# face the plug, pins 1-15 the +y edge, pins 31-45 the -y edge, pins 46-60 (GND) the tip.
+# Kept free: strapping pins IO2 (MTMS), IO3 (MTDI), IO7 (JTAG source), IO25, IO26, IO27
+# (boot mode / ROM messages; IO27 pulled up inside); IO0/IO1 (XTAL_32K, for a crystal on the
+# battery variant); IO11 (UART0 TX, console output).
 ESP_PINS = {
-    "1": GND, "2": GND, "3": V3, "4": None,              # 4: NC
-    "5": None, "6": None,                                # IO2 (MTMS), IO3 (MTDO)
-    "7": None, "8": "EN",                                # 7: NC
-    "9": "BNO_MISO", "10": "LED",                        # IO0 (FSPIQ), IO1
-    "11": GND,
-    # IO13 drives, IO14 reads the tamper mesh line (gen_pcb.py add_mesh): both ends of one
-    # meander on In2.Cu, interleaved with a GND line (XTAL_32K pins, no crystal fitted)
-    "12": "MESH", "13": "MESH",
-    "14": GND, "15": None,                               # 15: VBAT, internally on 3V3 (default)
-    "16": "BNO_SCK", "17": None,                         # IO12; 17: NC
-    "18": "BNO_CS", "19": "BNO_MOSI",                    # IO4, IO5 (FSPID); order matches the BNO085 pads
-    "20": "BNO_INT", "21": "SW_IN",                      # IO10; IO11 switch loop (C34, J2 via R12)
-    "22": "IO8_STRAP", "23": "BOOT",                     # IO8 (strap, pulled up), IO9 (strap): test pad
-    "24": None,                                          # IO22 (not on every H2 board: unused)
-    "25": None,                                          # IO25 (strap, JTAG source; unused while JTAG_SEL_ENABLE = 0)
-    "26": "USB_DN", "27": "USB_DP",                      # IO26 USB_D-, IO27 USB_D+
-    "28": None, "29": None,                              # NC
-    # IO23 (UART0 RX, console input unused) is WAKE: the pin next to BNO pad 6. IO24 TXD0.
-    "30": "BNO_WAKE", "31": None,
-    "32": None, "33": None, "34": None, "35": None,      # NC
-    **{str(n): GND for n in range(36, 54)},              # 36-48 GND, 49 EPAD, 50-53 corner GND
+    "1": GND, "2": GND, "3": V3,
+    "4": "BOOT",                                         # IO28: boot strap (pull-up inside), test pad TP1
+    "5": None,                                           # NC
+    "6": None, "7": None,                                # IO2 (MTMS), IO3 (MTDI): strapping
+    # IO4 drives, IO5 reads the tamper mesh line (gen_pcb.py add_mesh): both ends of one
+    # meander on In2.Cu. LP GPIOs, so the battery variant can check it from the LP core.
+    "8": "MESH", "9": "MESH",
+    "10": "SW_IN",                                       # IO6 (LP GPIO): switch loop (C34, J2 via R12)
+    **{str(n): None for n in range(11, 16)},             # NC
+    "16": None, "17": None,                              # IO0, IO1 (XTAL_32K_P/N): free
+    "18": None,                                          # NC
+    "19": None,                                          # IO7: JTAG source strap (no pull), left open
+    # IO8..IO10 face BNO pads 20, 19, 18 (MISO, SCK, CS) in the same order; MOSI (pad 17) goes
+    # to IO15 on the other side of the USB pins.
+    "20": "BNO_MISO", "21": "BNO_SCK", "22": "BNO_CS",   # IO8, IO9, IO10
+    "23": "USB_DN", "24": "USB_DP",                      # IO13 USB_D-, IO14 USB_D+
+    "25": None,                                          # NC
+    "26": "BNO_MOSI",                                    # IO15 (GPIO15 on the N4: no PSRAM)
+    **{str(n): None for n in range(27, 31)},             # NC
+    "31": "LED", "32": "BNO_INT",                        # IO23, IO24
+    "33": None, "34": None, "35": None,                  # IO25, IO26, IO27: strapping
+    "36": None, "37": None, "38": None,                  # NC
+    "39": None,                                          # TX0 (IO11): console output, not brought out
+    # RX0 (IO12) is WAKE: UART0 RX is not used as console input (as on the C5 devkit).
+    "40": "BNO_WAKE",
+    "41": None, "42": GND, "43": GND, "44": None,        # 41, 44: NC
+    "45": "EN",
+    "46": GND, "47": GND, "48": GND,
+    "49": None,                                          # ANT2 (MINI-1U; NC on the MINI-1): radio unused
+    **{str(n): GND for n in range(50, 66)},              # 50-60 GND, 61 EPAD, 62-65 corner GND
 }
 
 # NRST (pin 11) is on the ESP32's EN net (reset RC R1/C5): no separate line that switches the
@@ -77,14 +91,11 @@ PARTS = [
     C("C2", "1u", V3, GND, "C52923?", "1 uF 10 V X5R 0402"),
     C("C3", "22u", V3, GND, "C45783?", "22 uF 6.3 V X5R 0805", fp="C_0805_2012Metric"),
     C("C4", "100n", V3, GND, "C1525", "100 nF 16 V X7R 0402"),
-    # ESP32-H2 EN RC: 10 kOhm / 1 uF (MINI-1 datasheet, peripheral schematic notes)
+    # ESP32-C5 EN RC: 10 kOhm / 1 uF (MINI-1U datasheet, peripheral schematic notes)
     R("R1", "10k", V3, "EN", "C25744", "10 kOhm 1% 0402"),
     C("C5", "1u", "EN", GND, "C52923?", "1 uF 10 V X5R 0402"),
-    part("U1", "ESP32-H2-MINI-1-H4S", "ESP32H2", "ESP32-H2-MINI-1", ESP_PINS,
-         "", "Espressif ESP32-H2-MINI-1-H4S (4 MB flash, ESP32-H2FH4S)"),
-    # IO8 strap: floating by default; pulled up so ROM download (IO9 low) and ROM messages
-    # are defined (MINI-1 datasheet section 4).
-    R("R11", "10k", "IO8_STRAP", V3, "C25744", "10 kOhm 1% 0402"),
+    part("U1", "ESP32-C5-MINI-1U-N4", "ESP32C5", "ESP32-C5-MINI-1U", ESP_PINS,
+         "", "Espressif ESP32-C5-MINI-1U-N4 (ESP32-C5HF4, 4 MB flash in package, chip v1.2+)"),
     # BNO085 in SPI mode (research.md 1.2-1.4)
     part("U4", "BNO085", "BNO085", "LGA-28_5.2x3.8mm_P0.5mm", BNO_PINS, "C5189642", "CEVA BNO085"),
     C("C6", "100n", V3, GND, "C1525", "100 nF 16 V X7R 0402"),    # VDD
@@ -104,15 +115,16 @@ PARTS = [
     part("D1", "red", "LED", "LED_0603_1608Metric", {"1": GND, "2": "LED_A"}, "C2286", "KENTO KT-0603R"),
     R("R7", "1k", "LED", "LED_A", "C11702?", "1 kOhm 1% 0402"),
     # Switch loop (PLAN.md C34 #5): normally-closed switches in series between J2 pin 1 and
-    # pin 2 (GND); IO11 pulled up inside the chip, high = a switch open or the wire cut. R12
+    # pin 2 (GND); IO6 pulled up inside the chip, high = a switch open or the wire cut. R12
     # limits the current into the pin from the external wire (ESD, miswiring).
     part("J2", "switch loop", "Conn_2", "JST_SH_SM02B-SRSS-TB_1x02-1MP_P1.00mm_Horizontal",
          {"1": "SWITCH", "2": GND}, "C160402?", "JST SM02B-SRSS-TB (SH, 1.0 mm, 2 pins)"),
     R("R12", "1k", "SWITCH", "SW_IN", "C11702?", "1 kOhm 1% 0402"),
-    # Test pads (not in the BOM): IO9 to force ROM download, 3V3 and GND for measurements.
-    # Not brought out: EN, UART0 console, TAMPER (unused), BNO085 BOOTN (only pulled up).
+    # Test pads (not in the BOM): IO28 to force ROM download (low at reset = joint download
+    # mode 0: USB-Serial-JTAG), 3V3 and GND for measurements.
+    # Not brought out: EN, UART0 console, BNO085 BOOTN (only pulled up).
     *[part(ref, name, "TestPoint", "TestPoint_Pad_1.0x1.0mm", {"1": net}, bom=False)
-      for ref, name, net in [("TP1", "IO9", "BOOT"), ("TP2", "GND", GND), ("TP3", "3V3", V3)]],
+      for ref, name, net in [("TP1", "IO28", "BOOT"), ("TP2", "GND", GND), ("TP3", "3V3", V3)]],
     # ERC drivers for nets fed from the connector (schematic only)
     part("#FLG01", "PWR_FLAG", "PWR_FLAG", "", {"1": VBUS}, bom=False, board=False),
     part("#FLG02", "PWR_FLAG", "PWR_FLAG", "", {"1": GND}, bom=False, board=False),
