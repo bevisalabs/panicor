@@ -11,8 +11,10 @@ step in `PLAN.md`.
 - **C5 release boards: burn the anti-DPA / constant-time eFuses before the first secure boot**
   (2026-12-03): on the C5 devkit the first Secure Boot + flash encryption boot write-protected
   ECC_FORCE_CONST_TIME, SEC_DPA_LEVEL, XTS_DPA_PSEUDO_LEVEL, XTS_DPA_CLK_ENABLE and
-  SECURE_BOOT_SHA384_EN in their off state (same WR_DIS bit as KEY_PURPOSE_1/2). The C5 has no
-  power-glitch eFuse. `panicor-provision prepare` and panicorctl's release flow know only the
+  SECURE_BOOT_SHA384_EN in their off state: they share WR_DIS bit 14, which ESP-IDF's app start
+  sets on Secure Boot builds (`esp_security/src/init.c`, unless
+  SECURE_BOOT_SKIP_WRITE_PROTECTION_SCA). The C5 has no power-glitch eFuse (the bootloader
+  always enables the VDDPST glitch reset). Research 2026-12-04: PLAN.md C41. `panicor-provision prepare` and panicorctl's release flow know only the
   H2 so far (chip check, bootloader at 0x0; the C5 bootloader is at 0x2000).
 - **Release lockdown on the C5: decide the power-glitch detector first** (2026-11-30): on the H2,
   write-protecting DIS_ICACHE (as ESP-IDF's release switch does) froze its whole WR_DIS group,

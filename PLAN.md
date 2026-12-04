@@ -1634,6 +1634,41 @@ flowchart LR
     anti-DPA / constant-time eFuses before a C5 release board's first secure boot; release flow
     (`prepare`, panicorctl) for the C5.
 
+- [ ] C41. **Highest possible security on the C5 (and the H2), no eFuse burning yet** (requested
+  2026-12-04; research: ESP-IDF master/release branches, C5 errata, advisories AR2026-001/-006)
+  - Goal: everything that raises security without burning eFuses now; a reviewed eFuse
+    sequence for C5 release boards; features that need a newer chip revision are built in too
+    (own dongles will be ordered with the latest revision), switched by the minimum chip
+    revision of the build.
+  - Findings (2026-12-04): Key Manager/HUK (and with it XTS-AES-256) withdrawn by Espressif on
+    the C5 (a7b29bfda9, "needs further design changes"), HUK-576 on v1.0 (fixed v1.2); ECDSA
+    Secure Boot accepts invalid signatures in the ROM (AR2026-006, v1.0 and v1.2): RSA-3072
+    stays; the runtime ECDSA (PSA driver) has the workaround in 6.1.1; XTS-AES pseudo rounds at
+    LOW are bypassed by CPA (AR2026-001): HIGH + XTS clock randomisation; the DPA/constant-time
+    eFuses share WR_DIS bit 14, which ESP-IDF's app start sets on Secure Boot builds.
+  - Steps:
+    1. [ ] a. ESP-IDF release/v6.1 head (C5 crypto fixes after 6.1.1: ECDSA/MPI lock, public
+       key coordinate and scalar range checks, key revocation via PSA) as a second install
+       `~/esp/esp-idf-v6.1` (6.1.1 stays for reproducing the locked H2's builds); build both
+       chips, `make` core tests, run-interop.sh, sessions on the C5; bootloader version 3 if
+       the bootloader changes (`BOOTLOADER_PROJECT_VER`); secure.sh/IDF_EXPORT default.
+    2. [ ] b. Anti-DPA in software at HIGH (`ESP_CRYPTO_DPA_PROTECTION_LEVEL_HIGH`, C5 and H2,
+       no eFuse); measure the cost (TLS handshake, arming time, 100 Hz telemetry).
+    3. [ ] c. C5 release eFuse sequence as a reviewed document (nothing burnt): SEC_DPA_LEVEL 3,
+       XTS_DPA_CLK_ENABLE, ECC_FORCE_CONST_TIME, pseudo rounds HIGH before WR_DIS bit 14; then
+       the device key; then Secure Boot RSA + flash encryption release; recovery bootloader
+       sector and bootloader anti-rollback (burnt by us, ESP-IDF burns none); every WR_DIS
+       group listed; JTAG/download mode as on the H2.
+    4. [ ] d. Revision-gated features for newer C5 revisions (built in, active only when the
+       build's minimum chip revision allows it): Key Manager ECDSA key deployment and
+       XTS-AES-256 once Espressif re-enables them for a revision; ECDSA Secure Boot stays off
+       until AR2026-006 is fixed in silicon. Until then: watch ESP-IDF and the errata.
+    5. [ ] e. ESP-TEE evaluation (later): on the C5 the eFuse ECDSA key stays reachable from the
+       normal app, attestation not certified for the C5; needs an HMAC eFuse block.
+  - This devkit (D0:CF:13:E5:D1:28) cannot get the eFuse anti-DPA/constant-time settings
+    (locked off) and has no usable Key Manager (chip v1.0): a release-grade test needs a fresh
+    C5, ideally the newest revision.
+
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
       (check-in within an interval while armed, warning, grace period, then coordinated
