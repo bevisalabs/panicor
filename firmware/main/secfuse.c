@@ -10,6 +10,7 @@
 #include "esp_flash_partitions.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
+#include "esp_rom_caps.h"
 #include "esp_secure_boot.h"
 #include "sdkconfig.h"
 #include "soc/soc_caps.h"
@@ -25,8 +26,11 @@
 #if SOC_BOOTLOADER_ANTI_ROLLBACK_SUPPORTED && CONFIG_IDF_TARGET_ESP32C5
 #define HAVE_ARB 1
 #endif
+#if CONFIG_IDF_TARGET_ESP32C5
+#define HAVE_C45 1 /* fast wake, ROM print, secure download, soft JTAG fields */
+#endif
 
-#if defined(HAVE_SCA) || defined(HAVE_RECOVERY) || defined(HAVE_ARB)
+#if defined(HAVE_SCA) || defined(HAVE_RECOVERY) || defined(HAVE_ARB) || defined(HAVE_C45)
 static uint32_t field(const esp_efuse_desc_t *f[])
 {
     uint32_t v = 0;
@@ -71,6 +75,18 @@ void secfuse_view(pc_harden_view_t *v)
     if (esp_ota_get_bootloader_description(NULL, &d) == ESP_OK && d.magic_byte == ESP_BOOTLOADER_DESC_MAGIC_BYTE) {
         v->running_bl_version = d.secure_version;
     }
+#endif
+#if HAVE_C45
+    v->fast_wake_supported = ESP_ROM_SUPPORT_SECURE_BOOT_FAST_WAKEUP;
+    v->fast_wake_disabled = esp_efuse_read_field_bit(ESP_EFUSE_SECURE_BOOT_DISABLE_FAST_WAKE);
+    v->usb_rom_print_off = esp_efuse_read_field_bit(ESP_EFUSE_DIS_USB_SERIAL_JTAG_ROM_PRINT);
+    v->uart_print = (uint8_t)field(ESP_EFUSE_UART_PRINT_CONTROL);
+    v->download_off = esp_efuse_read_field_bit(ESP_EFUSE_DIS_DOWNLOAD_MODE);
+    v->secure_download = esp_efuse_read_field_bit(ESP_EFUSE_ENABLE_SECURITY_DOWNLOAD);
+    v->usb_jtag_off = esp_efuse_read_field_bit(ESP_EFUSE_DIS_USB_JTAG);
+    v->pad_jtag_off = esp_efuse_read_field_bit(ESP_EFUSE_DIS_PAD_JTAG);
+    v->soft_jtag_bits = (uint8_t)__builtin_popcount(field(ESP_EFUSE_SOFT_DIS_JTAG));
+    v->jtag_hmac_key = esp_efuse_find_purpose(ESP_EFUSE_KEY_PURPOSE_HMAC_DOWN_JTAG, NULL);
 #endif
 }
 
@@ -166,6 +182,18 @@ static pc_harden_policy_t policy(void)
 #endif
 #if CONFIG_BOOTLOADER_ANTI_ROLLBACK_ENABLE
     p.anti_rollback = true;
+#endif
+#ifdef CONFIG_PANICOR_HARDEN_NO_FAST_WAKE
+    p.no_fast_wake = true;
+#endif
+#ifdef CONFIG_PANICOR_HARDEN_ROM_PRINT_OFF
+    p.rom_print_off = true;
+#endif
+#ifdef CONFIG_PANICOR_HARDEN_SECURE_DOWNLOAD
+    p.secure_download = true;
+#endif
+#ifdef CONFIG_PANICOR_HARDEN_JTAG_SOFT_OFF
+    p.jtag_soft_off = true;
 #endif
     return p;
 }
@@ -263,6 +291,39 @@ static void anti_rollback(const pc_harden_plan_t *p)
 }
 #endif
 
+#if HAVE_C45
+static void c45(const pc_harden_plan_t *p)
+{
+    esp_err_t err;
+    if (p->no_fast_wake) {
+        /* only the bit: its WR_DIS group 18 also holds SECURE_VERSION */
+        err = esp_efuse_write_field_bit(ESP_EFUSE_SECURE_BOOT_DISABLE_FAST_WAKE);
+        ESP_LOGW(TAG, "Secure Boot fast wake disabled: %s", esp_err_to_name(err));
+    }
+    if (p->usb_rom_print_off) {
+        err = esp_efuse_write_field_bit(ESP_EFUSE_DIS_USB_SERIAL_JTAG_ROM_PRINT);
+        ESP_LOGW(TAG, "USB ROM messages off: %s", esp_err_to_name(err));
+    }
+    if (p->uart_print_off) {
+        err = esp_efuse_set_rom_log_scheme(ESP_EFUSE_ROM_LOG_ALWAYS_OFF);
+        ESP_LOGW(TAG, "UART ROM messages off: %s", esp_err_to_name(err));
+    }
+    if (p->usb_jtag_off) {
+        err = esp_efuse_write_field_bit(ESP_EFUSE_DIS_USB_JTAG);
+        ESP_LOGW(TAG, "USB JTAG disabled: %s", esp_err_to_name(err));
+    }
+    if (p->soft_jtag_add) {
+        err = esp_efuse_write_field_cnt(ESP_EFUSE_SOFT_DIS_JTAG, p->soft_jtag_add);
+        ESP_LOGW(TAG, "pad JTAG soft-disabled (HMAC_DOWN_JTAG re-enables it): %s", esp_err_to_name(err));
+    }
+    if (p->secure_download) {
+        /* last: from here on esptool can only write flash */
+        err = esp_efuse_enable_rom_secure_download_mode();
+        ESP_LOGW(TAG, "ROM download mode switched to secure download mode: %s", esp_err_to_name(err));
+    }
+}
+#endif
+
 void secfuse_apply(void)
 {
     pc_harden_view_t v;
@@ -291,6 +352,9 @@ void secfuse_apply(void)
     if (p.arb_enable || p.arb_version) {
         anti_rollback(&p);
     }
+#endif
+#if HAVE_C45
+    c45(&p);
 #endif
 }
 

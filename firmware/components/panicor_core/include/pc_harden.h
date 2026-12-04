@@ -13,6 +13,18 @@
  * - anti-rollback: only once a recovery bootloader exists; enable it and raise the eFuse
  *   version to the version of the bootloader that is running, never above it (the ROM would
  *   refuse to boot it).
+ * - Secure Boot fast wake (PLAN.md C45): disable it, so a deep-sleep wake verifies the
+ *   bootloader signature in full instead of comparing a digest kept in LP RAM, which code
+ *   running on the chip could have set. Only the bit, never its write protection (WR_DIS
+ *   group 18 also holds SECURE_VERSION).
+ * - ROM messages off (release, C31): USB-Serial-JTAG ROM print off, UART ROM print "always
+ *   off".
+ * - Secure download mode (locked development profile): when ROM download mode is still fully
+ *   open, switch it to the secure mode (flash writes only: no reading flash, RAM, registers or
+ *   eFuses, no stub, no encrypted writes).
+ * - JTAG (locked development profile): USB JTAG off for good; pad JTAG soft-disabled only
+ *   when an HMAC_DOWN_JTAG key is in eFuse (it re-enables JTAG with a token from that key);
+ *   without the key soft-disabling would be permanent, so it is left to the release flow.
  */
 #pragma once
 
@@ -40,6 +52,17 @@ typedef struct {
     bool arb_en;
     uint8_t arb_efuse_version;   /* 0..4 */
     uint8_t running_bl_version;  /* secure_version of the running bootloader, 0..4 */
+    /* C45 */
+    bool fast_wake_supported;
+    bool fast_wake_disabled;  /* SECURE_BOOT_DISABLE_FAST_WAKE */
+    bool usb_rom_print_off;   /* DIS_USB_SERIAL_JTAG_ROM_PRINT */
+    uint8_t uart_print;       /* UART_PRINT_CONTROL 0..3, 3 = always off */
+    bool download_off;        /* DIS_DOWNLOAD_MODE */
+    bool secure_download;     /* ENABLE_SECURITY_DOWNLOAD */
+    bool usb_jtag_off;        /* DIS_USB_JTAG */
+    bool pad_jtag_off;        /* DIS_PAD_JTAG (hard) */
+    uint8_t soft_jtag_bits;   /* number of SOFT_DIS_JTAG bits set, 0..3; odd = disabled */
+    bool jtag_hmac_key;       /* a key block with purpose HMAC_DOWN_JTAG exists */
 } pc_harden_view_t;
 
 typedef struct {
@@ -47,6 +70,10 @@ typedef struct {
     uint8_t xts_pseudo_level;
     uint16_t recovery_sector; /* 0: no recovery bootloader */
     bool anti_rollback;
+    bool no_fast_wake;
+    bool rom_print_off;
+    bool secure_download;
+    bool jtag_soft_off;
 } pc_harden_policy_t;
 
 typedef struct {
@@ -61,9 +88,18 @@ typedef struct {
     /* anti-rollback */
     bool arb_enable;
     uint8_t arb_version; /* raise to this (0: leave) */
+    /* C45 */
+    bool no_fast_wake;
+    bool usb_rom_print_off;
+    bool uart_print_off;
+    bool secure_download;
+    bool usb_jtag_off;
+    uint8_t soft_jtag_add; /* SOFT_DIS_JTAG bits to add (to reach 3) */
 } pc_harden_plan_t;
 
 void pc_harden_decide(const pc_harden_view_t *v, const pc_harden_policy_t *p, pc_harden_plan_t *out);
+/* Nothing to burn. */
+bool pc_harden_plan_empty(const pc_harden_plan_t *p);
 
 /* A bootloader update the ROM would still boot: version at least the eFuse version. */
 bool pc_harden_bootloader_ok(const pc_harden_view_t *v, uint8_t new_bl_version);

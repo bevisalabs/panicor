@@ -7,6 +7,7 @@
 #include "bno08x.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "soc/soc_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -338,6 +339,9 @@ esp_err_t sensor_init(void (*on_latch)(void))
         .pull_up_en = GPIO_PULLUP_ENABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE,
+#if SOC_GPIO_SUPPORT_PIN_HYS_FILTER
+        .hys_ctrl_mode = GPIO_HYS_SOFT_ENABLE, /* C45: input hysteresis against glitches */
+#endif
     };
     ESP_RETURN_ON_ERROR(gpio_config(&sw), TAG, "switch input");
 #endif

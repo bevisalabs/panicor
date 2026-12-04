@@ -119,7 +119,10 @@ session within 60 s; a reset before that rolls back (verified on the devkit 2026
 | File | For |
 |---|---|
 | `sdkconfig.defaults.secure-dev` | development mode: Secure Boot v2, flash encryption *development*, NVS encryption, anti-rollback; JTAG, unused digest slots and plaintext ROM download (with encrypted writes) kept; eFuse tamper marker off |
-| `sdkconfig.defaults.release` | release: as above, but flash encryption release, ROM download mode off, digest slots revoked, JTAG off, tamper marker on (not on devkits) |
+| `sdkconfig.defaults.release` | release: as above, but flash encryption release, ROM download mode off, digest slots revoked, JTAG off, tamper marker on (not on devkits); the firmware turns off Secure Boot fast wake and the ROM messages (C45) |
+| `sdkconfig.defaults.harden-devkit` | a secure development devkit that gets the hardening eFuses (side channel, recovery bootloader, anti-rollback; C41/C44) |
+| `sdkconfig.defaults.locked` (over `harden-devkit`) | locked development (C45): fast wake off, USB JTAG off, pad JTAG soft-disabled when an HMAC_DOWN_JTAG key exists, ROM download mode → secure download mode (esptool can only write flash: no read-out, no espefuse, no encrypted writes; updates only over the link). Kept: flash encryption development mode, ROM messages, console |
+| `sdkconfig.defaults.rev12` | development builds with the release's minimum chip revision v1.2 (C45) |
 
 `firmware/tools/secure.sh` (settings in the gitignored `firmware/secure.env`, template
 `secure.env.example`; one file per board via `PANICOR_ENV`) is the development tool:

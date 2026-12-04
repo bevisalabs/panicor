@@ -60,6 +60,27 @@ void pc_harden_decide(const pc_harden_view_t *v, const pc_harden_policy_t *p, pc
                                                                            : v->running_bl_version;
         out->arb_version = running > v->arb_efuse_version ? running : 0;
     }
+
+    out->no_fast_wake = p->no_fast_wake && v->fast_wake_supported && !v->fast_wake_disabled;
+    if (p->rom_print_off) {
+        out->usb_rom_print_off = !v->usb_rom_print_off;
+        out->uart_print_off = v->uart_print != 3;
+    }
+    out->secure_download = p->secure_download && !v->download_off && !v->secure_download;
+    if (p->jtag_soft_off) {
+        out->usb_jtag_off = !v->usb_jtag_off;
+        bool soft_on = (v->soft_jtag_bits & 1u) == 0;
+        if (!v->pad_jtag_off && soft_on && v->jtag_hmac_key && v->soft_jtag_bits < 3) {
+            out->soft_jtag_add = (uint8_t)(3u - v->soft_jtag_bits);
+        }
+    }
+}
+
+bool pc_harden_plan_empty(const pc_harden_plan_t *p)
+{
+    return !p->sca_burn && !p->sca_lock && !p->recovery_setup && !p->arb_enable && !p->arb_version &&
+           !p->no_fast_wake && !p->usb_rom_print_off && !p->uart_print_off && !p->secure_download &&
+           !p->usb_jtag_off && !p->soft_jtag_add;
 }
 
 bool pc_harden_bootloader_ok(const pc_harden_view_t *v, uint8_t new_bl_version)

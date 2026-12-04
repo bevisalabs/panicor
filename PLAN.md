@@ -1814,27 +1814,39 @@ flowchart LR
     diagnosis) — and that remains possible only in a controlled way. Builds and tests are
     ready for chip revision v1.2 (the ordered modules).
   - Steps:
-    1. [ ] Secure Boot fast wake: check whether the ROM skips the full Secure Boot check on a
+    1. [x] Secure Boot fast wake: check whether the ROM skips the full Secure Boot check on a
        deep-sleep wake (we sleep on brownouts); if so burn `SECURE_BOOT_DISABLE_FAST_WAKE`
        (only that bit: its write-protection group 18 also holds `SECURE_VERSION`, which must
        stay writable) — release and development.
-    2. [ ] ROM messages off on release boards (C31): `DIS_USB_SERIAL_JTAG_ROM_PRINT`,
+    2. [x] ROM messages off on release boards (C31): `DIS_USB_SERIAL_JTAG_ROM_PRINT`,
        `UART_PRINT_CONTROL` — in `prepare` or the first boot; development keeps them.
     3. [ ] Development profile "locked": secure download mode (`ENABLE_SECURITY_DOWNLOAD`)
        instead of the open ROM download mode — check first that encrypted development flashing
        and our test steps still work with it; JTAG soft-disabled with an HMAC key
        (`SOFT_DIS_JTAG` + `HMAC_DOWN_JTAG` key block, re-enable only with the key, kept with the
        signing keys); flash encryption stays in development mode; ROM messages stay on.
-    4. [ ] Memory protection: check that PMP / IDRAM split and the other ESP-IDF protections
+    4. [x] Memory protection: check that PMP / IDRAM split and the other ESP-IDF protections
        are on in all builds; evaluate `HYS_EN_PAD` (pad input hysteresis, glitch robustness).
     5. [ ] Chip v1.2: a development configuration with the minimum revision v1.2 (same images
        as the release), the revision-dependent ESP-IDF workarounds checked; when v1.2 boards
        arrive: the C41/C44 test sequence (key stage, hardening eFuses, recovery bootloader,
        downgrade attempts) on one, the full release flow (`prepare`) on a second.
-    6. [ ] Docs: c5-release.md (sequence, write-protection groups), hardening.md.
+    6. [x] Docs: c5-release.md (sequence, write-protection groups), hardening.md.
   - Every step that burns eFuses: listed first, tested on the second devkit
     (D0:CF:13:E5:12:24) where possible, only with the user's go.
   - Then: ESP-TEE (C46).
+  - Implemented 2026-12-04 (pc_harden + secfuse, unit-tested, nothing burnt yet):
+    1. the C5 ROM has fast wake (`ESP_ROM_SUPPORT_SECURE_BOOT_FAST_WAKEUP`); ESP-IDF never
+       burns the bit; `PANICOR_HARDEN_NO_FAST_WAKE` (default y; off in harden-devkit until the
+       user's go). 2. `PANICOR_HARDEN_ROM_PRINT_OFF` in the release defaults. 3. profile
+       `sdkconfig.defaults.locked` (`PANICOR_HARDEN_SECURE_DOWNLOAD`, `_JTAG_SOFT_OFF`); ESP-IDF
+       burns these only at the first secure boot, so the firmware does it for boards secured
+       before. Found: secure download mode also blocks encrypted writes (`esptool --encrypt`),
+       so a locked board is updated only over the link. Open: the HMAC_DOWN_JTAG key (host-
+       generated, kept with the signing keys) and a link message carrying the JTAG unlock
+       token. 4. PMP/IDRAM split, memory protection, hardware stack guard and stack protector
+       on in every build; input hysteresis per pin in software (no `HYS_EN_PAD` eFuse).
+       5. `sdkconfig.defaults.rev12` builds; tests wait for v1.2 boards.
 
 - [ ] C46. **ESP-TEE: keys and attestation in the trusted execution environment** (requested
   2026-12-04, after C45)

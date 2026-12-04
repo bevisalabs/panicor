@@ -62,6 +62,42 @@ menu "panicor"
         range 0 3
         default 3
 
+    config PANICOR_HARDEN_NO_FAST_WAKE
+        bool "Disable Secure Boot fast wake (SECURE_BOOT_DISABLE_FAST_WAKE)"
+        depends on PANICOR_HARDEN_EFUSES
+        default y
+        help
+            PLAN.md C45. Without it the ROM skips the bootloader signature check on a
+            deep-sleep wake when a digest kept in LP RAM matches; code running on the chip can
+            set that digest. Costs one signature check per wake (brownout sleep only).
+
+    config PANICOR_HARDEN_ROM_PRINT_OFF
+        bool "ROM boot messages off (USB-Serial-JTAG and UART)"
+        depends on PANICOR_HARDEN_EFUSES
+        default n
+        help
+            PLAN.md C31/C45, release boards. No diagnosis of a board that does not start
+            any more, so development boards keep them.
+
+    config PANICOR_HARDEN_SECURE_DOWNLOAD
+        bool "Switch an open ROM download mode to secure download mode"
+        depends on PANICOR_HARDEN_EFUSES
+        default n
+        help
+            PLAN.md C45, locked development profile. Flash writes stay possible; reading
+            flash, RAM, registers and eFuses, the esptool stub, espefuse and encrypted writes
+            (esptool --encrypt) are gone for good: such a board is then updated only through
+            the dongle's own update path.
+
+    config PANICOR_HARDEN_JTAG_SOFT_OFF
+        bool "USB JTAG off, pad JTAG soft-disabled (re-enable with HMAC_DOWN_JTAG)"
+        depends on PANICOR_HARDEN_EFUSES
+        default n
+        help
+            PLAN.md C45, locked development profile. Burns DIS_USB_JTAG; burns SOFT_DIS_JTAG
+            only when a key block with purpose HMAC_DOWN_JTAG exists (otherwise pad JTAG
+            would be off for good).
+
     config PANICOR_TAMPER_MESH
         bool "Check the PCB tamper mesh"
         default y

@@ -1038,6 +1038,71 @@ static void test_harden(void)
     CHECK(pc_arb_version(0x4) == 3); /* invalid pattern: fail closed (highest bit) */
 }
 
+/* C45: fast wake, ROM messages, secure download mode, JTAG */
+static void test_harden_c45(void)
+{
+    pc_harden_plan_t p;
+    pc_harden_view_t v = fresh_c5();
+    v.fast_wake_supported = true;
+    pc_harden_policy_t none = RELEASE;
+    pc_harden_decide(&v, &none, &p);
+    CHECK(!p.no_fast_wake && !p.usb_rom_print_off && !p.uart_print_off && !p.secure_download && !p.usb_jtag_off &&
+          p.soft_jtag_add == 0);
+
+    /* release: fast wake off, ROM messages off; download mode is off already (bootloader) */
+    pc_harden_policy_t rel = RELEASE;
+    rel.no_fast_wake = rel.rom_print_off = true;
+    v.download_off = true;
+    pc_harden_decide(&v, &rel, &p);
+    CHECK(p.no_fast_wake && p.usb_rom_print_off && p.uart_print_off && !p.secure_download);
+    v.fast_wake_disabled = v.usb_rom_print_off = true;
+    v.uart_print = 3;
+    pc_harden_decide(&v, &rel, &p);
+    CHECK(!p.no_fast_wake && !p.usb_rom_print_off && !p.uart_print_off);
+    v.uart_print = 1; /* "on when GPIO low": not off yet */
+    pc_harden_decide(&v, &rel, &p);
+    CHECK(p.uart_print_off);
+
+    /* a chip without fast wake in its ROM: nothing */
+    pc_harden_view_t old = fresh_c5();
+    pc_harden_decide(&old, &rel, &p);
+    CHECK(!p.no_fast_wake);
+
+    /* locked development: secure download only while download mode is fully open */
+    pc_harden_policy_t lock = RELEASE;
+    lock.no_fast_wake = lock.secure_download = lock.jtag_soft_off = true;
+    pc_harden_view_t d = fresh_c5();
+    d.fast_wake_supported = true;
+    pc_harden_decide(&d, &lock, &p);
+    CHECK(p.secure_download && p.no_fast_wake && !p.usb_rom_print_off);
+    d.secure_download = true;
+    pc_harden_decide(&d, &lock, &p);
+    CHECK(!p.secure_download);
+
+    /* JTAG: USB JTAG off; pad JTAG soft-disabled only with the HMAC key, to an odd count */
+    CHECK(p.usb_jtag_off && p.soft_jtag_add == 0);
+    d.jtag_hmac_key = true;
+    pc_harden_decide(&d, &lock, &p);
+    CHECK(p.soft_jtag_add == 3);
+    d.soft_jtag_bits = 2; /* re-enabled by eFuse before: one more bit makes it odd */
+    pc_harden_decide(&d, &lock, &p);
+    CHECK(p.soft_jtag_add == 1);
+    d.soft_jtag_bits = 1; /* disabled already */
+    pc_harden_decide(&d, &lock, &p);
+    CHECK(p.soft_jtag_add == 0);
+    d.soft_jtag_bits = 0;
+    d.pad_jtag_off = true; /* hard-disabled: nothing to do */
+    d.usb_jtag_off = true;
+    pc_harden_decide(&d, &lock, &p);
+    CHECK(p.soft_jtag_add == 0 && !p.usb_jtag_off);
+
+    /* without Secure Boot: never */
+    d.secure_boot_en = false;
+    d.secure_download = d.pad_jtag_off = false;
+    pc_harden_decide(&d, &lock, &p);
+    CHECK(pc_harden_plan_empty(&p));
+}
+
 static void test_fw_build(void)
 {
     CHECK(pc_fw_build("1.0.0+412.g6123263", 32) == 412);
@@ -1074,6 +1139,7 @@ int main(void)
     test_mesh();
     test_security_flags();
     test_harden();
+    test_harden_c45();
     test_fw_build();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

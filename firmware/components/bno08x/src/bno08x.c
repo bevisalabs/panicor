@@ -6,6 +6,7 @@
 
 #include "esp_check.h"
 #include "esp_log.h"
+#include "soc/soc_caps.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "rom/ets_sys.h"
@@ -143,6 +144,9 @@ esp_err_t bno08x_create(const bno08x_pins_t *p, bno08x_t **out)
         .mode = GPIO_MODE_INPUT,
         .pull_up_en = GPIO_PULLUP_ENABLE,
         .intr_type = GPIO_INTR_NEGEDGE,
+#if SOC_GPIO_SUPPORT_PIN_HYS_FILTER
+        .hys_ctrl_mode = GPIO_HYS_SOFT_ENABLE, /* input hysteresis against glitches */
+#endif
     };
     ESP_RETURN_ON_ERROR(gpio_config(&in), TAG, "gpio intn");
     esp_err_t err = gpio_install_isr_service(0);

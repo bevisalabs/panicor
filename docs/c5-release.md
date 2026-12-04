@@ -36,6 +36,7 @@ flowchart TD
 | 4 | ESP-IDF app start | `ECC_FORCE_CONST_TIME` (already set in 1), then WR_DIS bit 14 | Locks the side-channel group with the values from 1 |
 | 5 | firmware (`secfuse.c`) | `RECOVERY_BOOTLOADER_FLASH_SECTOR` = 0x3F0 (0x3F0000) | Only after the running bootloader was copied there and read back |
 | 6 | firmware, next boot | `BOOTLOADER_ANTI_ROLLBACK_EN`; later `BOOTLOADER_ANTI_ROLLBACK_SECURE_VERSION` raised to the running bootloader's version | Only with a recovery bootloader in place; never above the running bootloader (the ROM would refuse it) |
+| 6a | firmware, first start (PLAN.md C45) | `SECURE_BOOT_DISABLE_FAST_WAKE`; `DIS_USB_SERIAL_JTAG_ROM_PRINT`, `UART_PRINT_CONTROL` = 3 (always off) | Fast wake: on a deep-sleep wake the ROM would only compare a digest kept in LP RAM, which code on the chip can set; disabled, every wake checks the signature. Only the bits: their group 18 must never be write-protected |
 | 7 | `enroll` | none (the key exists; the C5 exports its public key) | |
 
 Downgrades (PLAN.md C44): the dongle and the host refuse an app with a smaller build number
@@ -82,7 +83,8 @@ denial-of-service risk.
 |---|---|
 | ECDSA Secure Boot (P-256/P-384) | the ROM accepts invalid signatures on v1.0 and v1.2 (AR2026-006); RSA-3072 stays until a fixed revision |
 | Key Manager, HUK-derived keys, XTS-AES-256 | withdrawn by Espressif for the C5 (ESP-IDF a7b29bfda9, "needs further design changes"); enable when a revision and ESP-IDF offer it again |
-| ESP-TEE | runs on the C5, but the eFuse ECDSA key stays reachable from the normal app there; later evaluation (PLAN.md C41 e) |
+| ESP-TEE | runs on the C5, but the eFuse ECDSA key stays reachable from the normal app there; planned with keys in the TEE (PLAN.md C46) |
+| `HYS_EN_PAD` (eFuse input hysteresis for all pads) | not needed: the firmware enables hysteresis per input in software (switch, mesh, sensor interrupt; C45) |
 | Power-glitch detector settings | no eFuse; the bootloader always enables the VDDPST glitch reset, thresholds undocumented |
 
 ## What the devkit taught (D0:CF:13:E5:D1:28)

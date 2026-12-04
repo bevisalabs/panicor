@@ -4,6 +4,7 @@
 
 #include "board.h"
 #include "esp_log.h"
+#include "soc/soc_caps.h"
 #include "sdkconfig.h"
 #include "sensor.h"
 #include "store.h"
@@ -130,7 +131,11 @@ void tamper_init(void)
     /* OUT push-pull at the weakest drive: a short to a rail only draws a few mA. */
     gpio_config_t out = {.pin_bit_mask = 1ULL << BOARD_MESH_OUT, .mode = GPIO_MODE_OUTPUT};
     gpio_config_t in = {.pin_bit_mask = 1ULL << BOARD_MESH_IN, .mode = GPIO_MODE_INPUT,
-                        .pull_down_en = GPIO_PULLDOWN_ENABLE};
+                        .pull_down_en = GPIO_PULLDOWN_ENABLE,
+#if SOC_GPIO_SUPPORT_PIN_HYS_FILTER
+                        .hys_ctrl_mode = GPIO_HYS_SOFT_ENABLE, /* C45: input hysteresis */
+#endif
+    };
     if (gpio_config(&out) != ESP_OK || gpio_config(&in) != ESP_OK ||
         gpio_set_drive_capability(BOARD_MESH_OUT, GPIO_DRIVE_CAP_0) != ESP_OK) {
         latch("mesh GPIO setup failed", false);
