@@ -1879,11 +1879,11 @@ flowchart LR
        the host checks the firmware hashes against what it installed.
     4. [ ] TEE updates: an extension of the update mode (new stage/messages, existing vectors
        unchanged), signed TEE images, rollback, never older (as C44).
-    6. [ ] Then (C45 decision): burn the locked profile on the second devkit, test updates
-       of app, bootloader and TEE over the link on the locked board.
     5. [ ] Release: the HMAC_UP key block (generated on the chip in the key stage, never on the
        host), `prepare` and c5-release.md; tests on the second devkit (development mode first,
        nothing burnt), then on a v1.2 board.
+    6. [ ] Then (C45 decision): burn the locked profile on the second devkit, test updates
+       of app, bootloader and TEE over the link on the locked board.
 
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
