@@ -72,8 +72,8 @@ That uses 4 of 6 blocks. Write-protection groups and the order of every burn:
 Other permanent effects on the C5:
 
 - The ROM prints boot messages on USB-Serial-JTAG too. They only precede the firmware and
-  the host resynchronises on the frame magic. `EFUSE_DIS_USB_SERIAL_JTAG_ROM_PRINT` would
-  silence them (optional, irreversible, not part of the release config).
+  the host resynchronises on the frame magic. Release boards turn them off by eFuse at the
+  first start (PLAN.md C45); development boards keep them.
 - The first secure boot write-protects RD_DIS: no read-protected key can be added afterwards.
 
 ## Development configuration (default)

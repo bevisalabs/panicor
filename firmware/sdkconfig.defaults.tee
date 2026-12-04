@@ -1,0 +1,10 @@
+# ESP-TEE (PLAN.md C46), applied last over a secure development build:
+#   PANICOR_EXTRA_DEFAULTS="sdkconfig.defaults.harden-devkit;sdkconfig.defaults.tee" ...
+# Another flash layout (partitions-tee.csv): a board changes to it only by a full reflash
+# (NVS moves: re-enrolment). Secure storage in development mode: its encryption key is built
+# into the TEE image (release mode: an HMAC_UP eFuse key block, C46 step 5).
+CONFIG_SECURE_ENABLE_TEE=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions-tee.csv"
+CONFIG_SECURE_TEE_SEC_STG_MODE_DEVELOPMENT=y
+CONFIG_SECURE_TEE_ATTESTATION=y
+CONFIG_SECURE_TEE_DEBUG_MODE=y

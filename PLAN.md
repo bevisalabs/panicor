@@ -1869,8 +1869,15 @@ flowchart LR
     kept as far as possible: new messages or stages only, the existing update messages and
     their golden vectors unchanged (older dongles and hosts keep working).
   - Steps:
-    1. [ ] Partition layout with the TEE (app slots shrink from 1.75 MB; the app is ~530 KB),
+    1. [x] Partition layout with the TEE (app slots shrink from 1.75 MB; the app is ~530 KB),
        TEE memory sizes; build with `SECURE_ENABLE_TEE`, secure storage in development mode.
+       Done 2026-12-04 (build only): `partitions-tee.csv` (tee_0/tee_1 256 KB each at
+       0x20000, tee_otadata, secure_storage 56 KB, nvs/nvs_keys/otadata, ota_0/ota_1 1.56 MB
+       at 0xC0000/0x250000; recovery bootloader stays at 0x3F0000), profile
+       `sdkconfig.defaults.tee`; the project lists `esp_tee` and `tee_sec_storage`. Sizes:
+       TEE 192 KB, app 512 KB, bootloader 48 KB. Not on hardware yet: changing the layout
+       needs a full reflash (NVS moves → re-enrolment) and a TEE-aware bootloader in the
+       recovery slot too (an old recovery bootloader would start the app without its TEE).
     2. [ ] EK in the TEE: generated per epoch in secure storage, TLS signs through it; the
        epoch-key challenge answered through it. IK: decide between staying in the eFuse ECDSA
        block (shielded by our own APM configuration) or moving into the TEE storage.
