@@ -332,8 +332,11 @@ ESP32-C5HF4 rev v1.0, USB serial D0:CF:13:E5:12:24, eFuses factory-fresh before.
 | Dry-run arming | authenticated 0.29 s, armed 1.37 s, 50 frames/s, flags secure-boot, efuse-identity |
 | Bootloader update over the link | "writing the recovery bootloader (version 3)", then the primary, "installed (recovery copy too)", rebooted through Secure Boot, boot 1 |
 
-Not tested yet: the ROM actually loading the recovery bootloader when the primary is broken;
-the release flow (`prepare`, needs chip v1.2+: this devkit is v1.0).
+| Recovery bootloader for real: first sector of the primary bootloader erased over USB (`esptool erase-region --force 0x2000 0x1000`) | ROM: "invalid header … PRIMARY - FAIL, Loading RECOVERY Bootloader", Secure Boot verified it, app started; reconfirm, dry-run arming 1.39 s, 50 frames/s; INFO reported bootloader version 0 (read from the broken primary) |
+| Repair through a normal bootloader update | recovery slot, then primary written and read back; boots from the primary again |
+
+Not tested yet: the release flow (`prepare`, needs chip v1.2+: this devkit is v1.0); downgrade
+protection (PLAN.md C44).
 
 ## 5. Release hardening (irreversible: production device)
 
