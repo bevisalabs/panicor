@@ -1664,15 +1664,39 @@ flowchart LR
        no eFuse); measure the cost (TLS handshake, arming time, 100 Hz telemetry).
        Measured on the C5 (ESP-IDF 6.1.1, 3 dry-run armings each): LOW authenticated 0.28 s,
        armed 1.34 s, 50 frames/s; HIGH 0.28 s, 1.36-1.37 s, 50 frames/s (+25 ms).
-    3. [ ] c. C5 release eFuse sequence as a reviewed document (nothing burnt): SEC_DPA_LEVEL 3,
-       XTS_DPA_CLK_ENABLE, ECC_FORCE_CONST_TIME, pseudo rounds HIGH before WR_DIS bit 14; then
-       the device key; then Secure Boot RSA + flash encryption release; recovery bootloader
-       sector and bootloader anti-rollback (burnt by us, ESP-IDF burns none); every WR_DIS
-       group listed; JTAG/download mode as on the H2.
-    4. [ ] d. Revision-gated features for newer C5 revisions (built in, active only when the
-       build's minimum chip revision allows it): Key Manager ECDSA key deployment and
-       XTS-AES-256 once Espressif re-enables them for a revision; ECDSA Secure Boot stays off
-       until AR2026-006 is fixed in silicon. Until then: watch ESP-IDF and the errata.
+    3. [ ] c. Everything ready so the next C5 that is burnt gets the higher security (user,
+       2026-12-04: "prepare everything"; nothing burnt on the devkit):
+       1. [ ] Side-channel eFuses at the first secure boot (C5, secure-dev and release):
+          the bootloader burns XTS pseudo rounds HIGH (`SECURE_FLASH_PSEUDO_ROUND_FUNC`,
+          strength HIGH); ESP-IDF's app start burns ECC_FORCE_CONST_TIME
+          (`ESP_CRYPTO_FORCE_ECC_CONSTANT_TIME_POINT_MUL`) and does NOT set WR_DIS bit 14
+          (`SECURE_BOOT_SKIP_WRITE_PROTECTION_SCA`); the firmware (new `secfuse.c`, decision
+          in panicor_core with host tests) then burns SEC_DPA_LEVEL 3 and XTS_DPA_CLK_ENABLE
+          (no ESP-IDF code burns them, AR2026-001) and only then sets WR_DIS bit 14. Only with
+          Secure Boot on; a group already write-protected (this devkit) is left alone.
+       2. [ ] Recovery bootloader (C5): `BOOTLOADER_RECOVERY_ENABLE`, region 0x3F0000 (64 KB,
+          outside the partition table, encrypted like the primary). First secure boot: copy
+          the running primary bootloader there, read back, then burn
+          RECOVERY_BOOTLOADER_FLASH_SECTOR. Bootloader update: recovery first, then primary,
+          each read back: a power loss during either copy leaves one valid bootloader.
+       3. [ ] Bootloader anti-rollback (C5): `BOOTLOADER_ANTI_ROLLBACK_ENABLE`,
+          `BOOTLOADER_SECURE_VERSION` 0 (raise for security fixes, 4 steps in eFuse). The
+          firmware burns BOOTLOADER_ANTI_ROLLBACK_EN once the recovery copy exists, raises the
+          eFuse version only to the version of the bootloader that is running, and refuses a
+          bootloader update below the eFuse version (the ROM would not boot it).
+       4. [ ] Release flow for the C5: `panicor-provision prepare` / panicorctl accept a blank
+          ESP32-C5 (chip id and minimum revision from the image header against the chip,
+          bootloader offset 0x2000), as for the H2.
+       5. [ ] `docs/c5-release.md`: the whole eFuse sequence of a C5 release board in order,
+          with every WR_DIS group, what burns it (bootloader, ESP-IDF app start, our
+          firmware, host) and what the devkit taught us.
+       Verification: builds, core tests, interop; on hardware only on the next board that is
+       burnt (or on this devkit if the user allows the recovery/anti-rollback eFuses here).
+    4. [ ] d. Built for the newest chip revision: C5 release images require revision v1.2
+       (`ESP32C5_REV_MIN_102`: HUK-576 fixed; v1.3 when the ordered chips are v1.3); the
+       release flow refuses an older chip before burning. Key Manager / XTS-AES-256 and ECDSA
+       Secure Boot are not offered by ESP-IDF for any revision yet (withdrawn / AR2026-006):
+       documented with the switch points, enabled when Espressif releases them.
     5. [ ] e. ESP-TEE evaluation (later): on the C5 the eFuse ECDSA key stays reachable from the
        normal app, attestation not certified for the C5; needs an HMAC eFuse block.
   - This devkit (D0:CF:13:E5:D1:28) cannot get the eFuse anti-DPA/constant-time settings
