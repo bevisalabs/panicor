@@ -24,6 +24,9 @@ step in `PLAN.md`.
 - **After DIS_DOWNLOAD_MODE an esptool connect stops the chip in the ROM until a reset**
   (2026-11-30, seen on the ESP32-H2): document for users; never run esptool against a release
   dongle.
+- **Motion sensor option B** (2026-12-04, recorded, not chosen): Bosch BMI323 + BMM350 plus an
+  independent second accelerometer (LIS2DW12) instead of the BNO085: finer thresholds, no
+  closed fusion firmware, self-test and cross-check. Comparison and costs: `docs/sensor-options.md`.
 - **Re-arm gap while tuning** (noted 2026-11-28, accepted for now): after a dry-run trigger
   the tuning screen gets no values for ~1.4 s (handshake ~400 ms, BNO085 reset ~250 ms,
   baseline 500 ms, epoch-key check ~250 ms). Host-side; an in-session re-baseline would need a
