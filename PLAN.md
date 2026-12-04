@@ -1754,6 +1754,8 @@ flowchart LR
   `hardware/README.md` and `firmware/main/board.h` (PCB default, devkit via
   `CONFIG_PANICOR_BOARD_DEVKIT`). Bare ESP32-C5HF4 evaluated (`hardware/bare-chip-evaluation.md`,
   ~22 mm, not built). Open: human review (checklist in hardware/README.md), plug vs 1.6 mm board.
+  Decided 2026-12-04 (user): stay with the ESP32-C5-MINI-1-N4 (order it, chip v1.2+); fallback
+  WROOM-1U-N4; never an `R` variant (external flash, IO15 taken); table in hardware/README.md.
   - Done 2026-12-04 (ce96c41, 3bc3254, eddee2b + docs): protocol v11 (only the three HELLO
     vectors changed; update mode byte-identical); firmware, tools, host and docs C5 only, also
     without the unverified ESP32-C6 fallback; the H2's settings and eFuse history moved to

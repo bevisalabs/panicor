@@ -29,6 +29,23 @@ bottom; the board is 29.5 mm long (4.4 mm less than putting them on top after th
 Chip revision **v1.2 or newer** is required by the release firmware (docs/c5-release.md);
 check the module marking / PW number when ordering.
 
+### What to order (decided 2026-12-04, PLAN.md C43)
+
+Requirements: an ESP32-C5**HF4** inside (4 MB flash in the chip package: Espressif's
+countermeasure for advisory AR2026-001, and it keeps IO15 free), chip revision v1.2 or newer
+(PCN20251201; v1.0 stock is still sold), as small as possible.
+
+| Variant | Size (mm) | Chip | Status | Change to this design |
+|---|---|---|---|---|
+| **ESP32-C5-MINI-1-N4** | 15.4 × 21.3 | C5HF4 | **order this**: available | none (this board) |
+| ESP32-C5-MINI-1U-N4 | 15.4 × 15.4 | C5HF4 | preferred if it becomes orderable (not at LCSC, Mouser, DigiKey on 2026-12-04) | same pads and pin numbers; the board can shrink (first placement: 28.0 mm) |
+| ESP32-C5-WROOM-1U-N4 | 18.0 × 21.2 × 3.3 | C5HF4 | fallback if the MINI-1-N4 is not available | new footprint (29 pads), new placement and routing; board ~18.5–19 mm wide; same GPIOs, so `board.h` stays |
+| ESP32-C5-WROOM-1(U)-N8R8 and other `R` variants | 18.0 × 21.2 / 27.5 | C5HR2 / C5HR8 | **not** to be used | flash is a separate chip in the module (no in-package flash, AR2026-001), IO15 is the PSRAM chip select (MOSI would have to move); PSRAM and more flash are not needed |
+| bare ESP32-C5HF4 (QFN48) | board ~22 × 15.2 | C5HF4 | possible next revision | own 48 MHz crystal and supply filtering, ~18 more parts, `bare-chip-evaluation.md` |
+
+Sources: ESP32-C5-MINI-1/MINI-1U datasheet v1.4, ESP32-C5-WROOM-1/WROOM-1U datasheet v1.3
+(Tables 1-1, 1-2, 3-1: ordering codes, embedded chip, IO15 = SPICS1 with PSRAM), PCN20251201.
+
 ## Layout
 
 ```mermaid
