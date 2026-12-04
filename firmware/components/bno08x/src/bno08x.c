@@ -6,6 +6,7 @@
 
 #include "esp_check.h"
 #include "esp_log.h"
+#include "hal/spi_ll.h"
 #include "soc/soc_caps.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -149,10 +150,7 @@ esp_err_t bno08x_create(const bno08x_pins_t *p, bno08x_t **out)
 #endif
     };
     ESP_RETURN_ON_ERROR(gpio_config(&in), TAG, "gpio intn");
-    /* The GPIO interrupt dispatcher in IRAM: with ESP-TEE an interrupt whose dispatcher lies in
-     * flash, arriving while a TEE call runs, hangs that call (seen on the C5, PLAN.md C46,
-     * docs/ESP32-C5-TEE-KB.md). intn_isr is IRAM_ATTR too. Harmless without the TEE. */
-    esp_err_t err = gpio_install_isr_service(ESP_INTR_FLAG_IRAM);
+    esp_err_t err = gpio_install_isr_service(0);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
         return err;
     }
@@ -175,6 +173,16 @@ esp_err_t bno08x_create(const bno08x_pins_t *p, bno08x_t **out)
         .cs_ena_pretrans = 0,
     };
     ESP_RETURN_ON_ERROR(spi_bus_add_device(p->host, &dc, &b->dev), TAG, "spi dev");
+    /* The driver only uses polling transfers (spi_device_polling_transmit), which read the raw
+     * transfer-done flag. ESP-IDF's spi_hal_init sets that flag on purpose and keeps the SPI
+     * interrupt "disabled" by routing it to the invalid CPU line; under ESP-TEE that line is
+     * still handed to the app, so an asserted SPI source livelocks every longer TEE call
+     * (PLAN.md C46, docs/ESP32-C5-TEE-KB.md). Keep the peripheral from asserting it at all. */
+    spi_dev_t *hw = SPI_LL_GET_HW(p->host);
+    if (hw != NULL) {
+        spi_ll_disable_int(hw);
+        spi_ll_clear_int_stat(hw);
+    }
     *out = b;
     return ESP_OK;
 }

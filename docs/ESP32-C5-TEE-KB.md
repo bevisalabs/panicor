@@ -148,31 +148,50 @@ everything else is from the ESP-IDF sources/docs of that state.
   itself or the TEE's current EK. A compromised app can neither get arbitrary IK signatures
   nor an IK certificate for a key it knows.
 
-## 9. Interrupts and hangs (open, being debugged)
+## 9. Interrupts: the livelock and its fix (solved 2026-12-04)
 
-- Seen: TEE calls work at start-up; once the BNO085 sensor driver runs, longer TEE calls
-  (ECDSA export ~20 ms, and with SPI1 protection even NVS flash reads) hang inside the TEE
-  ("task_wdt: CPU 0: link/main" in `_u2m_switch`), the service is never entered.
-- Bisected: sensor off → fine; sensor on without its GPIO interrupt → fine. The trigger is
-  the sensor's GPIO interrupt (edge interrupt on the BNO085 INT pin; the handler gives a
-  semaphore and may wake the sensor task, priority 6) while a TEE call runs. Independent of
-  SPI1 protection and of the call variant (`esp_tee_service_call` with its mutex, or
-  `…_with_noniram_intr_disabled`, scheduler suspended: both hung), so not a task switch in
-  the middle of a TEE call.
-- GPIO ISR dispatcher in IRAM (`gpio_install_isr_service(ESP_INTR_FLAG_IRAM)`): one run with
-  TEE logging on worked (GENKEY through the TEE), the clean build (TEE logging off) hung again
-  at GENKEY. Not a fix; kept (harmless). Open.
-- Upstream: the ESP-TEE interrupt fixes on master ("clear the PLIC clear bit again after
-  acknowledging an edge interrupt", 01736948b3; "Correctly read the U-mode interrupt level
-  from uintstatus.uil", 99b0026357) are already in our release/v6.1 pin (checked with
-  `git apply --check -R`); release/v6.1 has nothing newer (2026-12-04). So this is not a
-  known, fixed bug.
-- Next ideas: the INT line's interrupt as level-triggered, or masked around TEE calls (does
-  not cover TLS signing while armed, when the sensor must run); a minimal reproducer (GPIO
-  edge interrupt + long TEE service) for an Espressif report.
-- Side effects seen while debugging: the task watchdog's register dump itself panics under
-  the TEE ("Illegal instruction" in `panic_prepare_frame_from_ctx`); a TEE/REE panic resets
-  the RTC domain, so `RTC_NOINIT` variables do not survive it (useless for tracing).
+**Mechanism (seen and explained):**
+- ESP-IDF "disables" an interrupt by routing its source to `ETS_INVALID_INUM` (CPU line 6)
+  instead of clearing the source. Without the TEE that line is dead.
+- Under ESP-TEE every app interrupt pending during a secure service arrives in the TEE's
+  pass-through handler (`TEE_PASS_INUM` 30, `esp_tee_vectors_clic.S` `_tee_ns_intr_handler`),
+  which hands the lowest *pending* CPU line to the app **without checking whether the line
+  is enabled**. Line 6 is handed over too; the app has no handler, nothing clears the
+  source, the same line is handed over again: a livelock. The service never runs on
+  (counted on the chip: line 6 = mcause 22, 1,011,318 times in 5 s; tick line 5003).
+- Trigger in panicor: `spi_hal_init` (ESP-IDF) **deliberately sets the SPI transfer-done
+  interrupt** at bus initialisation ("won't fire yet because we initialized the SPI interrupt
+  as disabled"). From `spi_bus_initialize` on, GPSPI2 is asserted on line 6, and every TEE
+  call that takes long enough to see an interrupt hangs: our ECDSA service (~20 ms) and,
+  with `SECURE_TEE_EXT_FLASH_MEMPROT_SPI1`, plain NVS flash reads.
+- This explains every earlier observation: calls work before the sensor starts; "without
+  its GPIO interrupt" only changed timing; level-triggered GPIO, IRAM dispatcher, the
+  mutex/noniram call variants did not matter; PC at `_u2m_switch` (the return address the TEE
+  gives handed-over interrupts); the TEE service's first log line never appears.
+
+**Fix in panicor** (`components/bno08x/src/bno08x.c`): the sensor uses polling transfers
+only, so after `spi_bus_add_device` the SPI peripheral's transfer-done interrupt enable is
+cleared and the flag reset (`spi_ll_disable_int`, `spi_ll_clear_int_stat`); polling reads the
+raw flag. Verified: enrolment through the TEE, TLS sessions, 30 s dry-run armed with the sensor
+at 100 Hz and challenges every 5 s (round trip 39 ms), clean disarm.
+
+**General rule under ESP-TEE:** no interrupt source may stay asserted while "disabled" by
+routing (any driver that relies on that pattern livelocks TEE calls). Check new drivers.
+
+**Upstream report (to file):** `_tee_ns_intr_handler` should skip lines that are not enabled
+in the CLIC (at least `ETS_INVALID_INUM`); reproducer: allocate any interrupt with
+`ESP_INTR_FLAG_INTRDISABLED`, assert its source, call a 20 ms custom service → never returns.
+Also seen: `fd73878204` makes nested interrupt-management calls from an app ISR during a
+service return -1 silently (e.g. `esp_intr_disable` from the SPI ISR); and
+`panic_prepare_frame_from_ctx` reads M-mode CSRs from U-mode (task-watchdog register dump
+faults with "Illegal instruction").
+
+**Debug tools that worked:** a `--wrap=_global_interrupt_handler` counter per CPU line printed
+from `esp_task_wdt_isr_user_handler` (task watchdog set to not panic), and
+`--wrap=esp_intr_alloc{,_intrstatus}` logging source → line. `esp_intr_dump()` must not be
+used under the TEE (reads TEE-owned registers, the chip resets). A board in a restart loop
+is caught into ROM download mode with `firmware/tools/catch-download.py /dev/ttyACM0`, then
+flashed with `esptool --before no-reset`.
 
 ## 10. Security assessment for panicor
 

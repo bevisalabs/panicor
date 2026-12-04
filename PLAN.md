@@ -1900,8 +1900,12 @@ flowchart LR
        DER walk `pc_tbs.c` host-tested), `keystore_tee.c`, `ks_sign_hash` replaced by
        `ks_certify` in all backends, EK in the TEE's secure storage (`epoch.c`), SPI1 flash
        isolation, TEE logging off. On the devkit: the IK service works (public key, GENKEY);
-       blocked by a hang of TEE calls while the BNO085 GPIO interrupt is active (open; all
-       findings in docs/ESP32-C5-TEE-KB.md). Builds without the TEE unchanged (interop 52/52).
+       the hang of TEE calls is solved (ESP-IDF's SPI driver leaves its source asserted on the
+       "invalid" CPU line, which the TEE still hands to the app: livelock; fix in the BNO085
+       driver, details docs/ESP32-C5-TEE-KB.md). On the devkit 2026-12-04: enrolment through
+       the TEE (GENKEY, EK in secure storage, IK certificate), TLS 1.3 sessions, 30 s dry-run
+       armed with challenges. Builds without the TEE unchanged (interop 52/52).
+       Open in step 2: negative test of the certify policy on the chip; epoch rotation.
     3. [ ] Attestation: a protocol message (session mode, version bump) with the TEE token;
        the host checks the firmware hashes against what it installed.
     4. [ ] TEE updates: an extension of the update mode (new stage/messages, existing vectors
