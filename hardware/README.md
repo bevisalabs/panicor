@@ -96,6 +96,7 @@ SPI; only the mesh pair IO4/IO5 and WAKE = IO12 are the same.
 | `gen/gen_pro.py` | writes `panicor.kicad_pro` (JLCPCB design rules, net classes) |
 | `gen/gen_pcb.py` | writes `panicor.kicad_pcb` from `layout.py`: footprints, nets, outline, planes, pours, edge keep-out; exports `panicor.dsn` for routing; after routing the tamper mesh, stitching and plane fix-up vias. Needs KiCad's `pcbnew` |
 | `gen/check_place.py` | placement check without KiCad: courtyards, pad clearance, board edge, hand-routed copper, BNO line lengths |
+| `gen/study_bare_chip.py` | placement study for the bare ESP32-C5HF4 ([bare-chip-evaluation.md](bare-chip-evaluation.md)); not a generator |
 | `gen/route.sh` | autorouting with Freerouting (third-party Java tool), then re-import |
 | `gen/fab.sh` | ERC, netlist check, DRC with schematic parity, Gerbers, drill, BOM, CPL, PDFs → `fab/` |
 | `gen/check_netlist.py` | compares KiCad's netlist with `design.py` |
