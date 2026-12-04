@@ -45,6 +45,12 @@ CONFIG_MBEDTLS_HAVE_TIME_DATE=n
 CONFIG_MBEDTLS_SSL_MAX_CONTENT_LEN=4096
 CONFIG_MBEDTLS_ASYMMETRIC_CONTENT_LEN=n
 
+# Anti-DPA (PLAN.md C41): random clock division of the crypto peripherals at the highest
+# level, set in software at every start (no eFuse; on C5 release boards SEC_DPA_LEVEL is
+# burnt as well). C5 and H2.
+CONFIG_ESP_CRYPTO_DPA_PROTECTION_AT_STARTUP=y
+CONFIG_ESP_CRYPTO_DPA_PROTECTION_LEVEL_HIGH=y
+
 CONFIG_FREERTOS_HZ=1000
 CONFIG_ESP_TASK_WDT_PANIC=y
 

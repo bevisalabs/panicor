@@ -1652,8 +1652,10 @@ flowchart LR
        `~/esp/esp-idf-v6.1` (6.1.1 stays for reproducing the locked H2's builds); build both
        chips, `make` core tests, run-interop.sh, sessions on the C5; bootloader version 3 if
        the bootloader changes (`BOOTLOADER_PROJECT_VER`); secure.sh/IDF_EXPORT default.
-    2. [ ] b. Anti-DPA in software at HIGH (`ESP_CRYPTO_DPA_PROTECTION_LEVEL_HIGH`, C5 and H2,
+    2. [x] b. Anti-DPA in software at HIGH (`ESP_CRYPTO_DPA_PROTECTION_LEVEL_HIGH`, C5 and H2,
        no eFuse); measure the cost (TLS handshake, arming time, 100 Hz telemetry).
+       Measured on the C5 (ESP-IDF 6.1.1, 3 dry-run armings each): LOW authenticated 0.28 s,
+       armed 1.34 s, 50 frames/s; HIGH 0.28 s, 1.36-1.37 s, 50 frames/s (+25 ms).
     3. [ ] c. C5 release eFuse sequence as a reviewed document (nothing burnt): SEC_DPA_LEVEL 3,
        XTS_DPA_CLK_ENABLE, ECC_FORCE_CONST_TIME, pseudo rounds HIGH before WR_DIS bit 14; then
        the device key; then Secure Boot RSA + flash encryption release; recovery bootloader
