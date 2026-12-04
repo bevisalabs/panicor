@@ -2,7 +2,9 @@
 
 #include <string.h>
 
+#include "esp_flash.h"
 #include "esp_flash_partitions.h"
+#include "esp_private/esp_flash_internal.h"
 #include "esp_log.h"
 #include "psa/crypto.h"
 #include "sdkconfig.h"
@@ -52,13 +54,24 @@ bool bootslot_hash(const esp_partition_t *p, uint32_t len, uint8_t out[32])
 bool bootslot_copy(const esp_partition_t *dst, const esp_partition_t *src, uint32_t len, const uint8_t want[32])
 {
     uint32_t span = (len + SPI_FLASH_SEC_SIZE - 1) / SPI_FLASH_SEC_SIZE * SPI_FLASH_SEC_SIZE;
-    for (int attempt = 0; attempt < 2; attempt++) {
-        uint8_t got[32];
-        if (esp_partition_copy(dst, 0, src, 0, span) == ESP_OK && bootslot_hash(dst, len, got) &&
-            memcmp(got, want, 32) == 0) {
-            return true;
-        }
-        ESP_LOGE(TAG, "copy to %s failed or differs, attempt %d", dst->label, attempt + 1);
+    /* ESP-IDF guards the primary bootloader region against writes (SPI_FLASH_DANGEROUS_WRITE:
+     * abort); esp_ota lifts the guard for its bootloader target the same way. Only around this
+     * copy, then the guard is back. */
+    bool guarded = dst->type == ESP_PARTITION_TYPE_BOOTLOADER;
+    if (guarded) {
+        esp_flash_set_dangerous_write_protection(esp_flash_default_chip, false);
     }
-    return false;
+    bool ok = false;
+    for (int attempt = 0; attempt < 2 && !ok; attempt++) {
+        uint8_t got[32];
+        ok = esp_partition_copy(dst, 0, src, 0, span) == ESP_OK && bootslot_hash(dst, len, got) &&
+             memcmp(got, want, 32) == 0;
+        if (!ok) {
+            ESP_LOGE(TAG, "copy to %s failed or differs, attempt %d", dst->label, attempt + 1);
+        }
+    }
+    if (guarded) {
+        esp_flash_set_dangerous_write_protection(esp_flash_default_chip, true);
+    }
+    return ok;
 }
