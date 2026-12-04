@@ -1,6 +1,6 @@
 # Hardware research – USB-A stick (BNO085 + SoC)
 
-> **SoC change (2026-12-04, PLAN.md C42/C43).** The board uses the ESP32-C5-MINI-1U-N4
+> **SoC change (2026-12-04, PLAN.md C42/C43).** The board uses the ESP32-C5-MINI-1-N4
 > (ESP32-C5HF4) without a secure element; the ESP32-H2 is dropped (its board is in the git
 > history). The BNO085, USB, power and fabrication sections stay valid. The ESP32-S3-WROOM-1
 > and ATECC608B sections describe an earlier design and are kept as background only. The
@@ -15,33 +15,33 @@ Sources (read 2026-12-04):
 | [C5-MINI] | ESP32-C5-MINI-1 & MINI-1U Datasheet v1.4 | https://documentation.espressif.com/esp32-c5-mini-1_mini-1u_datasheet_en.pdf |
 | [C5-DS] | ESP32-C5 Series Datasheet v1.5 | https://documentation.espressif.com/esp32-c5_datasheet_en.pdf |
 | [C5-PCN] | PCN20251201 "Upgrade of ESP32-C5 Series Products" (issued 2026-02-27) | https://documentation.espressif.com/PCN20251201_Upgrade_of_ESP32-C5_Series_Products.pdf |
-| [ESP-KICAD] | Espressif KiCad library, `footprints/Espressif.pretty/ESP32-C5-MINI-1U.kicad_mod` (CC-BY-SA 4.0 + design exception) | https://github.com/espressif/kicad-libraries |
+| [ESP-KICAD] | Espressif KiCad library, `footprints/Espressif.pretty/ESP32-C5-MINI-1.kicad_mod` (and `-1U`) (CC-BY-SA 4.0 + design exception) | https://github.com/espressif/kicad-libraries |
 
 ### 0.1 Choice
 
 | Option | Size | Flash | Antenna | Notes |
 |---|---|---|---|---|
-| **ESP32-C5-MINI-1U-N4** (chosen) | 15.4 × 15.4 × 2.4 mm | 4 MB in the ESP32-C5HF4 package | connector on the module | smallest module; no PCB antenna, so no copper keep-out: the whole bottom under it and the inner layers carry the BNO085 and the tamper mesh [C5-MINI Table 1-2, §10.1] |
-| ESP32-C5-MINI-1-N4 | 15.4 × 21.3 × 2.4 mm | same chip | PCB antenna (5.85 mm) | same pads and pin numbers; 5.9 mm longer plus the antenna keep-out [C5-MINI Table 1-1, Fig. 10-1] |
+| **ESP32-C5-MINI-1-N4** (chosen) | 15.4 × 21.3 × 2.4 mm | 4 MB in the ESP32-C5HF4 package | PCB antenna (5.85 mm at one end) | orderable (user, 2026-12-04); the antenna keep-out is ignored because the radio never runs [C5-MINI Table 1-1, Fig. 10-1, 11-1] |
+| ESP32-C5-MINI-1U-N4 | 15.4 × 15.4 × 2.4 mm | same chip | connector on the module | smallest module, same pads and pin numbers, but not orderable (2026-12-04) [C5-MINI Table 1-2] |
 | ESP32-C5-WROOM-1(U)-N4 | WROOM class, larger | same chip | | not considered further |
-| Bare ESP32-C5HF4 | QFN48 6 × 6 mm | 4 MB in package | none needed (radio unused) | needs a 48 MHz crystal, decoupling for VDDA1–8 and VDDPST1–3, the 0.4 mm-pitch QFN; estimated about 0.8 mm narrower (15.2 mm, the plug body is 14.3 mm) and about the same length (derived). The H2 bare-chip board (branch `h2-bare-chip`, 32.5 mm) came out longer than the H2 module board (31.5 mm). [C5-DS Fig. 2-2, Table 2-1, §7] |
+| Bare ESP32-C5HF4 | QFN48 6 × 6 mm | 4 MB in package | none needed (radio unused) | evaluated with a placement attempt: [bare-chip-evaluation.md](bare-chip-evaluation.md) |
 
-Derived decision: the MINI-1U. The bare chip saves at most ~5 % of the board area, adds about a
-dozen parts, a 48 MHz crystal layout and RF-pin handling, and loses Espressif's tested module.
-Both use the same ESP32-C5HF4 die/package, so Espressif's hardware countermeasure for AR2026-001
-(flash in the package, no external flash pins since the v1.2 pin layout [C5-PCN §3 2)]) holds
-for the module as well.
+All of them use the ESP32-C5HF4 die/package, so Espressif's hardware countermeasure for
+AR2026-001 (flash in the package, no external flash pins since the v1.2 pin layout
+[C5-PCN §3 2)]) holds for the module as well.
 
-Radio: never enabled (firmware). The MINI-1U's antenna connector and pin 49 (ANT2) stay
-unconnected; the datasheet warns only for operation with RF enabled [C5-MINI §10.2 note].
+Radio: never enabled (firmware). The module's PCB antenna stays as it is; the board puts
+parts, the GND pours and the tamper mesh under it (Espressif's keep-out matters only for RF
+performance). The datasheet warns about running RF without an antenna only for the MINI-1U
+[C5-MINI §10.2 note].
 
 ### 0.2 Facts used for the board
 
 | Item | Value | Where |
 |---|---|---|
-| Chip revision | v1.2 from PCN20251201: proposed change date 2026-04-30, first shipment 2026-05-30; HUK recovery retry in ROM, ESP32-C5HF4 flash bonded inside the package (pins 26–32 NC). Identification: eFuse, the module shield marking's specification code, or the PW number on the box. The MINI-1U appears in the datasheet from v1.2 (2026-03-11), after the PCN; check the marking when ordering (release firmware requires v1.2+) | [C5-PCN] §1, §3, §4; [C5-MINI] revision history |
-| Module pins (MINI-1U) | 1, 2, 42, 43, 46–48, 50–65 GND (61 = EPAD); 3 3V3; 4 IO28; 6 IO2 (MTMS); 7 IO3 (MTDI); 8 IO4 (MTCK, LP_GPIO4); 9 IO5 (MTDO, LP_GPIO5); 10 IO6 (LP_GPIO6, FSPICLK); 16 IO0 (XTAL_32K_P); 17 IO1 (XTAL_32K_N); 19 IO7; 20 IO8; 21 IO9; 22 IO10 (FSPICS0); 23 IO13 (USB_D−); 24 IO14 (USB_D+); 26 IO15 (GPIO only without PSRAM: N4); 31 IO23; 32 IO24; 33 IO25; 34 IO26; 35 IO27; 39 TX0 (IO11); 40 RX0 (IO12); 45 EN; 49 ANT2; 5, 11–15, 18, 25, 27–30, 36–38, 41, 44 NC | [C5-MINI] Table 3-2, Fig. 3-2 |
-| Land pattern | 60 × 0.4 × 0.8 mm edge pads, 0.85 mm pitch, rows 14 mm apart (centre to centre), 4 × 0.8 mm corner pads, 3 × 3 ground pad of 1.2 mm squares at 1.65 mm pitch | [C5-MINI] Fig. 11-2; [ESP-KICAD] footprint (same numbers) |
+| Chip revision | v1.2 from PCN20251201: proposed change date 2026-04-30, first shipment 2026-05-30; HUK recovery retry in ROM, ESP32-C5HF4 flash bonded inside the package (pins 26–32 NC). Identification: eFuse, the module shield marking's specification code, or the PW number on the box. The MINI-1-N4 is on the PCN's list (v1.0 → v1.2, FIFO handling: older v1.0 stock is still sold), so check the marking when ordering (release firmware requires v1.2+) | [C5-PCN] §1, §3, §4; [C5-MINI] revision history |
+| Module pins (MINI-1 and MINI-1U) | 1, 2, 42, 43, 46–48, 50–65 GND (61 = EPAD); 3 3V3; 4 IO28; 6 IO2 (MTMS); 7 IO3 (MTDI); 8 IO4 (MTCK, LP_GPIO4); 9 IO5 (MTDO, LP_GPIO5); 10 IO6 (LP_GPIO6, FSPICLK); 16 IO0 (XTAL_32K_P); 17 IO1 (XTAL_32K_N); 19 IO7; 20 IO8; 21 IO9; 22 IO10 (FSPICS0); 23 IO13 (USB_D−); 24 IO14 (USB_D+); 26 IO15 (GPIO only without PSRAM: N4); 31 IO23; 32 IO24; 33 IO25; 34 IO26; 35 IO27; 39 TX0 (IO11); 40 RX0 (IO12); 45 EN; 49 NC (ANT2 on the MINI-1U); 5, 11–15, 18, 25, 27–30, 36–38, 41, 44 NC | [C5-MINI] Tables 3-1, 3-2 |
+| Land pattern | 60 × 0.4 × 0.8 mm edge pads, 0.85 mm pitch, rows 14 mm apart (centre to centre), 4 × 0.8 mm corner pads, 3 × 3 ground pad of 1.2 mm squares at 1.65 mm pitch; MINI-1: antenna 5.9 mm beyond pins 46–60 | [C5-MINI] Fig. 11-1, 11-2; [ESP-KICAD] footprints (same numbers) |
 | Strapping | GPIO26/27/28 boot mode (SPI boot = GPIO28 high; GPIO28 low and GPIO27 high = joint download mode 0 with USB-Serial-JTAG); GPIO27 also UART0 ROM printing; GPIO25 + MTDI (GPIO3) SDIO edge; GPIO7 JTAG source (no internal pull, used only with EFUSE_JTAG_SEL_ENABLE); defaults: GPIO27/28 pull-up, GPIO25/26/7/MTMS/MTDI floating. Hold time 3 ms after CHIP_PU | [C5-MINI] §4, Tables 4-1 … 4-7; [C5-DS] §3 (strapping list GPIO2, 3, 7, 25, 26, 27, 28) |
 | Crystal selection strap | removed from the chip datasheet by an early revision ("Removed content related to crystal frequency selection"); the module has a 48 MHz crystal. GPIO2 stays unused anyway (strapping list) | [C5-DS] revision history |
 | EN | RC delay recommended, usually R = 10 kΩ, C = 1 µF; t_RST ≥ 50 µs | [C5-MINI] §9 notes, Table 4-8 |

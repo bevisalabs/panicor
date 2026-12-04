@@ -25,9 +25,9 @@ def C(ref, value, a, b, lcsc, mpn, fp="C_0402_1005Metric"):
     return part(ref, value, "C", fp, {"1": a, "2": b}, lcsc, mpn)
 
 
-# ESP32-C5-MINI-1U-N4 (ESP32-C5-MINI-1 & MINI-1U datasheet v1.4, Table 3-2; research.md 0).
+# ESP32-C5-MINI-1-N4 (ESP32-C5-MINI-1 & MINI-1U datasheet v1.4, Table 3-1; research.md 0).
 # Pin map = firmware/main/board.h. Module on top, rotated 90 degrees: pins 16-30 (USB, SPI)
-# face the plug, pins 1-15 the +y edge, pins 31-45 the -y edge, pins 46-60 (GND) the tip.
+# face the plug, pins 1-15 the +y edge, pins 31-45 the -y edge, pins 46-60 (GND) and the PCB antenna the tip.
 # Kept free: strapping pins IO2 (MTMS), IO3 (MTDI), IO7 (JTAG source), IO25, IO26, IO27
 # (boot mode / ROM messages; IO27 pulled up inside); IO0/IO1 (XTAL_32K, for a crystal on the
 # battery variant); IO11 (UART0 TX, console output).
@@ -60,7 +60,7 @@ ESP_PINS = {
     "41": None, "42": GND, "43": GND, "44": None,        # 41, 44: NC
     "45": "EN",
     "46": GND, "47": GND, "48": GND,
-    "49": None,                                          # ANT2 (MINI-1U; NC on the MINI-1): radio unused
+    "49": None,                                          # NC (ANT2 on the MINI-1U); radio unused
     **{str(n): GND for n in range(50, 66)},              # 50-60 GND, 61 EPAD, 62-65 corner GND
 }
 
@@ -91,11 +91,11 @@ PARTS = [
     C("C2", "1u", V3, GND, "C52923?", "1 uF 10 V X5R 0402"),
     C("C3", "22u", V3, GND, "C45783?", "22 uF 6.3 V X5R 0805", fp="C_0805_2012Metric"),
     C("C4", "100n", V3, GND, "C1525", "100 nF 16 V X7R 0402"),
-    # ESP32-C5 EN RC: 10 kOhm / 1 uF (MINI-1U datasheet, peripheral schematic notes)
+    # ESP32-C5 EN RC: 10 kOhm / 1 uF (MINI-1 datasheet, peripheral schematic notes)
     R("R1", "10k", V3, "EN", "C25744", "10 kOhm 1% 0402"),
     C("C5", "1u", "EN", GND, "C52923?", "1 uF 10 V X5R 0402"),
-    part("U1", "ESP32-C5-MINI-1U-N4", "ESP32C5", "ESP32-C5-MINI-1U", ESP_PINS,
-         "", "Espressif ESP32-C5-MINI-1U-N4 (ESP32-C5HF4, 4 MB flash in package, chip v1.2+)"),
+    part("U1", "ESP32-C5-MINI-1-N4", "ESP32C5", "ESP32-C5-MINI-1", ESP_PINS,
+         "", "Espressif ESP32-C5-MINI-1-N4 (ESP32-C5HF4, 4 MB flash in package, chip v1.2+)"),
     # BNO085 in SPI mode (research.md 1.2-1.4)
     part("U4", "BNO085", "BNO085", "LGA-28_5.2x3.8mm_P0.5mm", BNO_PINS, "C5189642", "CEVA BNO085"),
     C("C6", "100n", V3, GND, "C1525", "100 nF 16 V X7R 0402"),    # VDD

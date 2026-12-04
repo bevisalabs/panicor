@@ -6,7 +6,7 @@ listed specification fits. Buy a few spare passives; 0402 parts get lost.
 
 | Ref | Qty | Part | Spec | LCSC | Notes |
 |---|---|---|---|---|---|
-| U1 | 1 | Espressif ESP32-C5-MINI-1U-N4 | ESP32-C5HF4 (4 MB flash in package), chip revision **v1.2 or newer**, 48 MHz crystal on the module, antenna connector (left empty: radio unused), 15.4 × 15.4 mm | – (verify) | pads underneath: hot air or hotplate; MSL 3, one reflow only (placed last). Check the revision marking / PW number before buying (research.md 0.2) |
+| U1 | 1 | Espressif ESP32-C5-MINI-1-N4 | ESP32-C5HF4 (4 MB flash in package), chip revision **v1.2 or newer**, 48 MHz crystal and PCB antenna on the module (radio unused), 15.4 × 21.3 mm | – (verify) | pads underneath: hot air or hotplate; MSL 3, one reflow only (placed last). Check the revision marking / PW number before buying (research.md 0.2) |
 | U4 | 1 | CEVA BNO085 | 9-axis IMU with fusion, LGA-28 | C5189642 | |
 | U3 | 1 | Diodes AP2112K-3.3TRG1 | 3.3 V 600 mA LDO, SOT-23-5 | C51118 | |
 | U2 | 1 | ST USBLC6-2SC6 | USB ESD, SOT-23-6 | C7519 | |
@@ -20,11 +20,11 @@ listed specification fits. Buy a few spare passives; 0402 parts get lost.
 | R3, R4 | 2 | Resistor | 2.2 kΩ 1 % 0402 | C25879 (verify) | |
 | R7, R12 | 2 | Resistor | 1 kΩ 1 % 0402 | C11702 (verify) | R12 bottom side (switch loop series resistor) |
 | J2 | 1 | JST SM02B-SRSS-TB | SH 1.0 mm, 2 pins, side entry | C160402 (verify) | bottom side, switch loop (PLAN.md C34) |
-| D1 | 1 | LED red 0603 | | C2286 | lit while a session is active |
+| D1 | 1 | LED red 0603 | | C2286 | bottom side; lit while a session is active |
 
 Not populated: TP1–TP3 are bare pads on the bottom side (IO28 boot, GND, 3V3).
 
-U4, Y1, J2, C1–C10, R1–R4, R8, R9, R12 are on the bottom side; U1, U2, U3, D1, R7, J1 on the top.
+Only U1 and J1 are on the top; everything else is on the bottom (U2, D1, R7 under the plug; U3, C1, C2, J2, R12 under the module antenna; the rest under the module's pad field).
 
 No secure element: the device key lives in an eFuse key block of the ESP32-C5.
 

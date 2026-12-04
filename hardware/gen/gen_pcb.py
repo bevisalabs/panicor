@@ -19,7 +19,7 @@ import gen_pro
 import gen_sch
 from layout import (  # board data, see layout.py
     X0, X1, Y0, Y1, CORNER, COPPER_LAYERS, MESH_PAIR, MX, MY, MODULE_X1, TOP, BOTTOM, PLACE,
-    TP_LABELS, TP_LABEL_DX, PREROUTED, PREROUTED_VIAS, MESH_NET, MESH_W, MESH_PITCH, MESH_UNIT,
+    TP_LABELS, TP_LABEL_DX, SILK_TEXT, PREROUTED, PREROUTED_VIAS, MESH_NET, MESH_W, MESH_PITCH, MESH_UNIT,
     MESH_CELL, MESH_ROOT, MESH_TIP_X, MESH_X0, MESH_X1, MESH_CLEAR,
 )
 
@@ -169,11 +169,11 @@ def add_silk(board):
         t.SetMirrored(mirror)
         board.Add(t)
 
-    text("panicor v0.6", 67.2, 55.5, pcbnew.F_SilkS, 0.5)
+    for side, x, y in SILK_TEXT:
+        text("panicor v0.6", x, y, pcbnew.F_SilkS if side == "F" else pcbnew.B_SilkS, 0.6, side == "B")
     for ref, label in TP_LABELS.items():
         x, y, _, _ = PLACE[ref]
         text(label, x + TP_LABEL_DX, y, pcbnew.B_SilkS, 0.6, True)
-    text("panicor v0.6", 68.2, 43.0, pcbnew.B_SilkS, 0.5, True)
 
 
 def build(outer_pours=True, dsn=False):
@@ -215,14 +215,17 @@ def build(outer_pours=True, dsn=False):
         pin_names = {num: name for (num, name, _), *_ in gen_sch.SYMBOLS[p["symbol"]]["pins"]}
         for pad in fp.Pads():
             num = pad.GetNumber()
-            if num == "":
-                continue  # mechanical holes / paste apertures
+            if num == "" or num not in pin_names:
+                continue  # mechanical holes, paste apertures, mounting pads (J2 "MP"): no net
             n = p["pins"].get(num)
             if n == MESH_NET and dsn:
                 n = f"{MESH_NET}_{num}"  # both ends of the mesh line: nothing for the router
             # Unused pins get the same per-pin net names as KiCad's schematic netlist.
-            pad.SetNet(net(n) if n else net(f"unconnected-({p['ref']}-{pin_names[num]}-Pad{num})"))
+            # (KiCad escapes "/" in net names as "{slash}").
+            pin = pin_names[num].replace("/", "{slash}")
+            pad.SetNet(net(n) if n else net(f"unconnected-({p['ref']}-{pin}-Pad{num})"))
         fp.GetField(pcbnew.FIELD_T_DESCRIPTION).SetText(gen_sch.SYMBOLS[p["symbol"]]["desc"])
+        fp.GetField(pcbnew.FIELD_T_DATASHEET).SetText("")   # as in the schematic (parity)
         for key in ("lcsc", "mpn"):
             if p[key]:
                 fp.SetField(key.upper(), p[key])
