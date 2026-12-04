@@ -10,3 +10,11 @@ secure_services:
         type: custom
         function: panicor_tee_ik_certify
         args: 3
+      - id: 212
+        type: custom
+        function: panicor_tee_init
+        args: 0
+      - id: 213
+        type: custom
+        function: panicor_tee_bod_test
+        args: 0

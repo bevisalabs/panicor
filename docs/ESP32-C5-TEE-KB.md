@@ -221,12 +221,29 @@ flashed with `esptool --before no-reset`.
   35 s dry-run armed. Remaining flash-resident handlers: TG0 watchdog (only on a watchdog
   timeout), MSPI error interrupt (`MSPI_ISR_FLAGS`, ESP-IDF).
 
-## 9c. Brownout under the TEE
+## 9c. Brownout under the TEE (solved 2026-12-04)
 
-- The brownout interrupt belongs to the TEE (`esp_tee/subproject/main/common/brownout.c`):
-  it resets the chip (`esp_rom_software_reset_system`). The app's brownout handling (panicor
-  C35 "brownout sleep", release builds) does not run next to the TEE — to be redesigned
-  before a TEE release (a custom TEE service or a TEE-side handler).
+- The TEE owns the brownout detector: the app's `esp_brownout_init` is skipped
+  (`esp_system/startup_funcs.c`), the TEE configures it (`esp_tee/.../common/brownout.c`)
+  with the app's `CONFIG_ESP_BROWNOUT_DET_LVL`. Interrupt mode is forced by
+  `SPI_FLASH_BROWNOUT_RESET_XMC` (the C5HF4's embedded flash is XMC); the TEE's handler
+  resets the chip but **skips the XMC flash reset** ("TODO" in ESP-IDF) that the app-side
+  handler sends to stop a running erase/program.
+- **WORKAROUND in panicor** (replace when ESP-IDF implements the TODO): `panicor_tee`
+  replaces the TEE's handler (`esp_tee_intr_register` on `ETS_LP_RTC_TIMER_INTR_SOURCE`, one
+  handler per source) with its own IRAM handler: `bootloader_flash_reset_chip()`, reset
+  reason hint `ESP_RST_BROWNOUT` (RTC_RESET_CAUSE_REG, layout of esp_system's
+  reset_reason.c), `esp_rom_software_reset_system()`. Installed by service
+  `panicor_tee_init`, which the app calls first in `app_main`.
+- Tested (self-test, `CONFIG_PANICOR_TEE_SELFTEST`, now in `components/panicor_tee/Kconfig`
+  because the TEE build only reads its own components' Kconfig files): the handler resets
+  (`RTC_SW_HPSYS`), the app then reports reset reason 9 (brownout, also in the host log), the
+  flash works afterwards. A real undervoltage cannot be produced on the devkit (level 2 =
+  3.27 V does not trigger at its 3.3 V supply).
+- The app's brownout sleep (C35) cannot run next to the TEE (`PANICOR_BROWNOUT_SLEEP` depends
+  on `!SECURE_ENABLE_TEE`); it brought nothing on the C5 anyway (hardware-tests.md).
+- Also seen: the first start after writing flash with esptool ends in one `RTC_WDT_SYS` reset
+  (before "Starting TEE"); the next start is normal. Not investigated.
 
 ## 10. Security assessment for panicor
 

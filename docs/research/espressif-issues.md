@@ -46,6 +46,11 @@ pass-through interrupt does not re-fire for filtered lines.
 - `esp_intr_dump()` reads TEE-owned interrupt registers from the REE → system reset.
 - Nested interrupt-management calls (e.g. `esp_intr_disable` from an REE ISR) during a running
   service return -1 silently (`_svc_call_reject`); drivers ignore the return value.
+- ESP-TEE's brownout handler (`esp_tee/subproject/main/common/brownout.c`) skips the XMC
+  flash reset ("TODO: Support for resetting the flash during brownout") although
+  `SPI_FLASH_BROWNOUT_RESET_XMC` forces interrupt mode for exactly that; a brownout during
+  an erase/program leaves the flash mid-operation. The TEE also has no hook for custom
+  components at start-up (we re-register the handler from a custom service).
 - ECDSA with an eFuse key (`MBEDTLS_HARDWARE_ECDSA_SIGN`) in the REE retries forever under
   ESP-TEE on the C5 (the Key Manager is TEE-owned); it should fail with an error instead of
   `do { … } while (!result)`.

@@ -7,11 +7,20 @@
 #include "esp_tee.h"
 #include "secure_service_num.h"
 
+esp_err_t panicor_tee_init(void)
+{
+    return (esp_err_t)esp_tee_service_call(1, SS_PANICOR_TEE_INIT);
+}
+
+esp_err_t panicor_tee_bod_test(void)
+{
+    return (esp_err_t)esp_tee_service_call(1, SS_PANICOR_TEE_BOD_TEST);
+}
+
 esp_err_t panicor_tee_ik_pubkey(uint8_t pub[PANICOR_TEE_PUB_LEN])
 {
-    /* Like ESP-IDF's own secure storage calls: scheduler and non-IRAM interrupts off, so no
-     * other TEE call can start while this one runs (TEE calls are serialised; seen as a hang
-     * from the link task otherwise). */
+    /* The normal call (app-side mutex). Not the …_with_noniram_intr_disabled variant: it
+     * bypasses that mutex and can enter the TEE while another task's call is in it. */
     return (esp_err_t)esp_tee_service_call(2, SS_PANICOR_TEE_IK_PUBKEY, pub);
 }
 
@@ -21,6 +30,16 @@ esp_err_t panicor_tee_ik_certify(const uint8_t *tbs, size_t len, uint8_t sig[PAN
 }
 
 #else
+
+esp_err_t panicor_tee_init(void)
+{
+    return ESP_OK;
+}
+
+esp_err_t panicor_tee_bod_test(void)
+{
+    return ESP_ERR_NOT_SUPPORTED;
+}
 
 esp_err_t panicor_tee_ik_pubkey(uint8_t pub[PANICOR_TEE_PUB_LEN])
 {

@@ -14,6 +14,7 @@
 #endif
 #include "hostlog.h"
 #if CONFIG_PANICOR_HARDEN_EFUSES || CONFIG_BOOTLOADER_RECOVERY_ENABLE
+#include "panicor_tee.h"
 #include "secfuse.h"
 #endif
 #include "esp_system.h"
@@ -178,6 +179,10 @@ static void IRAM_ATTR on_brownout(void)
 
 void app_main(void)
 {
+#if CONFIG_SECURE_ENABLE_TEE
+    /* First: panicor's TEE brownout handler, before anything writes flash (PLAN.md C46). */
+    ESP_ERROR_CHECK(panicor_tee_init());
+#endif
     hostlog_init(); /* first: every later log line also goes to the host (PLAN.md C31) */
 #if CONFIG_PANICOR_BROWNOUT_SLEEP
     if (esp_reset_reason() == ESP_RST_DEEPSLEEP) {

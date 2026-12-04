@@ -97,15 +97,6 @@ menu "panicor"
             PLAN.md C45, locked development profile: burns DIS_USB_JTAG and DIS_PAD_JTAG.
             No re-enabling (user decision 2026-12-04).
 
-    config PANICOR_TEE_SELFTEST
-        bool "Self-test of the TEE certify policy at start-up (development)"
-        depends on SECURE_ENABLE_TEE
-        default n
-        help
-            PLAN.md C46: the TEE must refuse certificates for foreign keys and pointers into
-            TEE memory, and certify the stored epoch and identity certificates. Logs
-            PASS/FAIL lines at every start.
-
     config PANICOR_TAMPER_MESH
         bool "Check the PCB tamper mesh"
         default y
@@ -134,6 +125,7 @@ menu "panicor"
 
     config PANICOR_BROWNOUT_SLEEP
         bool "Ride out supply dips in deep sleep"
+        depends on !SECURE_ENABLE_TEE
         default n
         help
             PLAN.md C35: a host reboot dips VBUS; the chip makes a power-on reset at low

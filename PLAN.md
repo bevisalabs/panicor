@@ -1916,6 +1916,19 @@ flowchart LR
        own IRAM-safe USB transport `usj.c`, GPIO dispatcher in IRAM. Verified: 3 rotations
        (3 new epoch keys, self-test 0 failures, no crash), firmware update over the link,
        35 s dry-run armed. Open: TEE-side brownout handling (KB 9c).
+    2b. [x] Brownout under the TEE (requested 2026-12-04; done the same day, KB 9c: own TEE
+       handler with the XMC flash reset, tested via self-test, reset reason 9). Facts: the TEE owns the brownout
+       detector (the app's esp_brownout_init is skipped); interrupt mode is forced by
+       SPI_FLASH_BROWNOUT_RESET_XMC (our C5 has XMC flash); the TEE's handler resets the chip
+       but does not send the XMC flash reset that stops a running erase/program (ESP-IDF
+       "TODO"), so a brownout during an update, NVS write or the scrub erase leaves the flash
+       mid-operation; the app's brownout sleep (C35) cannot run next to the TEE (and brought
+       nothing on the C5, hardware-tests.md). Steps: (1) WORKAROUND own TEE brownout handler
+       in `panicor_tee` (IRAM): XMC flash reset, reset-reason hint "brownout" for the app,
+       system reset; installed by a new service `panicor_tee_init` the app calls first at
+       start-up; (2) `PANICOR_BROWNOUT_SLEEP` not selectable with the TEE; (3) test with a
+       debug build whose threshold lies above the supply (level 2 = 3.27 V): the next start
+       must report the brownout reset reason; (4) report the TODO upstream (issues draft).
     7. [ ] When ESP-IDF fixes the ESP-TEE interrupt handover: remove the WORKAROUNDs
        (`firmware/main/usj.c` → ESP-IDF's usb_serial_jtag driver; SPI transfer-done disable in
        bno08x.c may stay), re-run the rotation/update/arming tests.

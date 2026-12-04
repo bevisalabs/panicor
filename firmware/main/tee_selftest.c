@@ -8,7 +8,9 @@
 
 #include <string.h>
 
+#include "esp_attr.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "keystore.h"
 #include "mbedtls/asn1.h"
 #include "panicor_tee.h"
@@ -64,6 +66,29 @@ static void positive(const char *what, store_blob_t which)
     expect(what, e, ESP_OK);
 }
 
+/* Once per power-up: run the TEE brownout handler; after the reset the app must see the
+ * brownout reason (set by the TEE handler). RTC memory survives the software reset. */
+static RTC_NOINIT_ATTR uint32_t s_bod_state;
+#define BOD_ARMED 0xB0D0A11Du
+
+static void brownout(void)
+{
+    if (s_bod_state == BOD_ARMED) {
+        s_bod_state = 0;
+        expect("TEE brownout handler: reset reason after it", esp_reset_reason() == ESP_RST_BROWNOUT ? ESP_OK : ESP_FAIL,
+               ESP_OK);
+        ESP_LOGW(TAG, "reset reason %d", (int)esp_reset_reason());
+        return;
+    }
+    if (esp_reset_reason() == ESP_RST_POWERON || esp_reset_reason() == ESP_RST_USB) {
+        ESP_LOGW(TAG, "TEE brownout handler: running it (the chip resets)");
+        s_bod_state = BOD_ARMED;
+        esp_err_t e = panicor_tee_bod_test();
+        s_bod_state = 0;
+        expect("TEE brownout handler: reset", e, ESP_OK); /* only reached when it did not reset */
+    }
+}
+
 void tee_selftest(void)
 {
     uint8_t sig[PANICOR_TEE_SIG_LEN], pub[PANICOR_TEE_PUB_LEN];
@@ -88,6 +113,7 @@ void tee_selftest(void)
     expect("public key into TEE memory", panicor_tee_ik_pubkey((uint8_t *)0x40801000), ESP_ERR_INVALID_ARG);
     positive("epoch certificate (TEE epoch key)", STORE_EK_CERT);
     positive("identity certificate (device key itself)", STORE_CERT);
+    brownout();
     ESP_LOGW(TAG, "done: %d failure(s)", s_fail);
 }
 

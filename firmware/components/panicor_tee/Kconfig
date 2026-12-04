@@ -1,0 +1,15 @@
+# In this component (not main/) so the TEE build sees it too: the TEE configuration only
+# includes the Kconfig files of the components it builds.
+menu "panicor TEE"
+    depends on SECURE_ENABLE_TEE
+
+    config PANICOR_TEE_SELFTEST
+        bool "Self-test of the TEE services at start-up (development)"
+        default n
+        help
+            PLAN.md C46: the TEE must refuse certificates for foreign keys and pointers into
+            TEE memory, certify the stored epoch and identity certificates, and its brownout
+            handler must reset with the brownout reason (run once per power-up / USB reset).
+            Logs PASS/FAIL lines. Never in release builds: it adds a service that resets the
+            chip.
+endmenu

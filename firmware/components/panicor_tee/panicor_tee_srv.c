@@ -12,6 +12,15 @@
 #include "hal/ecdsa_hal.h"
 #include "hal/ecdsa_ll.h"
 #include "hal/ecdsa_types.h"
+#include "bootloader_flash.h"
+#include "esp32c5/rom/rtc.h"
+#include "esp_attr.h"
+#include "esp_rom_sys.h"
+#include "esp_system.h"
+#include "esp_tee_intr.h"
+#include "hal/brownout_ll.h"
+#include "sdkconfig.h"
+#include "soc/interrupts.h"
 #include "mbedtls/platform_util.h"
 #include "panicor_tee.h"
 #include "pc_tbs.h"
@@ -186,3 +195,45 @@ esp_err_t _ss_panicor_tee_ik_certify(const uint8_t *tbs, size_t len, uint8_t *si
     return ESP_OK;
 }
 
+
+/* ---- Brownout (PLAN.md C46 step 2b) ---------------------------------------------------
+ * WORKAROUND — replace when ESP-TEE's own brownout handler (esp_tee/.../common/brownout.c)
+ * implements its "TODO: resetting the flash during brownout". ESP-IDF's app-side handler
+ * sends the XMC flash a reset when the supply drops, so a running erase/program stops
+ * instead of continuing at low voltage; the TEE owns the brownout interrupt and skips that.
+ * Everything here runs from TEE IRAM (the flash is being reset). */
+static void IRAM_ATTR brownout_isr(void *arg)
+{
+    (void)arg;
+    brownout_ll_intr_clear();
+    bootloader_flash_reset_chip(); /* stops a running erase/program; harmless when idle */
+    /* Reset-reason hint for the app (layout of esp_system's reset_reason.c: value in both
+     * half-words, MSB set), so the host log shows the brownout. */
+    uint32_t hint = (uint32_t)ESP_RST_BROWNOUT;
+    REG_WRITE(RTC_RESET_CAUSE_REG, hint | (hint << 16) | 0x80000000u);
+    esp_rom_software_reset_system();
+    for (;;) {
+    }
+}
+
+esp_err_t _ss_panicor_tee_init(void)
+{
+    static bool done;
+    if (!done) {
+        /* replaces the TEE's handler for the same source (one handler per source) */
+        vector_desc_t vd = {.source = ETS_LP_RTC_TIMER_INTR_SOURCE, .isr = brownout_isr, .arg = NULL, .next = NULL};
+        esp_tee_intr_register(&vd);
+        done = true;
+    }
+    return ESP_OK;
+}
+
+/* Self-test only (CONFIG_PANICOR_TEE_SELFTEST): runs the brownout handler as if the detector
+ * had fired (flash reset, reason hint, reset). Elsewhere refused. */
+esp_err_t _ss_panicor_tee_bod_test(void)
+{
+#if CONFIG_PANICOR_TEE_SELFTEST
+    brownout_isr(NULL);
+#endif
+    return ESP_ERR_NOT_SUPPORTED;
+}
