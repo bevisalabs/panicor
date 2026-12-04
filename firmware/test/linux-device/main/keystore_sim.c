@@ -111,7 +111,7 @@ static esp_err_t derive_public(uint8_t pub[KS_PUBKEY_LEN])
     return st == PSA_SUCCESS && n == KS_PUBKEY_LEN ? ESP_OK : ESP_FAIL;
 }
 
-esp_err_t ks_sign_hash(const uint8_t hash[32], uint8_t sig[PC_P256_SIG_LEN])
+static esp_err_t sign_hash(const uint8_t hash[32], uint8_t sig[PC_P256_SIG_LEN])
 {
     mbedtls_svc_key_id_t id = MBEDTLS_SVC_KEY_ID_INIT;
     ESP_RETURN_ON_ERROR(load(&id), TAG, "no key");
@@ -119,6 +119,13 @@ esp_err_t ks_sign_hash(const uint8_t hash[32], uint8_t sig[PC_P256_SIG_LEN])
     psa_status_t st = psa_sign_hash(id, PSA_ALG_ECDSA(PSA_ALG_SHA_256), hash, 32, sig, PC_P256_SIG_LEN, &n);
     psa_destroy_key(id);
     return st == PSA_SUCCESS && n == PC_P256_SIG_LEN ? ESP_OK : ESP_FAIL;
+}
+
+esp_err_t ks_certify(const uint8_t *tbs, size_t len, uint8_t sig[PC_P256_SIG_LEN])
+{
+    uint8_t hash[32];
+    ESP_RETURN_ON_ERROR(pc_sha256(tbs, len, hash), TAG, "hash");
+    return sign_hash(hash, sig);
 }
 
 esp_err_t ks_public_key(uint8_t pub[KS_PUBKEY_LEN])

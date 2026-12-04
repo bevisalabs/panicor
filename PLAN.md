@@ -1891,10 +1891,17 @@ flowchart LR
        the TEE: step 2 must route the device key (export, sign) through a TEE service — which
        is the shielding wanted anyway. Until then the devkit is not enrolled (reflash the
        non-TEE build to get it back).
-    2. [ ] EK in the TEE: generated per epoch in secure storage, TLS signs through it; the
+    2. [ ] (in progress 2026-12-04) EK in the TEE: generated per epoch in secure storage, TLS signs through it; the
        epoch-key challenge answered through it. IK: stays in the eFuse ECDSA block, used only
        through a custom TEE service (public key export, sign) — the app cannot drive the
        ECDSA peripheral with it under the TEE (seen on hardware).
+       Done so far: component `panicor_tee` (services 210 IK public key, 211 IK certify:
+       only a P-256/ecdsa-with-SHA256 TBSCertificate whose subject key is IK or the TEE's EK;
+       DER walk `pc_tbs.c` host-tested), `keystore_tee.c`, `ks_sign_hash` replaced by
+       `ks_certify` in all backends, EK in the TEE's secure storage (`epoch.c`), SPI1 flash
+       isolation, TEE logging off. On the devkit: the IK service works (public key, GENKEY);
+       blocked by a hang of TEE calls while the BNO085 GPIO interrupt is active (open; all
+       findings in docs/ESP32-C5-TEE-KB.md). Builds without the TEE unchanged (interop 52/52).
     3. [ ] Attestation: a protocol message (session mode, version bump) with the TEE token;
        the host checks the firmware hashes against what it installed.
     4. [ ] TEE updates: an extension of the update mode (new stage/messages, existing vectors

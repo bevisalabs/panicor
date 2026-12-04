@@ -1,3 +1,4 @@
+#define _GNU_SOURCE /* memmem */
 /* Host-run unit tests for panicor_core and the portable part of bno08x.
  * Build and run: make -C firmware/components/panicor_core/test */
 #include <math.h>
@@ -12,6 +13,8 @@
 #include "pc_mesh.h"
 #include "pc_security.h"
 #include "pc_harden.h"
+#include "pc_tbs.h"
+#include "tbs_vectors.h"
 #include "pc_version.h"
 
 #ifndef VECTORS_PATH
@@ -1095,6 +1098,39 @@ static void test_harden_c45(void)
     CHECK(pc_harden_plan_empty(&p));
 }
 
+/* C46: the TEE signs with IK only for the subject key it expects */
+static void test_tbs(void)
+{
+    uint8_t pub[PC_TBS_PUB_LEN];
+    CHECK(pc_tbs_subject_p256(TBS_EK, sizeof(TBS_EK), pub));
+    CHECK(memcmp(pub, TBS_EK_POINT, sizeof(pub)) == 0);
+    CHECK(!pc_tbs_subject_p256(TBS_SHA384, sizeof(TBS_SHA384), pub));         /* other signature algorithm */
+    CHECK(!pc_tbs_subject_p256(TBS_P384_SUBJECT, sizeof(TBS_P384_SUBJECT), pub)); /* not a P-256 key */
+    CHECK(!pc_tbs_subject_p256(TBS_EK, sizeof(TBS_EK) - 1, pub));              /* truncated */
+    CHECK(!pc_tbs_subject_p256(NULL, 0, pub));
+    uint8_t longer[sizeof(TBS_EK) + 1];
+    memcpy(longer, TBS_EK, sizeof(TBS_EK));
+    longer[sizeof(TBS_EK)] = 0;
+    CHECK(!pc_tbs_subject_p256(longer, sizeof(longer), pub)); /* trailing bytes */
+    /* every single-byte change of the header bytes and lengths: never a read past the
+     * buffer (ASan); a change in the subject key's point gives another point */
+    uint8_t m[sizeof(TBS_EK)];
+    for (size_t i = 0; i < sizeof(m); i++) {
+        for (unsigned bit = 0; bit < 8; bit++) {
+            memcpy(m, TBS_EK, sizeof(m));
+            m[i] ^= (uint8_t)(1u << bit);
+            (void)pc_tbs_subject_p256(m, sizeof(m), pub);
+        }
+    }
+    const uint8_t *at = memmem(TBS_EK, sizeof(TBS_EK), TBS_EK_POINT, sizeof(TBS_EK_POINT));
+    CHECK(at != NULL);
+    if (at != NULL) {
+        memcpy(m, TBS_EK, sizeof(m));
+        m[(size_t)(at - TBS_EK) + 10] ^= 1;
+        CHECK(pc_tbs_subject_p256(m, sizeof(m), pub) && memcmp(pub, TBS_EK_POINT, sizeof(pub)) != 0);
+    }
+}
+
 static void test_fw_build(void)
 {
     CHECK(pc_fw_build("1.0.0+412.g6123263", 32) == 412);
@@ -1132,6 +1168,7 @@ int main(void)
     test_security_flags();
     test_harden();
     test_harden_c45();
+    test_tbs();
     test_fw_build();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

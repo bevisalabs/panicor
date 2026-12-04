@@ -79,7 +79,7 @@ static esp_err_t open_key(mbedtls_svc_key_id_t *id)
     return ESP_OK;
 }
 
-esp_err_t ks_sign_hash(const uint8_t hash[32], uint8_t sig[PC_P256_SIG_LEN])
+static esp_err_t sign_hash(const uint8_t hash[32], uint8_t sig[PC_P256_SIG_LEN])
 {
     mbedtls_svc_key_id_t id = MBEDTLS_SVC_KEY_ID_INIT;
     ESP_RETURN_ON_ERROR(open_key(&id), TAG, "key");
@@ -90,13 +90,20 @@ esp_err_t ks_sign_hash(const uint8_t hash[32], uint8_t sig[PC_P256_SIG_LEN])
     return ESP_OK;
 }
 
+esp_err_t ks_certify(const uint8_t *tbs, size_t len, uint8_t sig[PC_P256_SIG_LEN])
+{
+    uint8_t hash[32];
+    ESP_RETURN_ON_ERROR(pc_sha256(tbs, len, hash), TAG, "hash");
+    return sign_hash(hash, sig);
+}
+
 /* A fresh signature by the eFuse key verifies with `pub`. */
 static esp_err_t signs_for(const uint8_t pub[KS_PUBKEY_LEN])
 {
     uint8_t challenge[32], hash[32], sig[PC_P256_SIG_LEN];
     ESP_RETURN_ON_ERROR(rng_fill(challenge, sizeof(challenge)), TAG, "random");
     ESP_RETURN_ON_ERROR(pc_sha256(challenge, sizeof(challenge), hash), TAG, "hash");
-    ESP_RETURN_ON_ERROR(ks_sign_hash(hash, sig), TAG, "sign");
+    ESP_RETURN_ON_ERROR(sign_hash(hash, sig), TAG, "sign");
     return pc_p256_verify(pub, hash, sig);
 }
 

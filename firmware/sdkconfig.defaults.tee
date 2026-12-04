@@ -7,4 +7,17 @@ CONFIG_SECURE_ENABLE_TEE=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions-tee.csv"
 CONFIG_SECURE_TEE_SEC_STG_MODE_DEVELOPMENT=y
 CONFIG_SECURE_TEE_ATTESTATION=y
-CONFIG_SECURE_TEE_DEBUG_MODE=y
+# The TEE writes its log lines to the USB-Serial-JTAG port as well, i.e. into the panicor link
+# stream (the host saw "bad link magic 0x4520" = "E "): TEE logging off.
+# CONFIG_SECURE_TEE_DEBUG_MODE is not set
+# The TEE's flash partitions (TEE images, update data, secure storage) are closed to the app
+# also over SPI1 (physical addresses): flash access of the app goes through the TEE
+# (slower; ESP-IDF's default leaves the secure storage writable for the app).
+CONFIG_SECURE_TEE_EXT_FLASH_MEMPROT_SPI1=y
+# The app cannot drive the ECDSA peripheral next to the TEE (seen on the devkit): signature
+# checks in software. IK signs in the TEE, the epoch key in the TEE's secure storage.
+# CONFIG_MBEDTLS_HARDWARE_ECDSA_VERIFY is not set
+# panicor's IK service (ECDSA HAL, a 1 KB copy of the certificate to sign) needs more TEE
+# RAM than the defaults (IRAM 32 KB, DRAM 20 KB).
+CONFIG_SECURE_TEE_IRAM_SIZE=0x9000
+CONFIG_SECURE_TEE_DRAM_SIZE=0x7000

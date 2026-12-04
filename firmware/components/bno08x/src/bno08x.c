@@ -149,7 +149,10 @@ esp_err_t bno08x_create(const bno08x_pins_t *p, bno08x_t **out)
 #endif
     };
     ESP_RETURN_ON_ERROR(gpio_config(&in), TAG, "gpio intn");
-    esp_err_t err = gpio_install_isr_service(0);
+    /* The GPIO interrupt dispatcher in IRAM: with ESP-TEE an interrupt whose dispatcher lies in
+     * flash, arriving while a TEE call runs, hangs that call (seen on the C5, PLAN.md C46,
+     * docs/ESP32-C5-TEE-KB.md). intn_isr is IRAM_ATTR too. Harmless without the TEE. */
+    esp_err_t err = gpio_install_isr_service(ESP_INTR_FLAG_IRAM);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
         return err;
     }

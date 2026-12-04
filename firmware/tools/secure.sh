@@ -73,6 +73,16 @@ check_port() {
     [ "$s" = "$PANICOR_SERIAL" ] || { echo "the dongle at $PANICOR_PORT has serial '$s', expected $PANICOR_SERIAL"; exit 1; }
 }
 
+# After a chip reset the USB-Serial-JTAG port re-enumerates: wait until it is back (and stable).
+wait_port() {
+    sleep 1
+    for _ in $(seq 30); do
+        [ -e "$PANICOR_PORT" ] && { sleep 1; [ -e "$PANICOR_PORT" ] && return 0; }
+        sleep 1
+    done
+    echo "$PANICOR_PORT did not come back"; exit 1
+}
+
 # Read-only summary into $state/efuse-<tag>.txt; espefuse leaves the chip in the ROM download
 # mode, so it is started into the app afterwards.
 efuse_summary() { # $1 = tag
@@ -80,6 +90,7 @@ efuse_summary() { # $1 = tag
     local out="$state/efuse-$1.txt"
     espefuse --port "$PANICOR_PORT" summary >"$out" 2>&1 || { cat "$out"; exit 1; }
     esptool --port "$PANICOR_PORT" --after hard-reset run >/dev/null 2>&1 || true
+    wait_port
     grep -E "KEY_PURPOSE_[0-5] |SECURE_BOOT_EN|SPI_BOOT_CRYPT_CNT|SECURE_VERSION|DIS_DOWNLOAD_MODE|ENABLE_SECURITY_DOWNLOAD|DIS_PAD_JTAG|DIS_USB_JTAG|SOFT_DIS_JTAG|WR_DIS |RD_DIS " "$out" || true
     echo "(full summary: $out)"
 }

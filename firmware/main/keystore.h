@@ -5,6 +5,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "esp_err.h"
@@ -31,5 +32,7 @@ esp_err_t ks_generate(uint8_t pub[KS_PUBKEY_LEN]);
 /* The public key (eFuse backend: exported by the ECDSA peripheral). */
 esp_err_t ks_public_key(uint8_t pub[KS_PUBKEY_LEN]);
 
-/* ECDSA P-256 signature over a SHA-256 hash by IK: raw r || s. */
-esp_err_t ks_sign_hash(const uint8_t hash[32], uint8_t sig[PC_P256_SIG_LEN]);
+/* IK's ECDSA P-256 signature (raw r || s) over SHA-256 of a TBSCertificate. IK signs nothing
+ * else. With ESP-TEE (keystore_tee.c) the TEE signs only a certificate for IK itself or for
+ * the epoch key in its secure storage (PLAN.md C46). */
+esp_err_t ks_certify(const uint8_t *tbs, size_t len, uint8_t sig[PC_P256_SIG_LEN]);

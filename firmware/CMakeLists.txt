@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.16)
 # esp_tee and the REE side of its secure storage: their Kconfig must be visible for the TEE
 # profile (PLAN.md C46); without SECURE_ENABLE_TEE they add no code.
 set(EXTRA_COMPONENT_DIRS "$ENV{IDF_PATH}/components/esp_tee/subproject/components/tee_sec_storage")
-set(COMPONENTS main esp_tee tee_sec_storage)
+set(COMPONENTS main esp_tee tee_sec_storage panicor_tee)
 
 # Image version (esp_app_desc_t.version, PLAN.md C44): "<major>.<minor>.<patch>+<build>.g<commit>"
 # with <build> = commits on this branch, which only grows; the dongle and the host refuse an
@@ -25,5 +25,7 @@ if(panicor_dirty)
     set(PROJECT_VER "${PROJECT_VER}-dirty")
 endif()
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+# panicor's TEE services (PLAN.md C46), registered before project()
+include(${CMAKE_CURRENT_LIST_DIR}/components/panicor_tee/tee_project.cmake)
 project(panicor)
 include(${CMAKE_CURRENT_LIST_DIR}/idf-pin.cmake)
