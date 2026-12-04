@@ -1847,6 +1847,10 @@ flowchart LR
        token. 4. PMP/IDRAM split, memory protection, hardware stack guard and stack protector
        on in every build; input hysteresis per pin in software (no `HYS_EN_PAD` eFuse).
        5. `sdkconfig.defaults.rev12` builds; tests wait for v1.2 boards.
+  - Decided 2026-12-04 (user): the second devkit gets the full locked profile (fast wake off,
+    USB JTAG off, secure download mode), but only after the update path handles TEE images
+    (C46 step 4): a locked board can be updated only over the link, so that path must be
+    final first. Until then nothing of C45 is burnt.
 
 - [ ] C46. **ESP-TEE: keys and attestation in the trusted execution environment** (requested
   2026-12-04, after C45)
@@ -1875,6 +1879,8 @@ flowchart LR
        the host checks the firmware hashes against what it installed.
     4. [ ] TEE updates: an extension of the update mode (new stage/messages, existing vectors
        unchanged), signed TEE images, rollback, never older (as C44).
+    6. [ ] Then (C45 decision): burn the locked profile on the second devkit, test updates
+       of app, bootloader and TEE over the link on the locked board.
     5. [ ] Release: the HMAC_UP key block (generated on the chip in the key stage, never on the
        host), `prepare` and c5-release.md; tests on the second devkit (development mode first,
        nothing burnt), then on a v1.2 board.
