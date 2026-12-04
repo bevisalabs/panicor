@@ -18,6 +18,10 @@ step in `PLAN.md`.
   write-protecting DIS_ICACHE (as ESP-IDF's release switch does) froze its whole WR_DIS group,
   POWERGLITCH_EN included. List every member of a write-protection group before burning it;
   `panicor-provision prepare` / the release flow should burn the wanted glitch settings before.
+- **Reset reasons are not visible to the host** (2026-12-04, parked by the user: no STATUS
+  change for now): extra boots (host reboot dips, watchdog) show only as a higher boot count;
+  the reason is on the UART console only (docs/hardware-tests.md, C5 warm reboots). Idea: the
+  last 8 reset reasons next to `recent_boots` in STATUS, informative only (never accepts boots).
 - **After DIS_DOWNLOAD_MODE an esptool connect stops the chip in the ROM until a reset**
   (2026-11-30, H2): document for users; never run esptool against a release dongle.
 - **ESP32-C5 will most probably replace the H2** (noted 2026-11-29, user): it has features we
