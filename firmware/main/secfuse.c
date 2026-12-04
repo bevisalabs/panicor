@@ -85,8 +85,6 @@ void secfuse_view(pc_harden_view_t *v)
     v->secure_download = esp_efuse_read_field_bit(ESP_EFUSE_ENABLE_SECURITY_DOWNLOAD);
     v->usb_jtag_off = esp_efuse_read_field_bit(ESP_EFUSE_DIS_USB_JTAG);
     v->pad_jtag_off = esp_efuse_read_field_bit(ESP_EFUSE_DIS_PAD_JTAG);
-    v->soft_jtag_bits = (uint8_t)__builtin_popcount(field(ESP_EFUSE_SOFT_DIS_JTAG));
-    v->jtag_hmac_key = esp_efuse_find_purpose(ESP_EFUSE_KEY_PURPOSE_HMAC_DOWN_JTAG, NULL);
 #endif
 }
 
@@ -192,8 +190,8 @@ static pc_harden_policy_t policy(void)
 #ifdef CONFIG_PANICOR_HARDEN_SECURE_DOWNLOAD
     p.secure_download = true;
 #endif
-#ifdef CONFIG_PANICOR_HARDEN_JTAG_SOFT_OFF
-    p.jtag_soft_off = true;
+#ifdef CONFIG_PANICOR_HARDEN_JTAG_OFF
+    p.jtag_off = true;
 #endif
     return p;
 }
@@ -312,9 +310,9 @@ static void c45(const pc_harden_plan_t *p)
         err = esp_efuse_write_field_bit(ESP_EFUSE_DIS_USB_JTAG);
         ESP_LOGW(TAG, "USB JTAG disabled: %s", esp_err_to_name(err));
     }
-    if (p->soft_jtag_add) {
-        err = esp_efuse_write_field_cnt(ESP_EFUSE_SOFT_DIS_JTAG, p->soft_jtag_add);
-        ESP_LOGW(TAG, "pad JTAG soft-disabled (HMAC_DOWN_JTAG re-enables it): %s", esp_err_to_name(err));
+    if (p->pad_jtag_off) {
+        err = esp_efuse_write_field_bit(ESP_EFUSE_DIS_PAD_JTAG);
+        ESP_LOGW(TAG, "pad JTAG disabled: %s", esp_err_to_name(err));
     }
     if (p->secure_download) {
         /* last: from here on esptool can only write flash */

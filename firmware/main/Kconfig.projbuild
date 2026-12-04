@@ -89,14 +89,13 @@ menu "panicor"
             (esptool --encrypt) are gone for good: such a board is then updated only through
             the dongle's own update path.
 
-    config PANICOR_HARDEN_JTAG_SOFT_OFF
-        bool "USB JTAG off, pad JTAG soft-disabled (re-enable with HMAC_DOWN_JTAG)"
+    config PANICOR_HARDEN_JTAG_OFF
+        bool "USB and pad JTAG off for good"
         depends on PANICOR_HARDEN_EFUSES
         default n
         help
-            PLAN.md C45, locked development profile. Burns DIS_USB_JTAG; burns SOFT_DIS_JTAG
-            only when a key block with purpose HMAC_DOWN_JTAG exists (otherwise pad JTAG
-            would be off for good).
+            PLAN.md C45, locked development profile: burns DIS_USB_JTAG and DIS_PAD_JTAG.
+            No re-enabling (user decision 2026-12-04).
 
     config PANICOR_TAMPER_MESH
         bool "Check the PCB tamper mesh"

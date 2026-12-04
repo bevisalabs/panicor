@@ -1822,9 +1822,7 @@ flowchart LR
        `UART_PRINT_CONTROL` — in `prepare` or the first boot; development keeps them.
     3. [ ] Development profile "locked": secure download mode (`ENABLE_SECURITY_DOWNLOAD`)
        instead of the open ROM download mode — check first that encrypted development flashing
-       and our test steps still work with it; JTAG soft-disabled with an HMAC key
-       (`SOFT_DIS_JTAG` + `HMAC_DOWN_JTAG` key block, re-enable only with the key, kept with the
-       signing keys); flash encryption stays in development mode; ROM messages stay on.
+       and our test steps still work with it; JTAG off for good; flash encryption stays in development mode; ROM messages stay on.
     4. [x] Memory protection: check that PMP / IDRAM split and the other ESP-IDF protections
        are on in all builds; evaluate `HYS_EN_PAD` (pad input hysteresis, glitch robustness).
     5. [ ] Chip v1.2: a development configuration with the minimum revision v1.2 (same images
@@ -1839,12 +1837,13 @@ flowchart LR
     1. the C5 ROM has fast wake (`ESP_ROM_SUPPORT_SECURE_BOOT_FAST_WAKEUP`); ESP-IDF never
        burns the bit; `PANICOR_HARDEN_NO_FAST_WAKE` (default y; off in harden-devkit until the
        user's go). 2. `PANICOR_HARDEN_ROM_PRINT_OFF` in the release defaults. 3. profile
-       `sdkconfig.defaults.locked` (`PANICOR_HARDEN_SECURE_DOWNLOAD`, `_JTAG_SOFT_OFF`); ESP-IDF
+       `sdkconfig.defaults.locked` (`PANICOR_HARDEN_SECURE_DOWNLOAD`, `_JTAG_OFF`); ESP-IDF
        burns these only at the first secure boot, so the firmware does it for boards secured
        before. Found: secure download mode also blocks encrypted writes (`esptool --encrypt`),
-       so a locked board is updated only over the link. Open: the HMAC_DOWN_JTAG key (host-
-       generated, kept with the signing keys) and a link message carrying the JTAG unlock
-       token. 4. PMP/IDRAM split, memory protection, hardware stack guard and stack protector
+       so a locked board is updated only over the link. JTAG: off for good, no
+       re-enabling (user, 2026-12-04; an HMAC unlock token is a fixed secret outside the chip,
+       a CA signature around it adds nothing, and its key block is needed by the TEE).
+       4. PMP/IDRAM split, memory protection, hardware stack guard and stack protector
        on in every build; input hysteresis per pin in software (no `HYS_EN_PAD` eFuse).
        5. `sdkconfig.defaults.rev12` builds; tests wait for v1.2 boards.
   - Decided 2026-12-04 (user): the second devkit gets the full locked profile (fast wake off,

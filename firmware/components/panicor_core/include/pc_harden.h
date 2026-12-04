@@ -22,9 +22,9 @@
  * - Secure download mode (locked development profile): when ROM download mode is still fully
  *   open, switch it to the secure mode (flash writes only: no reading flash, RAM, registers or
  *   eFuses, no stub, no encrypted writes).
- * - JTAG (locked development profile): USB JTAG off for good; pad JTAG soft-disabled only
- *   when an HMAC_DOWN_JTAG key is in eFuse (it re-enables JTAG with a token from that key);
- *   without the key soft-disabling would be permanent, so it is left to the release flow.
+ * - JTAG (locked development profile): USB and pad JTAG off for good (user decision
+ *   2026-12-04: no re-enabling; an HMAC_DOWN_JTAG unlock would also take the key block the
+ *   TEE needs).
  */
 #pragma once
 
@@ -60,9 +60,7 @@ typedef struct {
     bool download_off;        /* DIS_DOWNLOAD_MODE */
     bool secure_download;     /* ENABLE_SECURITY_DOWNLOAD */
     bool usb_jtag_off;        /* DIS_USB_JTAG */
-    bool pad_jtag_off;        /* DIS_PAD_JTAG (hard) */
-    uint8_t soft_jtag_bits;   /* number of SOFT_DIS_JTAG bits set, 0..3; odd = disabled */
-    bool jtag_hmac_key;       /* a key block with purpose HMAC_DOWN_JTAG exists */
+    bool pad_jtag_off;        /* DIS_PAD_JTAG */
 } pc_harden_view_t;
 
 typedef struct {
@@ -73,7 +71,7 @@ typedef struct {
     bool no_fast_wake;
     bool rom_print_off;
     bool secure_download;
-    bool jtag_soft_off;
+    bool jtag_off;
 } pc_harden_policy_t;
 
 typedef struct {
@@ -94,7 +92,7 @@ typedef struct {
     bool uart_print_off;
     bool secure_download;
     bool usb_jtag_off;
-    uint8_t soft_jtag_add; /* SOFT_DIS_JTAG bits to add (to reach 3) */
+    bool pad_jtag_off;
 } pc_harden_plan_t;
 
 void pc_harden_decide(const pc_harden_view_t *v, const pc_harden_policy_t *p, pc_harden_plan_t *out);

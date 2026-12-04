@@ -1047,7 +1047,7 @@ static void test_harden_c45(void)
     pc_harden_policy_t none = RELEASE;
     pc_harden_decide(&v, &none, &p);
     CHECK(!p.no_fast_wake && !p.usb_rom_print_off && !p.uart_print_off && !p.secure_download && !p.usb_jtag_off &&
-          p.soft_jtag_add == 0);
+          !p.pad_jtag_off);
 
     /* release: fast wake off, ROM messages off; download mode is off already (bootloader) */
     pc_harden_policy_t rel = RELEASE;
@@ -1070,7 +1070,7 @@ static void test_harden_c45(void)
 
     /* locked development: secure download only while download mode is fully open */
     pc_harden_policy_t lock = RELEASE;
-    lock.no_fast_wake = lock.secure_download = lock.jtag_soft_off = true;
+    lock.no_fast_wake = lock.secure_download = lock.jtag_off = true;
     pc_harden_view_t d = fresh_c5();
     d.fast_wake_supported = true;
     pc_harden_decide(&d, &lock, &p);
@@ -1079,22 +1079,14 @@ static void test_harden_c45(void)
     pc_harden_decide(&d, &lock, &p);
     CHECK(!p.secure_download);
 
-    /* JTAG: USB JTAG off; pad JTAG soft-disabled only with the HMAC key, to an odd count */
-    CHECK(p.usb_jtag_off && p.soft_jtag_add == 0);
-    d.jtag_hmac_key = true;
-    pc_harden_decide(&d, &lock, &p);
-    CHECK(p.soft_jtag_add == 3);
-    d.soft_jtag_bits = 2; /* re-enabled by eFuse before: one more bit makes it odd */
-    pc_harden_decide(&d, &lock, &p);
-    CHECK(p.soft_jtag_add == 1);
-    d.soft_jtag_bits = 1; /* disabled already */
-    pc_harden_decide(&d, &lock, &p);
-    CHECK(p.soft_jtag_add == 0);
-    d.soft_jtag_bits = 0;
-    d.pad_jtag_off = true; /* hard-disabled: nothing to do */
+    /* JTAG: USB and pad JTAG off for good, only what is still on */
+    CHECK(p.usb_jtag_off && p.pad_jtag_off);
     d.usb_jtag_off = true;
     pc_harden_decide(&d, &lock, &p);
-    CHECK(p.soft_jtag_add == 0 && !p.usb_jtag_off);
+    CHECK(!p.usb_jtag_off && p.pad_jtag_off);
+    d.pad_jtag_off = true;
+    pc_harden_decide(&d, &lock, &p);
+    CHECK(!p.usb_jtag_off && !p.pad_jtag_off);
 
     /* without Secure Boot: never */
     d.secure_boot_en = false;
