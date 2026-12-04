@@ -41,7 +41,7 @@ fn one_message(name: &str) -> Message {
 #[test]
 fn link_vectors() {
     let v = panicor_proto::PROTOCOL_VERSION;
-    assert_eq!(v, 11);
+    assert_eq!(v, 12);
     assert_eq!(one_frame("link_hello_session"), (Kind::Hello, vec![v, 1]));
     assert_eq!(one_frame("link_hello_provision"), (Kind::Hello, vec![v, 2]));
     assert_eq!(one_frame("link_hello_ack_ok"), (Kind::HelloAck, vec![v, 1, 0]));
@@ -209,4 +209,31 @@ fn log_vector() {
     let mut d = MessageDecoder::new();
     d.push(&b);
     assert!(d.next_message().is_err());
+}
+
+#[test]
+fn attest_vectors() {
+    use panicor_proto::app::attest;
+    let nonce: [u8; 32] = core::array::from_fn(|i| 0xA0 + i as u8);
+    let req = Message::AttestRequest { nonce, offset: 400 };
+    assert_eq!(one_message("msg_attest_request"), req);
+    assert_eq!(req.encode(), vector("msg_attest_request"));
+    let chunk: Vec<u8> = (0..200u32).map(|i| (i * 7) as u8).collect();
+    let data = Message::AttestData { status: attest::OK, total: 1234, offset: 400, data: chunk.clone() };
+    assert_eq!(one_message("msg_attest_data"), data);
+    assert_eq!(data.encode(), vector("msg_attest_data"));
+    let last = Message::AttestData { status: attest::OK, total: 1234, offset: 1200, data: chunk[..34].to_vec() };
+    assert_eq!(one_message("msg_attest_data_last"), last);
+    assert_eq!(last.encode(), vector("msg_attest_data_last"));
+    let unsup = Message::AttestData { status: attest::UNSUPPORTED, total: 0, offset: 0, data: vec![] };
+    assert_eq!(one_message("msg_attest_data_unsupported"), unsup);
+    assert_eq!(unsup.encode(), vector("msg_attest_data_unsupported"));
+    // strict: reserved bytes, padding after the data
+    for (name, idx) in [("msg_attest_request", 2 + 35), ("msg_attest_data_last", 2 + 8 + 34)] {
+        let mut b = vector(name);
+        b[idx] = 1;
+        let mut d = MessageDecoder::new();
+        d.push(&b);
+        assert!(d.next_message().is_err(), "{name}");
+    }
 }

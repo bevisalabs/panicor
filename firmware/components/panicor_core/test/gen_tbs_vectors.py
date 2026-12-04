@@ -7,9 +7,12 @@ from cryptography.x509.oid import NameOID
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
-def tbs(subject_key, signer, alg=hashes.SHA256()):
-    name = x509.Name([x509.NameAttribute(NameOID.ORGANIZATION_NAME, "panicor"),
-                      x509.NameAttribute(NameOID.COMMON_NAME, "panicor epoch 0011223344556677")])
+EPOCH_NAME = x509.Name([x509.NameAttribute(NameOID.ORGANIZATION_NAME, "panicor"),
+                        x509.NameAttribute(NameOID.COMMON_NAME, "panicor epoch 0011223344556677")])
+TWO_CN = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "panicor epoch 0011223344556677"),
+                    x509.NameAttribute(NameOID.COMMON_NAME, "panicor attestation 0011223344556677")])
+
+def tbs(subject_key, signer, alg=hashes.SHA256(), name=EPOCH_NAME):
     b = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
          .public_key(subject_key.public_key()).serial_number(0x1234567890abcdef)
          .not_valid_before(datetime.datetime(2026, 1, 1)).not_valid_after(datetime.datetime(9999, 12, 31))
@@ -29,4 +32,5 @@ out += arr("TBS_EK", tbs(ek, ik))
 out += arr("TBS_EK_POINT", point)
 out += arr("TBS_SHA384", tbs(ek, ik, hashes.SHA384()))
 out += arr("TBS_P384_SUBJECT", tbs(p384, ik))
+out += arr("TBS_TWO_CN", tbs(ek, ik, name=TWO_CN))
 open("tbs_vectors.h", "w").write(out)

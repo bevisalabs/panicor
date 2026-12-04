@@ -888,6 +888,7 @@ pub fn confirm_bootloader<F: Read + Write + AsRawFd>(
     identity: &[u8; 32],
     io: Framed<F>,
     version: u32,
+    digest: Option<[u8; 32]>,
 ) -> Result<Record, String> {
     let (mut record, mut s) = open_update(dir, record_dir, identity, io)?;
     let st = query_state(&mut s)?;
@@ -900,6 +901,8 @@ pub fn confirm_bootloader<F: Read + Write + AsRawFd>(
         return Err(format!("the dongle reports bootloader {}, not {version}", st.bootloader_version));
     }
     record.bootloader_version = version;
+    // The attestation now expects this bootloader (PLAN.md C46); unknown: pinned again.
+    record.attest.bootloader = digest;
     record.store(record_dir)?;
     record.log(record_dir, &format!("bootloader {version} installed: boot {}", record.boot_count));
     Ok(record)
@@ -941,6 +944,7 @@ pub fn confirm_update<F: Read + Write + AsRawFd>(
     io: Framed<F>,
     version: &str,
     confirm_sent: bool,
+    digest: Option<[u8; 32]>,
 ) -> Result<Record, String> {
     use panicor_proto::app::update as u;
     let (mut record, mut s) = open_update(dir, record_dir, identity, io)?;
@@ -983,6 +987,8 @@ pub fn confirm_update<F: Read + Write + AsRawFd>(
     s.close();
     record.accept(&counters, chain);
     record.firmware_build = record.firmware_build.max(fw_build(version));
+    // The attestation now expects this app (PLAN.md C46); unknown: pinned again.
+    record.attest.app = digest;
     record.store(record_dir)?;
     record.log(record_dir, &format!("firmware update {version} confirmed: boot {before}->{}", record.boot_count));
     Ok(record)

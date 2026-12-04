@@ -365,6 +365,35 @@ static void test_log_message(void)
     CHECK(out[2 + 7] == PC_LOG_TEXT);
 }
 
+/* C46: attestation request and data (protocol v12) */
+static void test_attest_messages(void)
+{
+    uint8_t v[2 + PC_ATTEST_DATA_LEN + 8], out[2 + PC_ATTEST_DATA_LEN], chunk[PC_ATTEST_CHUNK];
+    for (int i = 0; i < PC_ATTEST_CHUNK; i++) {
+        chunk[i] = (uint8_t)(i * 7);
+    }
+    int n = load_vector("msg_attest_data", v, sizeof(v));
+    CHECK(n == 2 + PC_ATTEST_DATA_LEN && pc_msg_attest_data(PC_ATTEST_OK, 1234, 400, chunk, 200, out) == (size_t)n &&
+          memcmp(out, v, (size_t)n) == 0);
+    n = load_vector("msg_attest_data_last", v, sizeof(v));
+    CHECK(pc_msg_attest_data(PC_ATTEST_OK, 1234, 1200, chunk, 34, out) == (size_t)n && memcmp(out, v, (size_t)n) == 0);
+    n = load_vector("msg_attest_data_unsupported", v, sizeof(v));
+    CHECK(pc_msg_attest_data(PC_ATTEST_UNSUPPORTED, 0, 0, NULL, 0, out) == (size_t)n && memcmp(out, v, (size_t)n) == 0);
+    CHECK(pc_msg_attest_data(PC_ATTEST_OK, 1, 0, chunk, PC_ATTEST_CHUNK + 1, out) == 0);
+    CHECK(pc_msg_attest_data(PC_ATTEST_OK, 1, 0, NULL, 5, out) == 0);
+
+    pc_msg_rx_t rx;
+    pc_host_msg_t hm;
+    size_t used;
+    n = load_vector("msg_attest_request", v, sizeof(v));
+    pc_msg_rx_init(&rx);
+    CHECK(n == 2 + PC_ATTEST_REQUEST_LEN && pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_ATTEST_REQUEST);
+    CHECK(used == (size_t)n && hm.attest.offset == 400 && hm.attest.nonce[0] == 0xA0 && hm.attest.nonce[31] == 0xBF);
+    v[2 + 35] = 1; /* reserved must be 0 */
+    pc_msg_rx_init(&rx);
+    CHECK(pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_ERROR);
+}
+
 static void test_update_messages(void)
 {
     uint8_t v[2 + PC_UPDATE_DATA_LEN + 8], enc[16];
@@ -1104,6 +1133,20 @@ static void test_tbs(void)
     uint8_t pub[PC_TBS_PUB_LEN];
     CHECK(pc_tbs_subject_p256(TBS_EK, sizeof(TBS_EK), pub));
     CHECK(memcmp(pub, TBS_EK_POINT, sizeof(pub)) == 0);
+    const uint8_t *name;
+    size_t name_len;
+    CHECK(pc_tbs_subject_p256_name(TBS_EK, sizeof(TBS_EK), pub, &name, &name_len));
+    CHECK(name > TBS_EK && name + name_len <= TBS_EK + sizeof(TBS_EK) && name[0] == 0x30);
+    CHECK(pc_tbs_name_cn_starts(name, name_len, "panicor epoch "));
+    CHECK(pc_tbs_name_cn_starts(name, name_len, "panicor epoch 0011223344556677"));
+    CHECK(!pc_tbs_name_cn_starts(name, name_len, "panicor attestation "));
+    CHECK(!pc_tbs_name_cn_starts(name, name_len, "panicor epoch 00112233445566778")); /* longer than the CN */
+    CHECK(pc_tbs_name_cn_starts(name, name_len, "panicor")); /* the CN starts with it (O=panicor is no CN) */
+    CHECK(!pc_tbs_name_cn_starts(name, name_len - 1, "panicor epoch "));                /* truncated */
+    CHECK(!pc_tbs_name_cn_starts(NULL, 0, "panicor epoch "));
+    CHECK(pc_tbs_subject_p256_name(TBS_TWO_CN, sizeof(TBS_TWO_CN), pub, &name, &name_len));
+    CHECK(!pc_tbs_name_cn_starts(name, name_len, "panicor epoch "));       /* second CN differs */
+    CHECK(!pc_tbs_name_cn_starts(name, name_len, "panicor attestation "));
     CHECK(!pc_tbs_subject_p256(TBS_SHA384, sizeof(TBS_SHA384), pub));         /* other signature algorithm */
     CHECK(!pc_tbs_subject_p256(TBS_P384_SUBJECT, sizeof(TBS_P384_SUBJECT), pub)); /* not a P-256 key */
     CHECK(!pc_tbs_subject_p256(TBS_EK, sizeof(TBS_EK) - 1, pub));              /* truncated */
@@ -1152,6 +1195,7 @@ int main(void)
     test_messages();
     test_update_messages();
     test_log_message();
+    test_attest_messages();
     test_update_mode_frozen();
     test_config_validation();
     test_detect_quiet_and_debounce();

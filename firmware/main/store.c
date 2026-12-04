@@ -26,7 +26,7 @@ esp_err_t store_init(void)
 
 static const char *blob_key(store_blob_t which)
 {
-    static const char *const keys[] = {"cert", "ca", "ekcert", "ekkey"};
+    static const char *const keys[] = {"cert", "ca", "ekcert", "ekkey", "attcert"};
     return keys[which];
 }
 

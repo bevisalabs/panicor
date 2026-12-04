@@ -16,6 +16,7 @@ enum {
     PC_MSG_UPDATE_ACK = 0x04,
     PC_MSG_UPDATE_STATE = 0x05, /* update mode (frozen) */
     PC_MSG_LOG = 0x06,          /* session only (protocol v8, PLAN.md C31) */
+    PC_MSG_ATTEST_DATA = 0x07,  /* session only (protocol v12, PLAN.md C46) */
     PC_MSG_CONFIG = 0x10,
     PC_MSG_CHALLENGE = 0x11,
     PC_MSG_UPDATE_BEGIN = 0x12,
@@ -25,6 +26,7 @@ enum {
     PC_MSG_UPDATE_CONFIRM = 0x16, /* update mode (frozen) */
     PC_MSG_UPDATE_BEGIN_BOOTLOADER = 0x17, /* update mode (frozen): like UPDATE_BEGIN, the
                                             * version field is the bootloader version */
+    PC_MSG_ATTEST_REQUEST = 0x18, /* session only (protocol v12, PLAN.md C46) */
 };
 
 #define PC_NONCE_LEN 16
@@ -48,7 +50,21 @@ enum {
 #define PC_UPDATE_STATE_LEN 128
 #define PC_LOG_TEXT 128
 #define PC_LOG_LEN (8 + PC_LOG_TEXT)
+/* Attestation (PLAN.md C46): the host fetches the bundle
+ * `u16 cert_len ‖ attestation certificate (DER) ‖ ESP-TEE token (JSON)` in chunks. */
+#define PC_ATTEST_NONCE_LEN 32
+#define PC_ATTEST_REQUEST_LEN 36 /* nonce 32, offset u16, reserved u16 (0) */
+#define PC_ATTEST_CHUNK 200
+#define PC_ATTEST_DATA_LEN (8 + PC_ATTEST_CHUNK)
+#define PC_ATTEST_MAX 4096 /* largest bundle */
 #define PC_MSG_MAX (2 + PC_UPDATE_DATA_LEN) /* largest host -> device message */
+
+enum {
+    PC_ATTEST_OK = 0,
+    PC_ATTEST_UNSUPPORTED = 1, /* firmware without ESP-TEE */
+    PC_ATTEST_FAILED = 2,      /* token or certificate could not be produced */
+    PC_ATTEST_BAD_OFFSET = 3,  /* offset beyond the bundle */
+};
 
 enum { PC_UPDATE_STAGE_BEGIN = 1, PC_UPDATE_STAGE_DATA = 2, PC_UPDATE_STAGE_END = 3, PC_UPDATE_STAGE_CONFIRM = 4 };
 enum {
@@ -197,6 +213,10 @@ typedef struct {
 } pc_log_t;
 size_t pc_msg_log(const pc_log_t *l, uint8_t out[2 + PC_LOG_LEN]);
 
+/* ATTEST_DATA: `len` (0..PC_ATTEST_CHUNK) bytes of the bundle at `offset` out of `total`. */
+size_t pc_msg_attest_data(uint8_t status, uint16_t total, uint16_t offset, const uint8_t *data, size_t len,
+                          uint8_t out[2 + PC_ATTEST_DATA_LEN]);
+
 /* Strict stream decoder for host -> device messages (CONFIG, CHALLENGE, UPDATE_*). */
 typedef struct {
     uint8_t buf[PC_MSG_MAX];
@@ -213,6 +233,7 @@ typedef enum {
     PC_MSG_RX_UPDATE_QUERY = 6,
     PC_MSG_RX_UPDATE_CONFIRM = 7,
     PC_MSG_RX_UPDATE_BEGIN_BOOTLOADER = 8,
+    PC_MSG_RX_ATTEST_REQUEST = 9,
     PC_MSG_RX_ERROR = -1,
 } pc_msg_rx_result_t;
 
@@ -233,6 +254,10 @@ typedef struct {
     uint8_t challenge[PC_CHALLENGE_LEN];   /* PC_MSG_RX_CHALLENGE */
     pc_update_begin_t begin;               /* PC_MSG_RX_UPDATE_BEGIN, _BEGIN_BOOTLOADER */
     pc_update_data_t data;                 /* PC_MSG_RX_UPDATE_DATA */
+    struct {
+        uint8_t nonce[PC_ATTEST_NONCE_LEN];
+        uint16_t offset;
+    } attest;                              /* PC_MSG_RX_ATTEST_REQUEST */
 } pc_host_msg_t;
 
 void pc_msg_rx_init(pc_msg_rx_t *rx);

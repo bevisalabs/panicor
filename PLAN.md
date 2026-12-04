@@ -1932,8 +1932,41 @@ flowchart LR
     7. [ ] When ESP-IDF fixes the ESP-TEE interrupt handover: remove the WORKAROUNDs
        (`firmware/main/usj.c` → ESP-IDF's usb_serial_jtag driver; SPI transfer-done disable in
        bno08x.c may stay), re-run the rotation/update/arming tests.
-    3. [ ] Attestation: a protocol message (session mode, version bump) with the TEE token;
-       the host checks the firmware hashes against what it installed.
+    3. [x] Attestation (decided 2026-12-04: the device key certifies the TEE attestation
+       key; the host checks a token at every arming, fail closed). Done 2026-12-04: protocol
+       v12 (ATTEST_REQUEST 0x18 / ATTEST_DATA 0x07, before CONFIG — after CONFIG the token
+       generation starved the sensor), TEE name binding of certified keys (closes "epoch key
+       certified as attestation"), host verification (span-exact JSON reader, no new crate),
+       record `attests` + expected digests, own updates set them; simulator and tests (229
+       host tests, interop 52/52); on the devkit: three armings (pin, check, check) and a
+       refusal with a wrong expected app digest.
+       Facts: ESP-TEE token = JSON (~1.5 KB) {header, eat{auth_challenge, …, sw_claims{tee,
+       app, bootloader: calc_digest, digest_validated, sign_verified, secure_ver, ver}},
+       public_key{compressed}, sign{r,s}}; signature = ECDSA P-256 over SHA-256(header JSON ‖
+       eat JSON ‖ public_key JSON) as embedded; key `tee_att_key0` (TEE-only, created on first
+       use, persistent). ESP-IDF's REE wrapper uses the mutex-less call variant.
+       Steps:
+       a. TEE: service `panicor_tee_att_pubkey` (creates the key if missing, exports the
+          public key); certify policy also accepts the attestation key as subject.
+       b. Firmware: attestation certificate "CN=panicor attestation <id16>" issued by IK at
+          COMMIT (and lazily when missing), stored in NVS; token via the TEE service with the
+          normal (mutex) call.
+       c. Protocol v12: ATTEST_REQUEST (0x18, host→device: nonce 32, offset u16, 34 bytes),
+          ATTEST_DATA (0x07, device→host: status u8, total u16, offset u16, len u8, data 200;
+          206 bytes) carrying the bundle `u16 cert_len ‖ attestation certificate ‖ token`;
+          status "unsupported" for devices without TEE. Allowed after STATUS, before the first
+          CHALLENGE. docs/protocol.md, gen.py vectors, C and Rust codecs, simulator.
+       d. Host: a minimal span-exact JSON reader (no new crate), verification (certificate
+          issued by the pinned IK, token public key = certified key, signature, nonce,
+          digest_validated/sign_verified true, digests = expected); device record gains
+          `attests` and the expected digests of bootloader, TEE and app, pinned at enrolment
+          and replaced by the host's own updates (digest taken from the image it sends).
+          panicord: attest before the first CHALLENGE; mismatch or failure → arming fails.
+          A device recorded as attesting must keep attesting (no downgrade to "unsupported").
+       e. Tests: host unit tests (JSON reader, verification with recorded tokens, negative
+          cases), simulator support, interop (linux device: unsupported path), hardware:
+          enrol, arm with attestation, tampered expectations refuse arming.
+       Estimate (my effort): about 3–4 h plus hardware tests; a human review on top.
     4. [ ] TEE updates: an extension of the update mode (new stage/messages, existing vectors
        unchanged), signed TEE images, rollback, never older (as C44).
     5. [ ] Release: the HMAC_UP key block (generated on the chip in the key stage, never on the

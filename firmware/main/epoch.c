@@ -359,8 +359,10 @@ esp_err_t epoch_create(void)
         goto out;
     }
 #if CONFIG_SECURE_ENABLE_TEE
-    /* The key is in the TEE already; no software copy may remain from a build without it. */
+    /* The key is in the TEE already; no software copy may remain from a build without it.
+     * The attestation certificate belongs to the epoch: issued again on first use. */
     store_erase_blob(STORE_EK_KEY);
+    store_erase_blob(STORE_ATT_CERT);
     if (issue(&crt, STORE_EK_CERT) != ESP_OK || store_reset_counters() != ESP_OK) {
         goto out;
     }
@@ -384,6 +386,61 @@ out:
     psa_destroy_key(ek_id);
     psa_reset_key_attributes(&a);
     return err;
+}
+
+#if CONFIG_SECURE_ENABLE_TEE
+/* "O=panicor, CN=panicor attestation <id16>", issued by IK: binds ESP-TEE's attestation key
+ * (TEE-only) to the device; the TEE certifies it only for that key. */
+static esp_err_t issue_attest_cert(void)
+{
+    char ik_dn[64], ek_dn[64], dns[48], att_dn[64];
+    names(ik_dn, ek_dn, dns);
+    uint8_t id[32] = {0};
+    char label[17];
+    epoch_identity(id);
+    id16(id, label);
+    snprintf(att_dn, sizeof(att_dn), "O=panicor,CN=panicor attestation %s", label);
+    uint8_t pub[KS_PUBKEY_LEN];
+    ESP_RETURN_ON_ERROR(panicor_tee_att_pubkey(pub), TAG, "TEE: attestation key");
+    mbedtls_x509write_cert crt;
+    mbedtls_x509write_crt_init(&crt);
+    mbedtls_pk_context pk;
+    mbedtls_pk_init(&pk);
+    esp_err_t err = ESP_FAIL;
+    if (public_pk(pub, &pk) != 0 || common(&crt, att_dn, ik_dn) != ESP_OK) {
+        goto out;
+    }
+    mbedtls_x509write_crt_set_subject_key(&crt, &pk);
+    if (set_akid_from_ik(&crt) < 0 || mbedtls_x509write_crt_set_subject_key_identifier(&crt) != 0 ||
+        mbedtls_x509write_crt_set_basic_constraints(&crt, 0, -1) != 0 ||
+        mbedtls_x509write_crt_set_key_usage(&crt, MBEDTLS_X509_KU_DIGITAL_SIGNATURE) != 0) {
+        goto out;
+    }
+    err = issue(&crt, STORE_ATT_CERT);
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "attestation certificate issued: %s", att_dn);
+    }
+out:
+    mbedtls_x509write_crt_free(&crt);
+    mbedtls_pk_free(&pk);
+    return err;
+}
+#endif
+
+esp_err_t epoch_attest_cert(uint8_t *der, size_t cap, size_t *len)
+{
+#if CONFIG_SECURE_ENABLE_TEE
+    if (store_get_blob(STORE_ATT_CERT, der, cap, len) == ESP_OK) {
+        return ESP_OK;
+    }
+    ESP_RETURN_ON_ERROR(issue_attest_cert(), TAG, "attestation certificate");
+    return store_get_blob(STORE_ATT_CERT, der, cap, len);
+#else
+    (void)der;
+    (void)cap;
+    (void)len;
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
 }
 
 static int accept_name_constraints(void *ctx, mbedtls_x509_crt const *crt, mbedtls_x509_buf const *oid,

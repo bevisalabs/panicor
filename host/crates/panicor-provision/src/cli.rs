@@ -256,7 +256,7 @@ fn run_args(a: Args, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<(),
             let mut confirm_sent = false;
             let r = loop {
                 std::thread::sleep(std::time::Duration::from_millis(500));
-                match open(&port).and_then(|io| confirm_update(&dir, &a.record_dir, &identity, io, &info.version, confirm_sent)) {
+                match open(&port).and_then(|io| confirm_update(&dir, &a.record_dir, &identity, io, &info.version, confirm_sent, panicor_link::attest::image_digest(&img))) {
                     Ok(r) => break r,
                     Err(e) if e.starts_with(crate::CONFIRM_UNANSWERED) => confirm_sent = true,
                     Err(e) if std::time::Instant::now() >= end => {
@@ -340,7 +340,7 @@ fn run_args(a: Args, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<(),
             let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
             let r = loop {
                 std::thread::sleep(std::time::Duration::from_millis(500));
-                match open(&port).and_then(|io| crate::confirm_bootloader(&dir, &a.record_dir, &identity, io, info.version)) {
+                match open(&port).and_then(|io| crate::confirm_bootloader(&dir, &a.record_dir, &identity, io, info.version, panicor_link::attest::image_digest(&img))) {
                     Ok(r) => break r,
                     Err(e) if e.contains("not explained") || e.contains("reports bootloader") => return Err(e),
                     Err(e) if std::time::Instant::now() >= end => return Err(e),

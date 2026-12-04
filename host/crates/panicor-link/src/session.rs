@@ -69,6 +69,12 @@ impl<F: Read + Write + AsRawFd> Session<F> {
 
     /// The certificate chain the peer presented (DER, end entity first), for inspection
     /// tools; verification happened in the handshake.
+    /// The device's identity key (IK, second certificate of its chain; pinned by the TLS
+    /// verification) as an uncompressed P-256 point.
+    pub fn peer_ik_point(&self) -> Option<[u8; 65]> {
+        crate::ids::cert_point(self.conn.peer_certificates()?.get(1)?)
+    }
+
     pub fn peer_chain(&self) -> Vec<Vec<u8>> {
         self.conn.peer_certificates().map(|c| c.iter().map(|d| d.as_ref().to_vec()).collect()).unwrap_or_default()
     }

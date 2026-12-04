@@ -845,3 +845,54 @@ fn device_log_lines_reach_the_host_log() {
     let got = |s: &str| lines.iter().any(|l| l.contains("device: ") && l.contains(s));
     assert!(got("something worth knowing") && got("BNO08x sw 3.2.13"), "{lines:#?}");
 }
+
+/// Attestation (PLAN.md C46): the first arming pins the firmware digests, the next one checks
+/// them; another app, or a device that stopped attesting, is refused before arming.
+#[test]
+fn attestation_pins_then_checks_the_firmware() {
+    const DIGESTS: [[u8; 32]; 3] = [[1; 32], [2; 32], [3; 32]];
+    let pki = TestPki::generate(&tmp("attest"));
+    let id = panicor_proto::parse_hex(&pki.device_identity).unwrap().try_into().unwrap();
+    // One device across the runs: its state (counters, chain) is carried over.
+    let run = |name: &str, store: Store| -> (Result<Outcome, ArmError>, Store) {
+        let r = launch(name, &pki, store, Quirks::default(), None, "", None);
+        let res = r.daemon.join().expect("daemon thread");
+        let st = { let mut g = r.sim.store.lock().unwrap(); std::mem::take(&mut *g) };
+        (res, st)
+    };
+    let stop_when_armed = |name: &str, store: Store| -> Store {
+        let r = launch(name, &pki, store, Quirks::default(), None, "", None);
+        wait_armed(&r);
+        r.stop.store(true, Ordering::SeqCst);
+        assert_eq!(r.daemon.join().expect("daemon thread").unwrap(), Outcome::Stopped);
+        let st = { let mut g = r.sim.store.lock().unwrap(); std::mem::take(&mut *g) };
+        st
+    };
+
+    let st = stop_when_armed("attest-1", pki.attesting_store(DIGESTS));
+    let rec = panicor_link::record::Record::load(&pki.record_dir, &id).unwrap();
+    assert!(rec.attests);
+    assert_eq!(rec.attest, panicor_link::attest::Expected { bootloader: Some([1; 32]), tee: Some([2; 32]), app: Some([3; 32]) });
+
+    let mut st = stop_when_armed("attest-2", st);
+
+    // another app image
+    st.att_digests = [[1; 32], [2; 32], [9; 32]];
+    let (res, mut st) = run("attest-3", st);
+    let err = res.unwrap_err().to_string();
+    assert!(err.contains("another app"), "{err}");
+
+    // a firmware without the TEE on a device that attested before
+    st.attesting = false;
+    let (res, _) = run("attest-4", st);
+    let err = res.unwrap_err().to_string();
+    assert!(err.contains("not supported"), "{err}");
+}
+
+/// A device without TEE firmware that never attested arms as before.
+#[test]
+fn a_device_without_tee_arms_unattested() {
+    let r = armed("attest-none");
+    r.stop.store(true, Ordering::SeqCst);
+    assert_eq!(outcome(r).0.unwrap(), Outcome::Stopped);
+}

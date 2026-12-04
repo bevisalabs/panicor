@@ -20,7 +20,7 @@ use panicor_link::serial::Port;
 use panicor_link::session::Session;
 use panicor_link::tls::Identity;
 use panicor_link::LinkError;
-use panicor_proto::app::{
+use panicor_proto::app::{attest, 
     reason, state_flag, status_result, Config, DeviceCounters, DeviceState, Message, Status, Telemetry, RECENT_BOOTS,
 };
 use ring::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
@@ -104,6 +104,13 @@ pub struct Store {
     pub efuse_backend: bool,
     /// Secure version of the running image (anti-rollback, PLAN.md C29).
     pub secure_version: u32,
+    /// Firmware with ESP-TEE: answers attestation requests (PLAN.md C46); otherwise
+    /// "unsupported", like a firmware without the TEE.
+    pub attesting: bool,
+    /// The attestation key and its certificate (issued by IK at COMMIT while attesting).
+    pub att: Option<(panicor_pki::SoftwareKey, Vec<u8>)>,
+    /// Digests the token reports for bootloader, TEE and app.
+    pub att_digests: [[u8; 32]; 3],
     /// The last image accepted by an update session (the simulated "boot slot").
     pub updated_image: Option<Vec<u8>>,
     /// Running an updated image not yet confirmed by an accepted session.
@@ -170,6 +177,10 @@ impl Store {
             }
         }
         let (ek, ek_cert) = issuer.issue_epoch().map_err(|_| prov::status::INTERNAL)?;
+        if self.attesting {
+            let (k, c) = issuer.issue_attestation().map_err(|_| prov::status::INTERNAL)?;
+            self.att = Some((k, c.cert_der.to_vec()));
+        }
         self.ek = Some(ek);
         self.ek_cert = Some(ek_cert.cert_der.to_vec());
         self.counters = DeviceCounters::default();
@@ -712,9 +723,31 @@ impl Device {
     }
 
     fn serve(&mut self, s: &mut Session<File>) -> Result<(), LinkError> {
-        let cfg = match s.recv(Instant::now() + Duration::from_secs(5))? {
-            Message::Config(c) => c,
-            _ => return Err(LinkError::Unexpected("expected CONFIG")),
+        // Before CONFIG: attestation requests (protocol v12, PLAN.md C46), like the firmware.
+        let cfg = loop {
+            match s.recv(Instant::now() + Duration::from_secs(5))? {
+                Message::Config(c) => break c,
+                Message::AttestRequest { nonce, offset } => {
+                    let bundle = attest_bundle(&self.store.lock().unwrap(), &nonce);
+                    let reply = match bundle {
+                        None => Message::AttestData { status: attest::UNSUPPORTED, total: 0, offset, data: vec![] },
+                        Some(b) if offset as usize > b.len() => {
+                            Message::AttestData { status: attest::BAD_OFFSET, total: 0, offset, data: vec![] }
+                        }
+                        Some(b) => {
+                            let end = (offset as usize + attest::CHUNK).min(b.len());
+                            Message::AttestData {
+                                status: attest::OK,
+                                total: b.len() as u16,
+                                offset,
+                                data: b[offset as usize..end].to_vec(),
+                            }
+                        }
+                    };
+                    s.send(&reply)?;
+                }
+                _ => return Err(LinkError::Unexpected("expected CONFIG")),
+            }
         };
         self.emit(Event::ConfigReceived(cfg));
         // Counted at CONFIG, like the firmware: chain and recent boots as before this session.
@@ -898,4 +931,43 @@ pub fn provisioned_store(dir: &Path) -> (testpki::TestPki, Store) {
     let pki = testpki::TestPki::generate(dir);
     let store = pki.device_store();
     (pki, store)
+}
+
+/// The attestation bundle a TEE firmware sends (PLAN.md C46): `u16 cert_len ‖ certificate ‖
+/// token`, the token in ESP-TEE's JSON format, signed over header ‖ eat ‖ public_key.
+fn attest_bundle(store: &Store, nonce: &[u8; 32]) -> Option<Vec<u8>> {
+    if !store.attesting {
+        return None;
+    }
+    let (key, cert) = store.att.as_ref()?;
+    let hex = |b: &[u8]| panicor_proto::to_hex(b);
+    let claim = |d: &[u8; 32], ty: u8| {
+        format!(
+            r#"{{"type":{ty},"ver":"1.0.0","idf_ver":"v6.1.1","secure_ver":1,"part_chip_rev":{{"min":0,"max":99}},"part_digest":{{"type":0,"calc_digest":"{}","digest_validated":true,"sign_verified":true}}}}"#,
+            hex(d)
+        )
+    };
+    let [bl, tee, app] = &store.att_digests;
+    let header = r#"{"magic":"44fef7cc","encr_alg":"","sign_alg":"ecdsa_secp256r1_sha256","key_id":"tee_att_key0"}"#;
+    let eat = format!(
+        r#"{{"auth_challenge":"{}","client_id":262974944,"chip_id":23,"device_ver":100,"sw_claims":{{"tee":{},"app":{},"bootloader":{}}}}}"#,
+        hex(nonce),
+        claim(tee, 1),
+        claim(app, 2),
+        claim(bl, 0)
+    );
+    let p = &key.public_raw;
+    let mut compressed = vec![if p[64] & 1 == 1 { 3u8 } else { 2 }];
+    compressed.extend_from_slice(&p[1..33]);
+    let pk = format!(r#"{{"compressed":"{}"}}"#, hex(&compressed));
+    let rng = ring::rand::SystemRandom::new();
+    let kp = EcdsaKeyPair::from_pkcs8(&ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING, &key.pkcs8_der, &rng).ok()?;
+    let sig = kp.sign(&rng, format!("{header}{eat}{pk}").as_bytes()).ok()?;
+    let sig = sig.as_ref();
+    let token =
+        format!(r#"{{"header":{header},"eat":{eat},"public_key":{pk},"sign":{{"r":"{}","s":"{}"}}}}"#, hex(&sig[..32]), hex(&sig[32..]));
+    let mut b = (cert.len() as u16).to_le_bytes().to_vec();
+    b.extend_from_slice(cert);
+    b.extend_from_slice(token.as_bytes());
+    Some(b)
 }

@@ -14,7 +14,9 @@
 /* STORE_CERT: identity (IK) certificate, from the project CA or self-issued at COMMIT.
  * STORE_CA: project CA (optional). STORE_EK_CERT / STORE_EK_KEY: epoch key certificate and
  * private key (SEC1 DER), created at COMMIT (epoch.c). */
-typedef enum { STORE_CERT = 0, STORE_CA = 1, STORE_EK_CERT = 2, STORE_EK_KEY = 3 } store_blob_t;
+/* STORE_ATT_CERT: certificate of ESP-TEE's attestation key, issued by IK (PLAN.md C46),
+ * erased at every COMMIT and issued again on first use. */
+typedef enum { STORE_CERT = 0, STORE_CA = 1, STORE_EK_CERT = 2, STORE_EK_KEY = 3, STORE_ATT_CERT = 4 } store_blob_t;
 
 /* Counters since COMMIT (reported in STATUS, docs/protocol.md). */
 typedef enum { STORE_CNT_BOOT = 0, STORE_CNT_TAMPER = 1 } store_counter_t;

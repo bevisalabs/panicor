@@ -1,4 +1,6 @@
 #include "session.h"
+
+#include "attest.h"
 #include "tamper.h"
 #include "update.h"
 
@@ -241,6 +243,18 @@ static int write_all(tls_t *t, const uint8_t *b, size_t n)
     return 0;
 }
 
+/* ATTEST_REQUEST (protocol v12, PLAN.md C46): one chunk of the attestation bundle,
+ * before CONFIG only: the sensor is not running yet (token generation keeps the scheduler
+ * suspended while the TEE hashes the images). */
+static int send_attest(tls_t *t, const uint8_t nonce[PC_ATTEST_NONCE_LEN], uint16_t offset)
+{
+    uint8_t data[PC_ATTEST_CHUNK], msg[2 + PC_ATTEST_DATA_LEN];
+    size_t len;
+    uint16_t total;
+    uint8_t st = attest_chunk(nonce, offset, data, &len, &total);
+    return write_all(t, msg, pc_msg_attest_data(st, total, offset, data, len, msg));
+}
+
 /* The next host message. A session takes only CONFIG; the update mode (docs/protocol.md
  * "Update mode", frozen) UPDATE_QUERY, UPDATE_CONFIRM and UPDATE_BEGIN. */
 static int read_first(tls_t *t, pc_host_msg_t *m, pc_msg_rx_result_t *kind, bool update_mode)
@@ -263,6 +277,14 @@ static int read_first(tls_t *t, pc_host_msg_t *m, pc_msg_rx_result_t *kind, bool
         size_t used;
         pc_msg_rx_result_t res = pc_msg_rx_push(&rx, buf, (size_t)r, &used, m);
         if (res == PC_MSG_RX_MORE) {
+            continue;
+        }
+        if (!update_mode && res == PC_MSG_RX_ATTEST_REQUEST && used == (size_t)r) {
+            int w = send_attest(t, m->attest.nonce, m->attest.offset);
+            if (w != 0) {
+                return w;
+            }
+            set_deadline_ms(CONFIG_WAIT_MS); /* CONFIG may follow the attestation */
             continue;
         }
         bool ok = update_mode ? (res == PC_MSG_RX_UPDATE_QUERY || res == PC_MSG_RX_UPDATE_CONFIRM ||

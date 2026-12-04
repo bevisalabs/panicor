@@ -48,6 +48,31 @@ static bool tbs_of(store_blob_t which, uint8_t *der, size_t cap, const uint8_t *
     return true;
 }
 
+/* The epoch certificate's TBS with "panicor epoch " renamed to "panicor attestation"-like
+ * text of the same length: the TEE must refuse to certify the epoch key under another name. */
+static void renamed_epoch(void)
+{
+    static uint8_t der[STORE_CERT_MAX];
+    const uint8_t *tbs;
+    size_t n;
+    if (!tbs_of(STORE_EK_CERT, der, sizeof(der), &tbs, &n)) {
+        ESP_LOGW(TAG, "SKIP epoch key under another name: no certificate stored");
+        return;
+    }
+    static uint8_t copy[STORE_CERT_MAX];
+    memcpy(copy, tbs, n);
+    bool renamed = false;
+    for (size_t i = 0; i + 14 <= n; i++) {
+        if (memcmp(copy + i, "panicor epoch ", 14) == 0) {
+            memcpy(copy + i, "panicor attest", 14); /* same length: the DER stays valid */
+            renamed = true;
+        }
+    }
+    uint8_t sig[PANICOR_TEE_SIG_LEN];
+    expect("epoch key under another name", renamed ? panicor_tee_ik_certify(copy, n, sig) : ESP_FAIL,
+           ESP_ERR_NOT_ALLOWED);
+}
+
 static void positive(const char *what, store_blob_t which)
 {
     static uint8_t der[STORE_CERT_MAX];
@@ -112,6 +137,7 @@ void tee_selftest(void)
            ESP_ERR_INVALID_ARG);
     expect("public key into TEE memory", panicor_tee_ik_pubkey((uint8_t *)0x40801000), ESP_ERR_INVALID_ARG);
     positive("epoch certificate (TEE epoch key)", STORE_EK_CERT);
+    renamed_epoch();
     positive("identity certificate (device key itself)", STORE_CERT);
     brownout();
     ESP_LOGW(TAG, "done: %d failure(s)", s_fail);

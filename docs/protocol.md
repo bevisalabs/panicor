@@ -1,4 +1,4 @@
-# panicor wire protocol, version 10
+# panicor wire protocol, version 12
 
 All integers are little-endian. Both implementations (`host/crates/panicor-proto`,
 `firmware/components/panicor_core`) are tested against the vectors in
@@ -61,7 +61,8 @@ Rules:
   ```
 
   - IK = identity key (eFuse), the device's permanent identity. EK = epoch key, created at
-    COMMIT, private key only in (encrypted) NVS: an NVS erase destroys it.
+    COMMIT, private key only in (encrypted) NVS, or with ESP-TEE in the TEE's secure storage
+    (PLAN.md C46): an NVS erase destroys it (or its certificate).
   - `id16` = first 8 bytes in hex of SHA-256 over the IK public key (65-byte point).
   - Key identifiers (RFC 5280, PLAN.md C28): every CA certificate and the EK carry a Subject
     Key Identifier; every issued certificate an Authority Key Identifier equal to its issuer's
@@ -91,6 +92,7 @@ Every type has one fixed length; anything else is a protocol error.
 | `0x04` | UPDATE_ACK | device → host | 8 |
 | `0x05` | UPDATE_STATE | device → host | 128 (update mode) |
 | `0x06` | LOG | device → host | 136 (sessions only, protocol v8) |
+| `0x07` | ATTEST_DATA | device → host | 208 (sessions only, protocol v12) |
 | `0x10` | CONFIG | host → device | 68 |
 | `0x11` | CHALLENGE | host → device | 32 |
 | `0x12` | UPDATE_BEGIN | host → device | 40 |
@@ -100,6 +102,7 @@ Every type has one fixed length; anything else is a protocol error.
 | `0x15` | UPDATE_QUERY | host → device | 4 (update mode) |
 | `0x16` | UPDATE_CONFIRM | host → device | 4 (update mode) |
 | `0x17` | UPDATE_BEGIN_BOOTLOADER | host → device | 40 (update mode) |
+| `0x18` | ATTEST_REQUEST | host → device | 36 (sessions only, protocol v12) |
 
 UPDATE_* messages are only valid in the update mode (HELLO mode 3, below); a session takes
 CONFIG first.
@@ -220,6 +223,49 @@ meanwhile.
 `reasons` bits: 0 gyro, 1 accel, 2 tilt, 3 orientation, 4 sensor timeout, 5 sensor reset,
 6 sensor error, 7 tamper, 8 magnetic, 9 switch loop (protocol v9).
 
+#### ATTEST_REQUEST (`0x18`, 36 bytes) and ATTEST_DATA (`0x07`, 208 bytes), protocol v12
+
+Attestation (PLAN.md C46): which bootloader, TEE and app the device runs, signed inside its
+ESP-TEE. The host fetches the bundle
+
+```
+u16 cert_len ‖ attestation certificate (DER, cert_len bytes) ‖ token (ESP-TEE JSON, no NUL)
+```
+
+in chunks. ATTEST_REQUEST: `nonce` 32 (the challenge, the same for all chunks of one bundle),
+`offset` u16, reserved u16 (0). ATTEST_DATA: `status` u8, `len` u8 (0..200), `total` u16
+(bundle size, 0 unless OK), `offset` u16 (as requested), reserved u16 (0), `data` 200 bytes
+(`len` used, the rest 0).
+
+| status | meaning |
+|---|---|
+| 0 | OK |
+| 1 | unsupported (firmware without ESP-TEE) |
+| 2 | failed (no certificate or token) |
+| 3 | offset beyond the bundle |
+
+A new nonce makes the device build a new bundle (token generation hashes the bootloader, TEE
+and app images in the TEE with the device's scheduler suspended). Valid after the handshake and
+only before CONFIG: the session is not counted yet and the sensor is not running; each answer
+restarts the 5 s wait for CONFIG.
+
+Verification by the host:
+
+- The certificate is issued by the device's identity key IK (the second certificate of the
+  session chain, pinned by the TLS verification), ecdsa-with-SHA256, P-256 subject key, and
+  its subject has exactly one CommonName, starting with `panicor attestation `. The device's
+  TEE certifies ESP-TEE's TEE-only attestation key under that name only, and no other key
+  under it (the epoch key, which the app may sign with, only as `panicor epoch `).
+- The token's `public_key.compressed` is the certified key; `sign.r ‖ sign.s` is an ECDSA
+  P-256 signature over SHA-256 of the raw JSON text of `header`, `eat` and `public_key`,
+  concatenated exactly as they appear in the token; `header.sign_alg` is
+  `ecdsa_secp256r1_sha256`; `eat.auth_challenge` is the nonce (hex).
+- `eat.sw_claims.{bootloader,tee,app}.part_digest`: `digest_validated` and `sign_verified`
+  are true, `calc_digest` (SHA-256 over the image up to its appended hash) equals the
+  host's expectation. Expectations are pinned from the first good attestation after
+  enrolment; this host's own app and bootloader updates replace them with the digest of the
+  image they sent. A device that attested once must keep doing so (status 1 is refused).
+
 #### Update mode (PLAN.md C29, C30b.6) — FROZEN since firmware 1.0
 
 Updates run in their own mode so that **every firmware from 1.0 on can always be updated by
@@ -334,9 +380,14 @@ the image's version; otherwise the update rolled back.
 sequenceDiagram
   participant H as Host (panicord)
   participant D as Device
-  H->>D: HELLO(version 11, session)
+  H->>D: HELLO(version 12, session)
   D->>H: HELLO_ACK(ok)
   H-->D: TLS 1.3 handshake, mutual auth, pins checked
+  loop until the bundle is complete (protocol v12)
+    H->>D: ATTEST_REQUEST(nonce, offset)
+    D->>H: ATTEST_DATA(status, total, offset, chunk)
+  end
+  Note over H: certificate, token, nonce and firmware digests checked, else arming fails
   Note over H: nonce appended to the record's pending list, fsync
   H->>D: CONFIG(nonce)
   Note over D: session counted, chain updated (one NVS write)
@@ -358,8 +409,8 @@ sequenceDiagram
 Device rules:
 
 - CONFIG (or UPDATE_BEGIN) must arrive within 5 s after the handshake and only once per
-  session; before it nothing else is accepted, after CONFIG only CHALLENGE (one outstanding at
-  a time), after UPDATE_BEGIN only UPDATE_DATA and UPDATE_END.
+  session; before it only ATTEST_REQUEST (sessions), after CONFIG only CHALLENGE (one
+  outstanding at a time), after UPDATE_BEGIN only UPDATE_DATA and UPDATE_END.
 - On a MOTION or SENSOR_FAULT transition the device sends a TELEMETRY immediately, without
   waiting for the frame period. The state stays latched until the session ends.
 - Detection: for each sensor sample, a threshold counts as exceeded when its metric is strictly

@@ -245,6 +245,32 @@ flashed with `esptool --before no-reset`.
 - Also seen: the first start after writing flash with esptool ends in one `RTC_WDT_SYS` reset
   (before "Starting TEE"); the next start is normal. Not investigated.
 
+## 9d. Attestation (protocol v12, 2026-12-04)
+
+- Token: ESP-TEE JSON {header, eat{auth_challenge, sw_claims{tee, app, bootloader}},
+  public_key{compressed}, sign{r, s}}; the signature covers SHA-256 of the raw texts of
+  `header`, `eat` and `public_key` as embedded (`esp_attestation.c`); `calc_digest` = SHA-256
+  over the image up to its appended hash (= that appended hash when `digest_validated`).
+  ESP-IDF 6.1's TEE version string: `1.1.0~v6.1.1`. Key `tee_att_key0`: TEE-only, created on
+  first use, persistent.
+- Nothing ties ESP-TEE's attestation key to a device: panicor's TEE certifies it with the
+  eFuse device key (`panicor attestation <id16>`), and binds every certified key to its own
+  name (every CommonName must start with the key's prefix): otherwise a compromised app could
+  get the epoch key — which it may sign with — certified as "attestation" and sign fake
+  tokens (found while designing; refused on the chip by the self-test).
+- **TEE services that touch the TEE's flash** (secure storage writes/reads, the token's image
+  hashing) must be called with `esp_tee_service_call_with_noniram_intr_disabled`: with the
+  normal call a task switched in during the TEE's flash access runs flash code with the cache
+  off (seen: the sensor task, "Illegal instruction" in `xQueueSemaphoreTake`). That variant
+  bypasses the app-side mutex; the TEE rejects a re-entrant call with -1 (retried).
+- Token generation takes long with the scheduler suspended: the sensor task missed its 200 ms
+  timeout (SENSOR_FAULT) when the token was produced after CONFIG; the attestation therefore
+  runs before CONFIG, while the sensor is off.
+- ESP-TEE's secure storage logs "Key ID already exists" (an error line) every time the
+  attestation key is looked up — invisible with TEE logging off (as required anyway).
+- Verified on the devkit: certificate issued on first use, digests pinned at the first
+  arming, checked at the next ones; a wrong expected app digest refuses arming.
+
 ## 10. Security assessment for panicor
 
 - Gains: device key (IK) usable only through our TEE service with a certify-only policy;

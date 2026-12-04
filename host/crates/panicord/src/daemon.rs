@@ -88,6 +88,8 @@ pub struct Deps {
     pub arm_failure_triggers: bool,
 }
 
+/// Token generation hashes all images in the TEE; the whole fetch must end within this.
+const ATTEST_TIMEOUT: Duration = Duration::from_secs(10);
 const CSV_HEADER: &str = "seq,uptime_ms,state,reasons,samples,gyro_max_mrad_s,accel_max_mm_s2,tilt_max_mdeg,\
 orientation_max_mdeg,mag_delta_max_cut,gx,gy,gz,ax,ay,az,mx,my,mz,qi,qj,qk,qr";
 
@@ -285,6 +287,14 @@ fn run_inner(
             link.usb = format!("unknown ({e})");
             log::info(&format!("USB path not checked: {e}"));
         }
+    }
+
+    // --- attestation (PLAN.md C46): which bootloader, TEE and app the device runs. Before
+    // CONFIG: the session is not counted yet and the device's sensor is not running.
+    if let Err(e) = attest_device(&mut session, &mut record, cfg) {
+        record.log(&cfg.system.record_dir, &format!("refused: {e}"));
+        session.close();
+        return Err(e);
     }
 
     // The nonce is durable before the device can count this session (PLAN.md C17): after a
@@ -703,6 +713,74 @@ impl LinkInfo {
 const HOTPLUG_POLL: Duration = Duration::from_millis(250);
 
 const RECORD_SYNC_LIMIT: Duration = Duration::from_secs(2);
+
+/// Attestation before arming (PLAN.md C46, docs/protocol.md "Attestation"): fetches the
+/// bundle for a fresh nonce, verifies it against the device key the TLS session pinned and
+/// checks the firmware digests against the record (pinned at the first good attestation,
+/// replaced by this host's updates). A device that attested once must keep doing so.
+fn attest_device<F: std::io::Read + std::io::Write + std::os::fd::AsRawFd>(
+    session: &mut Session<F>,
+    record: &mut Record,
+    cfg: &Config,
+) -> Result<(), ArmError> {
+    use panicor_proto::app::attest;
+    let ik = session
+        .peer_ik_point()
+        .ok_or_else(|| ArmError::Device("attestation: no device key in the session chain".into()))?;
+    let nonce = challenge::new_challenge();
+    let deadline = Instant::now() + ATTEST_TIMEOUT;
+    let mut bundle: Vec<u8> = Vec::new();
+    session.send(&Message::AttestRequest { nonce, offset: 0 })?;
+    loop {
+        match session.recv(deadline) {
+            Ok(Message::AttestData { status, total, offset, data }) => {
+                if status == attest::UNSUPPORTED && !record.attests {
+                    log::info("attestation: the device firmware has no ESP-TEE (not attested)");
+                    return Ok(());
+                }
+                if status != attest::OK {
+                    return Err(ArmError::Device(format!("attestation: {}", attest::describe(status))));
+                }
+                let total = total as usize;
+                if offset as usize != bundle.len() || total > attest::MAX || bundle.len() + data.len() > total || (data.is_empty() && bundle.len() < total) {
+                    return Err(ArmError::Device("attestation: inconsistent chunks".into()));
+                }
+                bundle.extend_from_slice(&data);
+                if bundle.len() < total {
+                    session.send(&Message::AttestRequest { nonce, offset: bundle.len() as u16 })?;
+                    continue;
+                }
+                break;
+            }
+            Ok(_) => return Err(ArmError::Device("unexpected message during attestation".into())),
+            Err(LinkError::Interrupted) => continue,
+            Err(LinkError::Timeout) => return Err(ArmError::Device("attestation timed out".into())),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let claims = panicor_link::attest::verify(&bundle, &ik, &nonce).map_err(ArmError::Device)?;
+    let pinned = panicor_link::attest::check(&claims, &record.attest).map_err(ArmError::Device)?;
+    if pinned != record.attest || !record.attests {
+        log::info(&format!(
+            "attestation: firmware digests pinned now (bootloader {}, TEE {} {}, app {} {})",
+            short(&claims.bootloader.digest),
+            claims.tee.version,
+            short(&claims.tee.digest),
+            claims.app.version,
+            short(&claims.app.digest)
+        ));
+        record.attest = pinned;
+        record.attests = true;
+        record.store(&cfg.system.record_dir).map_err(ArmError::Setup)?;
+    } else {
+        log::info(&format!("attestation ok (app {}, TEE {})", claims.app.version, claims.tee.version));
+    }
+    Ok(())
+}
+
+fn short(d: &[u8; 32]) -> String {
+    d[..6].iter().map(|b| format!("{b:02x}")).collect()
+}
 
 /// STATUS: device result, configuration echo, then the device state against the record
 /// (PLAN.md C14). An accepted state is written to the record.

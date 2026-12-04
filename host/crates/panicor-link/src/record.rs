@@ -56,6 +56,12 @@ pub struct Record {
     pub rtt_ms: Option<u32>,
     /// The random label written into the motion sensor's user record (PLAN.md C34 #3).
     pub sensor_label: Option<[u8; 16]>,
+    /// The device answered an attestation once (PLAN.md C46): from then on it must always
+    /// (a device without ESP-TEE answers "unsupported"; going back to that is refused).
+    pub attests: bool,
+    /// Expected firmware digests (attestation): pinned from the first good attestation after
+    /// enrolment, replaced by this host's own updates.
+    pub attest: crate::attest::Expected,
 }
 
 /// Why a reported device state is not accepted.
@@ -191,6 +197,8 @@ impl Record {
             usb_path: None,
             rtt_ms: None,
             sensor_label: None,
+            attests: false,
+            attest: crate::attest::Expected::default(),
         }
     }
 
@@ -262,6 +270,16 @@ impl Record {
                 }
                 "rtt_ms" => r.rtt_ms = Some(num()?),
                 "sensor_label" => r.sensor_label = Some(hex16(v).ok_or("sensor_label: expected 32 hex digits")?),
+                "attests" => {
+                    r.attests = match v {
+                        "true" => true,
+                        "false" => false,
+                        _ => return Err("attests: true or false".into()),
+                    }
+                }
+                "attest_bootloader" => r.attest.bootloader = Some(hex()?),
+                "attest_tee" => r.attest.tee = Some(hex()?),
+                "attest_app" => r.attest.app = Some(hex()?),
                 "tamper_marker_accepted" => {
                     r.tamper_marker_accepted = match v {
                         "true" => true,
@@ -301,7 +319,7 @@ impl Record {
         format!(
             "# panicor device record: written by panicor-provision and panicord, do not edit\n\
              identity = {}\nepoch = {}\nboot_count = {}\nsession_count = {}\ntamper_count = {}\n\
-             tamper_marker_accepted = {}\nenrol_count = {}\nchain = {}\npending = {}\nbootloader_version = {}\nfirmware_build = {}\n{}{}{}{}",
+             tamper_marker_accepted = {}\nenrol_count = {}\nchain = {}\npending = {}\nbootloader_version = {}\nfirmware_build = {}\n{}{}{}{}{}{}",
             panicor_proto::to_hex(&self.identity),
             panicor_proto::to_hex(&self.epoch),
             self.boot_count,
@@ -317,6 +335,11 @@ impl Record {
             self.usb_path.as_ref().map(|p| format!("usb_path = {p}\n")).unwrap_or_default(),
             self.rtt_ms.map(|r| format!("rtt_ms = {r}\n")).unwrap_or_default(),
             self.sensor_label.map(|l| format!("sensor_label = {}\n", panicor_proto::to_hex(&l))).unwrap_or_default(),
+            if self.attests { "attests = true\n" } else { "" },
+            [("attest_bootloader", self.attest.bootloader), ("attest_tee", self.attest.tee), ("attest_app", self.attest.app)]
+                .iter()
+                .filter_map(|(k, d)| d.map(|d| format!("{k} = {}\n", panicor_proto::to_hex(&d))))
+                .collect::<String>(),
         )
     }
 
@@ -485,6 +508,14 @@ mod tests {
         r.sensor_label = Some([0x5A; 16]);
         let back = Record::parse(&r.text()).unwrap();
         assert_eq!((back.usb_path, back.rtt_ms, back.sensor_label), (r.usb_path.clone(), Some(23), Some([0x5A; 16])));
+        // attestation expectations (C46)
+        let mut a = r.clone();
+        a.attests = true;
+        a.attest = crate::attest::Expected { bootloader: Some([1; 32]), tee: None, app: Some([3; 32]) };
+        let back = Record::parse(&a.text()).unwrap();
+        assert!(back.attests);
+        assert_eq!(back.attest, a.attest);
+        assert!(!Record::parse(&r.text()).unwrap().attests);
         let spaced = r.text().replace("1-6[303a:1001]", "1-6 [303a:1001]");
         assert!(Record::parse(&spaced).is_err());
     }

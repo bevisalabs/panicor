@@ -75,10 +75,11 @@ fn update_then_confirm() {
     assert!(sim.wait_for(Duration::from_secs(5), |ev| *ev == Event::Updated(10_000, 1)).is_some());
     assert_eq!(sim.store.lock().unwrap().updated_image.as_deref(), Some(&img[..]));
     let before = e.record.boot_count;
-    let r = confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3", false).unwrap();
+    let r = confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3", false, Some([6; 32])).unwrap();
+    assert_eq!(r.attest.app, Some([6; 32]));
     assert_eq!(r.boot_count, before + 1);
     // a second confirmation would need yet another boot: refused, nothing written
-    let err = confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3", false).unwrap_err();
+    let err = confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3", false, None).unwrap_err();
     assert!(err.contains("not explained"), "{err}");
 }
 
@@ -115,7 +116,7 @@ fn older_build_is_refused() {
     assert!(sim.store.lock().unwrap().updated_image.is_none(), "nothing sent");
     // a newer build goes through; the record keeps the build this host installed
     send_update(&dir, &rec, &id, open(&sim.path), &image_v(1, "1.0.0+60.gccccccc"), &mut |_, _| {}).unwrap();
-    let r = confirm_update(&dir, &rec, &id, open(&sim.path), "1.0.0+60.gccccccc", false).unwrap();
+    let r = confirm_update(&dir, &rec, &id, open(&sim.path), "1.0.0+60.gccccccc", false, None).unwrap();
     assert_eq!(r.firmware_build, 60);
     // even if the dongle claims an older running build, the host's record is the floor
     sim.store.lock().unwrap().running_version = "1.0.0+10.gdddddddd".into();
@@ -129,7 +130,7 @@ fn unexplained_boot_is_refused() {
     let id = e.record.identity;
     send_update(&dir, &rec, &id, open(&sim.path), &image(0, "panicor", 3000), &mut |_, _| {}).unwrap();
     sim.store.lock().unwrap().counters.boot_count += 1; // powered up somewhere else as well
-    let err = confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3", false).unwrap_err();
+    let err = confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3", false, None).unwrap_err();
     assert!(err.contains("not explained") && err.contains("reconfirm"), "{err}");
 }
 
@@ -145,7 +146,7 @@ fn rolled_back_update_is_not_confirmed() {
         st.pending_verify = false;
         st.running_version = "1.0.0".into(); // the previous image
     }
-    let err = confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3", false).unwrap_err();
+    let err = confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3", false, None).unwrap_err();
     assert!(err.contains("rolled back"), "{err}");
     // the session itself was explained and recorded: the next one is a normal session
     let r = panicor_link::record::Record::load(&rec, &id).unwrap();
@@ -166,7 +167,7 @@ fn update_mode_works_across_main_protocol_versions() {
     }
     let img = image(1, "panicor", 5000);
     send_update(&dir, &rec, &id, open(&sim.path), &img, &mut |_, _| {}).unwrap();
-    let r = confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3", false).unwrap();
+    let r = confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3", false, None).unwrap();
     assert_eq!(r.boot_count, e.record.boot_count + 1);
     assert!(!sim.store.lock().unwrap().pending_verify, "confirmed on the device");
     // the dongle back on this host's main version: a normal session explains everything
@@ -185,13 +186,13 @@ fn a_lost_confirm_answer_is_confirmed_on_retry() {
     let path = panicor_link::record::Record::path(&rec, &id);
     let before = std::fs::read(&path).unwrap();
     let before_again = before.clone();
-    confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3", false).unwrap();
+    confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3", false, None).unwrap();
     std::fs::write(&path, before).unwrap(); // as if the answer never arrived
     // without having sent the confirmation, the same picture is a rollback to the same version
-    let err = confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3", false).unwrap_err();
+    let err = confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3", false, None).unwrap_err();
     assert!(err.contains("rolled back"), "{err}");
     std::fs::write(&path, &before_again).unwrap();
-    let r = confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3", true).unwrap();
+    let r = confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3", true, None).unwrap();
     assert_eq!(r.boot_count, e.record.boot_count + 1);
 }
 
@@ -204,7 +205,7 @@ fn no_update_over_a_pending_one() {
     send_update(&dir, &rec, &id, open(&sim.path), &image(1, "panicor", 3000), &mut |_, _| {}).unwrap();
     let err = send_update(&dir, &rec, &id, open(&sim.path), &image(2, "panicor", 3000), &mut |_, _| {}).unwrap_err();
     assert!(err.contains("unconfirmed") && err.contains("confirm it first"), "{err}");
-    confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3", false).unwrap();
+    confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3", false, None).unwrap();
 }
 
 #[test]
@@ -212,7 +213,7 @@ fn confirm_refuses_another_version() {
     let (dir, rec, sim, e) = setup("update-other-version");
     let id = e.record.identity;
     send_update(&dir, &rec, &id, open(&sim.path), &image(1, "panicor", 3000), &mut |_, _| {}).unwrap();
-    let err = confirm_update(&dir, &rec, &id, open(&sim.path), "9.9.9", false).unwrap_err();
+    let err = confirm_update(&dir, &rec, &id, open(&sim.path), "9.9.9", false, None).unwrap_err();
     assert!(err.contains("rolled back") && err.contains("1.2.3"), "{err}");
     assert!(sim.store.lock().unwrap().pending_verify, "not confirmed");
 }
@@ -247,7 +248,8 @@ fn bootloader_update_installs_records_and_never_goes_back() {
 
     send_bootloader(&dir, &rec, &id, open(&sim.path), &bootloader(2, 2), 2, &mut |_, _| {}).unwrap();
     assert_eq!(sim.store.lock().unwrap().bootloader_image.as_deref(), Some(&bootloader(2, 2)[..]));
-    let r = confirm_bootloader(&dir, &rec, &id, open(&sim.path), 2).unwrap();
+    let r = confirm_bootloader(&dir, &rec, &id, open(&sim.path), 2, Some([7; 32])).unwrap();
+    assert_eq!(r.attest.bootloader, Some([7; 32]));
     assert_eq!((r.bootloader_version, r.boot_count), (2, e.record.boot_count + 1));
 
     // older than what this host installed: refused by the host, and by the dongle as well
@@ -269,6 +271,6 @@ fn bootloader_update_waits_for_a_confirmed_firmware() {
     // the new firmware is pending: its staging slot would be the rollback target
     let err = send_bootloader(&dir, &rec, &id, open(&sim.path), &bootloader(2, 1), 1, &mut |_, _| {}).unwrap_err();
     assert!(err.contains("unconfirmed firmware update"), "{err}");
-    confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3", false).unwrap();
+    confirm_update(&dir, &rec, &id, open(&sim.path), "1.2.3", false, None).unwrap();
     send_bootloader(&dir, &rec, &id, open(&sim.path), &bootloader(2, 1), 1, &mut |_, _| {}).unwrap();
 }

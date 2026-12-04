@@ -249,6 +249,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "panicor-proto",
+ "rcgen",
  "ring",
  "rustls",
  "rustls-pki-types",

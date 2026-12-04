@@ -42,6 +42,14 @@ static const uint8_t P256_SPKI[] = {0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x
 
 bool pc_tbs_subject_p256(const uint8_t *tbs, size_t n, uint8_t pub[PC_TBS_PUB_LEN])
 {
+    const uint8_t *name;
+    size_t name_len;
+    return pc_tbs_subject_p256_name(tbs, n, pub, &name, &name_len);
+}
+
+bool pc_tbs_subject_p256_name(const uint8_t *tbs, size_t n, uint8_t pub[PC_TBS_PUB_LEN], const uint8_t **name,
+                              size_t *name_len)
+{
     uint8_t tag;
     size_t len, h;
     if (tbs == NULL || pub == NULL || (h = hdr(tbs, n, &tag, &len)) == 0 || tag != 0x30 || h + len != n) {
@@ -64,6 +72,10 @@ bool pc_tbs_subject_p256(const uint8_t *tbs, size_t n, uint8_t pub[PC_TBS_PUB_LE
         if (i == 1 && (h + len != sizeof(ECDSA_SHA256) || memcmp(p, ECDSA_SHA256, sizeof(ECDSA_SHA256)) != 0)) {
             return false;
         }
+        if (i == 4) {
+            *name = p;
+            *name_len = h + len;
+        }
         p += h + len;
     }
     /* subjectPublicKeyInfo */
@@ -73,4 +85,45 @@ bool pc_tbs_subject_p256(const uint8_t *tbs, size_t n, uint8_t pub[PC_TBS_PUB_LE
     }
     memcpy(pub, p + sizeof(P256_SPKI), PC_TBS_PUB_LEN);
     return true;
+}
+
+/* OID 2.5.4.3 (commonName) */
+static const uint8_t OID_CN[] = {0x06, 0x03, 0x55, 0x04, 0x03};
+
+bool pc_tbs_name_cn_starts(const uint8_t *name, size_t n, const char *prefix)
+{
+    uint8_t tag;
+    size_t len, h;
+    if (name == NULL || prefix == NULL || (h = hdr(name, n, &tag, &len)) == 0 || tag != 0x30 || h + len != n) {
+        return false;
+    }
+    size_t plen = strlen(prefix);
+    bool found = false;
+    const uint8_t *p = name + h, *end = name + n;
+    while (p < end) { /* RelativeDistinguishedName SETs */
+        size_t sl, sh = hdr(p, (size_t)(end - p), &tag, &sl);
+        if (sh == 0 || tag != 0x31) {
+            return false;
+        }
+        const uint8_t *q = p + sh, *send = p + sh + sl;
+        while (q < send) { /* AttributeTypeAndValue SEQUENCEs */
+            size_t al, ah = hdr(q, (size_t)(send - q), &tag, &al);
+            if (ah == 0 || tag != 0x30) {
+                return false;
+            }
+            const uint8_t *a = q + ah;
+            if (al >= sizeof(OID_CN) && memcmp(a, OID_CN, sizeof(OID_CN)) == 0) {
+                const uint8_t *v = a + sizeof(OID_CN);
+                size_t vl, vh = hdr(v, al - sizeof(OID_CN), &tag, &vl);
+                if (vh == 0 || (tag != 0x0c && tag != 0x13) || vh + vl != al - sizeof(OID_CN) || vl < plen ||
+                    memcmp(v + vh, prefix, plen) != 0) {
+                    return false; /* every CN must carry the prefix: no second, other name */
+                }
+                found = true;
+            }
+            q += ah + al;
+        }
+        p += sh + sl;
+    }
+    return found;
 }

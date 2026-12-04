@@ -21,6 +21,36 @@ pub const TYPE_LOG: u8 = 0x06;
 pub const LOG_TEXT: usize = 128;
 pub const LOG_LEN: usize = 8 + LOG_TEXT;
 
+/// Attestation (protocol v12, PLAN.md C46): the host fetches the bundle
+/// `u16 cert_len ‖ attestation certificate (DER) ‖ ESP-TEE token (JSON)` in chunks.
+pub mod attest {
+    /// Host -> device: nonce 32, offset u16, reserved u16.
+    pub const TYPE_REQUEST: u8 = 0x18;
+    /// Device -> host: status u8, len u8, total u16, offset u16, reserved u16, data 200.
+    pub const TYPE_DATA: u8 = 0x07;
+    pub const NONCE_LEN: usize = 32;
+    pub const REQUEST_LEN: usize = 36;
+    pub const CHUNK: usize = 200;
+    pub const DATA_LEN: usize = 8 + CHUNK;
+    /// Largest bundle the device produces.
+    pub const MAX: usize = 4096;
+
+    pub const OK: u8 = 0;
+    pub const UNSUPPORTED: u8 = 1;
+    pub const FAILED: u8 = 2;
+    pub const BAD_OFFSET: u8 = 3;
+
+    pub fn describe(status: u8) -> &'static str {
+        match status {
+            OK => "ok",
+            UNSUPPORTED => "attestation not supported (firmware without ESP-TEE)",
+            FAILED => "the device could not produce the attestation",
+            BAD_OFFSET => "offset beyond the attestation data",
+            _ => "unknown status",
+        }
+    }
+}
+
 /// Firmware update over an authenticated session (docs/protocol.md, PLAN.md C29).
 pub mod update {
     /// The firmware's app update slot (firmware/partitions.csv): the largest image.
@@ -480,6 +510,10 @@ pub enum Message {
     UpdateState(UpdateState),
     /// Session, device -> host: a log line (PLAN.md C31).
     Log(DeviceLog),
+    /// Session, host -> device: the attestation bundle for `nonce`, from `offset` (C46).
+    AttestRequest { nonce: [u8; attest::NONCE_LEN], offset: u16 },
+    /// Session, device -> host: `data` (0..=attest::CHUNK bytes) of a `total`-byte bundle.
+    AttestData { status: u8, total: u16, offset: u16, data: Vec<u8> },
 }
 
 /// LOG: one line of the device's log, as the device wrote it.
@@ -612,6 +646,22 @@ impl Message {
                 b[8..8 + n].copy_from_slice(&t[..n]);
                 (TYPE_LOG, b)
             }
+            Self::AttestRequest { nonce, offset } => {
+                let mut b = vec![0u8; attest::REQUEST_LEN];
+                b[..attest::NONCE_LEN].copy_from_slice(nonce);
+                b[32..34].copy_from_slice(&offset.to_le_bytes());
+                (attest::TYPE_REQUEST, b)
+            }
+            Self::AttestData { status, total, offset, data } => {
+                let n = data.len().min(attest::CHUNK);
+                let mut b = vec![0u8; attest::DATA_LEN];
+                b[0] = *status;
+                b[1] = n as u8;
+                b[2..4].copy_from_slice(&total.to_le_bytes());
+                b[4..6].copy_from_slice(&offset.to_le_bytes());
+                b[8..8 + n].copy_from_slice(&data[..n]);
+                (attest::TYPE_DATA, b)
+            }
             Self::UpdateAck { stage, status, offset } => {
                 let mut b = vec![*stage, *status, 0, 0];
                 b.extend_from_slice(&offset.to_le_bytes());
@@ -648,6 +698,8 @@ fn expected_len(t: u8) -> Result<usize, ProtoError> {
         TYPE_UPDATE_CONFIRM => Ok(update::CONFIRM_LEN),
         TYPE_UPDATE_STATE => Ok(update::STATE_LEN),
         TYPE_LOG => Ok(LOG_LEN),
+        attest::TYPE_REQUEST => Ok(attest::REQUEST_LEN),
+        attest::TYPE_DATA => Ok(attest::DATA_LEN),
         other => Err(ProtoError::UnknownType(other)),
     }
 }
@@ -747,6 +799,27 @@ impl MessageDecoder {
                     // the device's own text: shown, never interpreted; invalid UTF-8 replaced
                     text: String::from_utf8_lossy(&body[8..8 + n]).chars().filter(|c| !c.is_control()).collect(),
                 })
+            }
+            attest::TYPE_REQUEST => {
+                if body[34..36] != [0, 0] {
+                    return Err(ProtoError::BadValue("ATTEST_REQUEST reserved"));
+                }
+                Message::AttestRequest {
+                    nonce: body[..attest::NONCE_LEN].try_into().expect("32"),
+                    offset: u16::from_le_bytes([body[32], body[33]]),
+                }
+            }
+            attest::TYPE_DATA => {
+                let n = body[1] as usize;
+                if n > attest::CHUNK || body[6..8] != [0, 0] || body[8 + n..].iter().any(|&b| b != 0) {
+                    return Err(ProtoError::BadValue("ATTEST_DATA length or padding"));
+                }
+                Message::AttestData {
+                    status: body[0],
+                    total: u16::from_le_bytes([body[2], body[3]]),
+                    offset: u16::from_le_bytes([body[4], body[5]]),
+                    data: body[8..8 + n].to_vec(),
+                }
             }
             TYPE_UPDATE_ACK => {
                 if body[2..4] != [0, 0] {

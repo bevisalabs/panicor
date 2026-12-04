@@ -131,6 +131,27 @@ static esp_err_t ik_sign(const uint8_t hash[32], uint8_t sig[PANICOR_TEE_SIG_LEN
     return ok ? ESP_OK : ESP_FAIL;
 }
 
+/* ESP-TEE's attestation key (TEE-only, the key the attestation token is signed with).
+ * Created like ESP-TEE's attestation code does when it does not exist yet. */
+static esp_err_t att_pub(uint8_t pub[PANICOR_TEE_PUB_LEN])
+{
+    esp_tee_sec_storage_key_cfg_t cfg = {.id = CONFIG_SECURE_TEE_ATT_KEY_STR_ID,
+                                         .type = ESP_SEC_STG_KEY_ECDSA_SECP256R1,
+                                         .flags = SEC_STORAGE_FLAG_TEE_ONLY};
+    esp_err_t err = esp_tee_sec_storage_gen_key(&cfg);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) { /* INVALID_STATE: exists */
+        return err;
+    }
+    esp_tee_sec_storage_ecdsa_pubkey_t p;
+    if ((err = esp_tee_sec_storage_ecdsa_get_pubkey(&cfg, &p)) != ESP_OK) {
+        return err;
+    }
+    pub[0] = 0x04;
+    memcpy(pub + 1, p.pub_x, 32);
+    memcpy(pub + 33, p.pub_y, 32);
+    return ESP_OK;
+}
+
 static esp_err_t ek_pub(uint8_t pub[PANICOR_TEE_PUB_LEN])
 {
     esp_tee_sec_storage_key_cfg_t cfg = {.id = PANICOR_TEE_EK_ID, .type = ESP_SEC_STG_KEY_ECDSA_SECP256R1};
@@ -167,17 +188,25 @@ esp_err_t _ss_panicor_tee_ik_certify(const uint8_t *tbs, size_t len, uint8_t *si
     memcpy(buf, tbs, len); /* checked and signed: the same bytes */
 
     uint8_t subject[PANICOR_TEE_PUB_LEN], key[PANICOR_TEE_PUB_LEN];
-    if (!pc_tbs_subject_p256(buf, len, subject)) {
+    const uint8_t *name;
+    size_t name_len;
+    if (!pc_tbs_subject_p256_name(buf, len, subject, &name, &name_len)) {
         return ESP_ERR_INVALID_ARG;
     }
+    /* The subject key must be one of the TEE's keys, under that key's own name. */
     esp_err_t err = ik_pub(key);
     if (err != ESP_OK) {
         return err;
     }
-    bool allowed = memcmp(subject, key, sizeof(key)) == 0;
+    bool allowed = memcmp(subject, key, sizeof(key)) == 0 && pc_tbs_name_cn_starts(name, name_len, PANICOR_TEE_CN_DEVICE);
     if (!allowed && ek_pub(key) == ESP_OK) {
-        allowed = memcmp(subject, key, sizeof(key)) == 0;
+        allowed = memcmp(subject, key, sizeof(key)) == 0 && pc_tbs_name_cn_starts(name, name_len, PANICOR_TEE_CN_EPOCH);
     }
+#if CONFIG_SECURE_TEE_ATTESTATION
+    if (!allowed && att_pub(key) == ESP_OK) {
+        allowed = memcmp(subject, key, sizeof(key)) == 0 && pc_tbs_name_cn_starts(name, name_len, PANICOR_TEE_CN_ATTEST);
+    }
+#endif
     if (!allowed) {
         return ESP_ERR_NOT_ALLOWED;
     }
@@ -236,4 +265,23 @@ esp_err_t _ss_panicor_tee_bod_test(void)
     brownout_isr(NULL);
 #endif
     return ESP_ERR_NOT_SUPPORTED;
+}
+
+/* The attestation public key (created if missing), for the app to request its certificate. */
+esp_err_t _ss_panicor_tee_att_pubkey(uint8_t *pub)
+{
+#if CONFIG_SECURE_TEE_ATTESTATION
+    if (!esp_tee_buf_in_ree(pub, PANICOR_TEE_PUB_LEN)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    uint8_t local[PANICOR_TEE_PUB_LEN];
+    esp_err_t err = att_pub(local);
+    if (err == ESP_OK) {
+        memcpy(pub, local, sizeof(local));
+    }
+    return err;
+#else
+    (void)pub;
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
 }
