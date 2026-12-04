@@ -1881,9 +1881,20 @@ flowchart LR
        TEE 192 KB, app 512 KB, bootloader 48 KB. Not on hardware yet: changing the layout
        needs a full reflash (NVS moves → re-enrolment) and a TEE-aware bootloader in the
        recovery slot too (an old recovery bootloader would start the app without its TEE).
+       On hardware 2026-12-04 (second devkit, `secure.sh reflash dev`, nothing burnt): the
+       bootloader loads and starts the TEE, secure storage runs in development mode, the app
+       starts. With flash encryption the blank OTA data of app and TEE must be written
+       encrypted (an erased sector decrypts to garbage: "Both tee_otadata sectors are
+       invalid"). Enrolment fails: exporting the eFuse device key's public key through the
+       ECDSA peripheral never yields a result from the app (REE) under the TEE, and ESP-IDF's
+       driver retries forever (task watchdog). So the app cannot use the eFuse key next to
+       the TEE: step 2 must route the device key (export, sign) through a TEE service — which
+       is the shielding wanted anyway. Until then the devkit is not enrolled (reflash the
+       non-TEE build to get it back).
     2. [ ] EK in the TEE: generated per epoch in secure storage, TLS signs through it; the
-       epoch-key challenge answered through it. IK: decide between staying in the eFuse ECDSA
-       block (shielded by our own APM configuration) or moving into the TEE storage.
+       epoch-key challenge answered through it. IK: stays in the eFuse ECDSA block, used only
+       through a custom TEE service (public key export, sign) — the app cannot drive the
+       ECDSA peripheral with it under the TEE (seen on hardware).
     3. [ ] Attestation: a protocol message (session mode, version bump) with the TEE token;
        the host checks the firmware hashes against what it installed.
     4. [ ] TEE updates: an extension of the update mode (new stage/messages, existing vectors

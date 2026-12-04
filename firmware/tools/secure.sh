@@ -200,31 +200,35 @@ reflash)
     efuse_summary "before-reflash"
     s="$state/efuse-before-reflash.txt"
     [ "$(field "$s" SECURE_BOOT_EN)" = True ] || { echo "Secure Boot is not on: use flash-first"; exit 1; }
-    case "$(field "$s" SPI_BOOT_CRYPT_CNT)" in Enable|0b001|1) ;; *)
-        echo "flash encryption is not in development mode (SPI_BOOT_CRYPT_CNT $(field "$s" SPI_BOOT_CRYPT_CNT))"; exit 1 ;; esac
+    grep -qE '^SPI_BOOT_CRYPT_CNT \(BLOCK0\).*\(0b001\)' "$s" \
+        || { echo "flash encryption is not in development mode (SPI_BOOT_CRYPT_CNT must be 0b001)"; exit 1; }
     [ "$(field "$s" DIS_DOWNLOAD_MODE)" = False ] && [ "$(field "$s" ENABLE_SECURITY_DOWNLOAD)" = False ] \
         || { echo "ROM download mode is closed or secure: no encrypted writes"; exit 1; }
-    pt=$(sed -n 's/^CONFIG_PARTITION_TABLE_OFFSET=//p' "$b/sdkconfig")
+    # Everything ESP-IDF would flash (flash_args: partition table, blank OTA data of app and
+    # TEE, TEE, app), signed images where they exist, written encrypted: with flash encryption
+    # an erased sector reads back as garbage, so even the blank OTA data must be written. The
+    # bootloader goes to the primary and the recovery slot.
     bl=$(sed -n 's/^CONFIG_BOOTLOADER_OFFSET_IN_FLASH=//p' "$b/sdkconfig")
-    app=$(python3 "$IDF_PATH/components/partition_table/parttool.py" -q --partition-table-file \
-        "$b/partition_table/partition-table.bin" --partition-table-offset "$pt" get_partition_info \
-        --partition-name ota_0 --info offset)
-    imgs=("$bl" "$b/signed/bootloader.bin" "$pt" "$b/partition_table/partition-table.bin" "$app" "$b/signed/panicor.bin")
+    imgs=("$bl" "$b/signed/bootloader.bin")
+    while read -r off f; do
+        case "$f" in
+        panicor.bin) f="$b/signed/panicor.bin" ;;
+        esp_tee/esp_tee.bin) f="$b/signed/esp_tee.bin" ;;
+        *) f="$b/$f" ;;
+        esac
+        [ -f "$f" ] || { echo "missing $f (build, then sign)"; exit 1; }
+        imgs+=("$off" "$f")
+    done < <(grep -E '^0x[0-9a-fA-F]+ ' "$b/flash_args")
     rec=$(sed -n 's/^CONFIG_BOOTLOADER_RECOVERY_OFFSET=//p' "$b/sdkconfig")
     [ -n "$rec" ] && imgs+=("$rec" "$b/signed/bootloader.bin")
-    if grep -q '^CONFIG_SECURE_ENABLE_TEE=y' "$b/sdkconfig"; then
-        [ -f "$b/signed/esp_tee.bin" ] || { echo "missing $b/signed/esp_tee.bin (sign)"; exit 1; }
-        tee=$(python3 "$IDF_PATH/components/partition_table/parttool.py" -q --partition-table-file \
-            "$b/partition_table/partition-table.bin" --partition-table-offset "$pt" get_partition_info \
-            --partition-name tee_0 --info offset)
-        imgs+=("$tee" "$b/signed/esp_tee.bin")
-    fi
     echo "Erase the whole flash of $PANICOR_SERIAL, then write encrypted:"
     for ((i = 0; i < ${#imgs[@]}; i += 2)); do echo "  ${imgs[i]}  ${imgs[i+1]#"$b"/}"; done
     echo "No eFuse is burnt. All data on the dongle is lost: re-enrol it afterwards."
     read -r -p "Type 'reflash' to go on: " a
     [ "$a" = reflash ] || { echo "stopped"; exit 1; }
-    esptool --chip "$chip" --port "$PANICOR_PORT" erase-flash
+    # --force: esptool refuses to erase a chip with security features; here the ROM download
+    # mode stays open, so a failed write can be repeated.
+    esptool --chip "$chip" --port "$PANICOR_PORT" erase-flash --force
     esptool --chip "$chip" --port "$PANICOR_PORT" --after hard-reset write-flash --encrypt --force "${imgs[@]}"
     ;;
 update)
