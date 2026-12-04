@@ -92,6 +92,22 @@ fn known_ik_publics(record_dir: &Path) -> Vec<Vec<u8>> {
     Record::load_all(record_dir).unwrap_or_default().into_iter().flatten().filter_map(|r| r.ik_public).collect()
 }
 
+/// Public keys `prepare` stored after the key stage (`<dir>/prepared/<serial>.ik_public`, hex):
+/// an ESP32-H2 cannot read its own back once the release flash erased NVS.
+fn prepared_ik_publics(dir: &Path) -> Vec<Vec<u8>> {
+    let Ok(entries) = std::fs::read_dir(dir.join("prepared")) else { return vec![] };
+    entries
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().is_some_and(|x| x == "ik_public"))
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+        .filter_map(|t| {
+            let t = t.trim();
+            (t.len() % 2 == 0).then(|| (0..t.len()).step_by(2).map(|i| u8::from_str_radix(&t[i..i + 2], 16).ok()).collect::<Option<Vec<u8>>>()).flatten()
+        })
+        .filter(|k| k.len() == prov::PUBKEY_LEN && k[0] == 0x04)
+        .collect()
+}
+
 /// The INFO security report, one line per item, then the release verdict.
 pub fn describe_security(r: &prov::SecurityReport) -> String {
     use prov::efuse;
@@ -387,6 +403,7 @@ pub fn enroll<F: Read + Write + AsRawFd>(
             // device adopts only the one its eFuse key signs for.
             let mut candidates: Vec<Vec<u8>> = opts.ik_public.iter().cloned().collect();
             candidates.extend(known_ik_publics(record_dir));
+            candidates.extend(prepared_ik_publics(dir));
             // a link failure ends the search; only the device's "not this key" moves on
             let mut adopted = false;
             for k in &candidates {

@@ -1,5 +1,21 @@
-# ESP32-C5 part of the file without the suffix (ESP-IDF loads <defaults file>.<target> after it).
+# ESP32-C5 part of sdkconfig.defaults.release (ESP-IDF loads <file>.<target> after it).
 # The C5 numbers its brownout levels the other way round from the H2: level 7 is its lowest
 # (2.51 V). Level 4 (2.92 V) matches the H2's level 7 (2.94 V) for the earliest reaction
 # (PLAN.md C35, C40).
 CONFIG_ESP_BROWNOUT_DET_LVL_SEL_4=y
+# Release boards are built for the newest chip revision we order (PLAN.md C41 d): v1.2 has
+# HUK-576 fixed; select v1.3 here when the ordered chips are v1.3. The bootloader refuses to
+# start on an older chip, and `panicor-provision prepare` refuses it before burning anything.
+CONFIG_ESP32C5_REV_MIN_102=y
+# XTS-AES pseudo rounds at HIGH (AR2026-001), burnt by the bootloader at the first boot.
+CONFIG_SECURE_FLASH_PSEUDO_ROUND_FUNC=y
+CONFIG_SECURE_FLASH_PSEUDO_ROUND_FUNC_STRENGTH_HIGH=y
+# ECC constant time forced by eFuse (ESP-IDF's app start burns it, then write-protects the
+# side-channel group: SEC_DPA_LEVEL and XTS_DPA_CLK_ENABLE must be burnt BEFORE the first boot,
+# which `panicor-provision prepare` does; docs/c5-release.md).
+CONFIG_ESP_CRYPTO_FORCE_ECC_CONSTANT_TIME_POINT_MUL=y
+# Recovery bootloader and bootloader anti-rollback as in sdkconfig.defaults.secure-dev.esp32c5.
+CONFIG_BOOTLOADER_RECOVERY_ENABLE=y
+CONFIG_BOOTLOADER_RECOVERY_OFFSET=0x3F0000
+CONFIG_BOOTLOADER_ANTI_ROLLBACK_ENABLE=y
+CONFIG_BOOTLOADER_SECURE_VERSION=0

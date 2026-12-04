@@ -31,6 +31,32 @@ menu "panicor"
                 ESP32-C6 fallback builds use this until a DS (RSA) backend is needed.
     endchoice
 
+    config PANICOR_HARDEN_EFUSES
+        bool "Burn the hardening eFuses at the first secure boot (ESP32-C5)"
+        depends on IDF_TARGET_ESP32C5 && SECURE_BOOT
+        default y
+        help
+            PLAN.md C41 c, docs/c5-release.md. With Secure Boot on, at start-up: raise the
+            side-channel eFuses (SEC_DPA_LEVEL, XTS_DPA_PSEUDO_LEVEL, XTS_DPA_CLK_ENABLE,
+            ECC_FORCE_CONST_TIME) and write-protect their group, while ESP-IDF has not done so
+            (development builds: SECURE_BOOT_SKIP_WRITE_PROTECTION_SCA; release boards get
+            them from the host before the first boot); copy the bootloader to the recovery
+            slot and burn its sector (BOOTLOADER_RECOVERY_ENABLE); enable bootloader
+            anti-rollback and raise it to the running bootloader's version
+            (BOOTLOADER_ANTI_ROLLBACK_ENABLE). Irreversible, each step verified first.
+
+    config PANICOR_HARDEN_DPA_LEVEL
+        int "SEC_DPA_LEVEL to burn (0-3)"
+        depends on PANICOR_HARDEN_EFUSES
+        range 0 3
+        default 3
+
+    config PANICOR_HARDEN_XTS_PSEUDO_LEVEL
+        int "XTS_DPA_PSEUDO_LEVEL to burn (0-3, with flash encryption)"
+        depends on PANICOR_HARDEN_EFUSES
+        range 0 3
+        default 3
+
     config PANICOR_TAMPER_MESH
         bool "Check the PCB tamper mesh"
         default y

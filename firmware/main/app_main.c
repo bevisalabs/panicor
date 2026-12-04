@@ -13,6 +13,9 @@
 #include "esp_sleep.h"
 #endif
 #include "hostlog.h"
+#if CONFIG_PANICOR_HARDEN_EFUSES
+#include "secfuse.h"
+#endif
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -192,6 +195,9 @@ void app_main(void)
 
     ESP_ERROR_CHECK(rng_init());
     ESP_ERROR_CHECK(store_init());
+#if CONFIG_PANICOR_HARDEN_EFUSES
+    secfuse_apply(); /* before the first session: hardening eFuses (PLAN.md C41 c) */
+#endif
     if (store_committed()) {
         /* Power-ups since COMMIT: the host refuses a device that was powered elsewhere. */
         /* Never inside the log macro: below the log level ESP_LOGI is compiled out, arguments

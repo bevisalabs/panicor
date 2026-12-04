@@ -12,3 +12,6 @@ CONFIG_PANICOR_SWITCH_GPIO=-1
 CONFIG_PANICOR_TAMPER_EFUSE_MARKER=n
 # No radio is used (the C5 has Wi-Fi 6, BT LE and 802.15.4; none is initialised).
 CONFIG_ESP_WIFI_ENABLED=n
+# The devkit D0:CF:13:E5:D1:28 burns no hardening eFuses (user, 2026-12-04: no burning there for
+# now). A fresh devkit that should get them: build with this line changed to y (PLAN.md C41 c).
+CONFIG_PANICOR_HARDEN_EFUSES=n

@@ -325,7 +325,7 @@ fn run_args(a: Args, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<(),
             );
             say!(out, 
                 "WARNING: the dongle copies it over its bootloader. A power loss during that copy (about half a \
-                 second) leaves it unbootable FOR GOOD: no recovery bootloader is set up (none on the ESP32-H2)."
+                 second) leaves it unbootable FOR GOOD unless it has a recovery bootloader (C5 release boards; the ESP32-H2 has none)."
             );
             if !a.yes {
                 sayn!(out, "Type 'bootloader' to send it (panicord must be stopped): ");
@@ -381,7 +381,9 @@ fn run_args(a: Args, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<(),
                 Probe::Open(i) => Ok(i),
                 Probe::Committed => Err("the dongle is already committed".into()),
             };
-            prepare::prepare(&p, input, out, &mut info)
+            // key stage: GENKEY with the burn confirmation (the typed "burn" above it)
+            let mut genkey = || crate::Client::connect(open(&port)?)?.genkey(true);
+            prepare::prepare(&p, input, out, &mut info, &mut genkey)
         }
         "info" => {
             let port = need(&a.port, "--port")?;

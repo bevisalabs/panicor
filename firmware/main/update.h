@@ -15,7 +15,8 @@
 uint8_t update_begin(const pc_update_begin_t *b);
 /* The same for a bootloader (b->secure_version = the bootloader version, never below the
  * running one): staged in the passive app slot, verified as a bootloader (with Secure Boot:
- * its signature), then update_finish() copies it over offset 0 (no recovery on power loss). */
+ * its signature), then update_finish() copies it over the bootloader: first into the recovery
+ * slot when the ROM uses one (C5), then over the primary one (H2: no recovery on power loss). */
 uint8_t update_begin_bootloader(const pc_update_begin_t *b);
 /* Next chunk; must continue exactly at the bytes written so far. */
 uint8_t update_write(uint32_t offset, const uint8_t *data, size_t len);

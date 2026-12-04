@@ -2,6 +2,9 @@
 
 #include <string.h>
 
+#include "bootslot.h"
+#include "secfuse.h"
+
 #include "esp_app_desc.h"
 #include "esp_bootloader_desc.h"
 #include "esp_efuse.h"
@@ -31,20 +34,6 @@ static struct {
     uint8_t sha256[32];
     psa_hash_operation_t sha;
 } s;
-
-/* The bootloader region (ESP_PRIMARY_BOOTLOADER_OFFSET up to the partition table) as a partition. */
-static const esp_partition_t *primary_bootloader(void)
-{
-    const esp_partition_t *p =
-        esp_partition_find_first(ESP_PARTITION_TYPE_BOOTLOADER, ESP_PARTITION_SUBTYPE_BOOTLOADER_PRIMARY, NULL);
-    if (p == NULL &&
-        esp_partition_register_external(NULL, ESP_PRIMARY_BOOTLOADER_OFFSET, ESP_BOOTLOADER_SIZE, "PrimaryBTLDR",
-                                        ESP_PARTITION_TYPE_BOOTLOADER, ESP_PARTITION_SUBTYPE_BOOTLOADER_PRIMARY,
-                                        &p) != ESP_OK) {
-        return NULL;
-    }
-    return p;
-}
 
 /* The version of the bootloader in flash. Not esp_bootloader_get_description(): in an app that
  * returns the app's own compiled-in copy (CONFIG_BOOTLOADER_PROJECT_VER of the app's build),
@@ -95,7 +84,7 @@ static uint8_t begin(const pc_update_begin_t *b, bool bootloader)
         if (update_pending()) {
             return PC_UPDATE_NOT_NOW;
         }
-        primary = primary_bootloader();
+        primary = bootslot_primary();
         if (primary == NULL) {
             return PC_UPDATE_NO_SLOT;
         }
@@ -155,27 +144,11 @@ uint8_t update_begin_bootloader(const pc_update_begin_t *b)
     return begin(b, true);
 }
 
-/* SHA-256 over the first `len` bytes of `p` (decrypted reads with flash encryption). */
-static bool region_matches(const esp_partition_t *p, uint32_t len, const uint8_t want[32])
-{
-    static uint8_t buf[512];
-    uint8_t got[32];
-    size_t glen = 0;
-    psa_hash_operation_t c = PSA_HASH_OPERATION_INIT;
-    bool ok = psa_hash_setup(&c, PSA_ALG_SHA_256) == PSA_SUCCESS;
-    for (uint32_t at = 0; ok && at < len; at += sizeof(buf)) {
-        uint32_t n = len - at < sizeof(buf) ? len - at : sizeof(buf);
-        ok = esp_partition_read(p, at, buf, n) == ESP_OK && psa_hash_update(&c, buf, n) == PSA_SUCCESS;
-    }
-    ok = ok && psa_hash_finish(&c, got, sizeof(got), &glen) == PSA_SUCCESS && memcmp(got, want, 32) == 0;
-    psa_hash_abort(&c);
-    return ok;
-}
-
-/* The checked bootloader in the staging slot goes over the primary bootloader. A power loss during the
- * copy (about half a second) leaves no bootable bootloader: the H2 has no recovery
- * bootloader in ROM (PLAN.md C30c, risk accepted). Read back and copied a second time once if
- * the read-back differs. */
+/* The checked bootloader in the staging slot goes over the bootloader. With a recovery
+ * bootloader the ROM uses (C5, PLAN.md C41 c) it is written there first, then over the
+ * primary one, each read back: a power loss during either copy leaves one valid bootloader.
+ * Without one (H2) a power loss during the copy (about half a second) leaves none
+ * (PLAN.md C30c, risk accepted). */
 static uint8_t install_bootloader(void)
 {
     esp_bootloader_desc_t desc;
@@ -184,16 +157,24 @@ static uint8_t install_bootloader(void)
         ESP_LOGW(TAG, "bootloader rejected: version does not match UPDATE_BEGIN_BOOTLOADER");
         return PC_UPDATE_IMAGE_REJECTED;
     }
-    uint32_t len = (s.size + SPI_FLASH_SEC_SIZE - 1) / SPI_FLASH_SEC_SIZE * SPI_FLASH_SEC_SIZE;
-    for (int attempt = 0; attempt < 2; attempt++) {
-        ESP_LOGW(TAG, "writing the bootloader (version %lu): keep the power on", (unsigned long)desc.version);
-        if (esp_partition_copy(s.primary, 0, s.part, 0, len) == ESP_OK && region_matches(s.primary, s.size, s.sha256)) {
-            ESP_LOGW(TAG, "bootloader %lu installed", (unsigned long)desc.version);
-            return PC_UPDATE_OK;
-        }
-        ESP_LOGE(TAG, "bootloader copy failed or differs, attempt %d", attempt + 1);
+    if (!secfuse_bootloader_allowed(desc.secure_version)) {
+        /* below the bootloader anti-rollback eFuse: the ROM would not boot it */
+        ESP_LOGW(TAG, "bootloader rejected: anti-rollback version %u below the eFuse", desc.secure_version);
+        return PC_UPDATE_OLDER_VERSION;
     }
-    return PC_UPDATE_FLASH_ERROR;
+    const esp_partition_t *rec = secfuse_recovery_active();
+    if (rec != NULL) {
+        ESP_LOGW(TAG, "writing the recovery bootloader (version %lu)", (unsigned long)desc.version);
+        if (!bootslot_copy(rec, s.part, s.size, s.sha256)) {
+            return PC_UPDATE_FLASH_ERROR; /* the primary bootloader is untouched */
+        }
+    }
+    ESP_LOGW(TAG, "writing the bootloader (version %lu): keep the power on", (unsigned long)desc.version);
+    if (!bootslot_copy(s.primary, s.part, s.size, s.sha256)) {
+        return PC_UPDATE_FLASH_ERROR;
+    }
+    ESP_LOGW(TAG, "bootloader %lu installed%s", (unsigned long)desc.version, rec ? " (recovery copy too)" : "");
+    return PC_UPDATE_OK;
 }
 
 uint8_t update_write(uint32_t offset, const uint8_t *data, size_t len)

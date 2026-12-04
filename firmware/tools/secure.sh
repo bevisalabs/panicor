@@ -13,8 +13,9 @@
 #   secure.sh update-bootloader dev  the signed bootloader over the link (RISK: power loss
 #                                    during the device's copy bricks it; a dev board can be
 #                                    reflashed over USB, a release board not)
-#   secure.sh export release DIR     the unsigned release image set + flash.txt for
-#                                    `panicor-provision prepare` (each host signs with its own keys)
+#   secure.sh export release DIR     the unsigned release image set + flash.txt and the key
+#                                    stage (DIR/keystage) for `panicor-provision prepare`
+#                                    (each host signs with its own keys)
 #
 # MODE: dev (development devkit, project signing key) or release. Release boards are prepared
 # by the host that owns them (panicor-provision prepare / panicorctl control), not here.
@@ -214,6 +215,25 @@ export)
     printf '# panicor release image set (unsigned; panicor-provision prepare signs it with the host keys)\n%s bootloader.bin\n%s partition-table.bin\n0x20000 panicor.bin\n' "$bl" "$pt" >"$out/flash.txt"
     (cd "$out" && sha256sum bootloader.bin partition-table.bin panicor.bin >SHA256SUMS)
     echo "image set in $out:"; cat "$out/flash.txt"
+    # The key stage (PLAN.md C41 c.4): a plain build (no Secure Boot, eFuse key backend) that
+    # `prepare` runs once before the release set, so the device key is burnt while RD_DIS is
+    # still writable (the first secure boot write-protects it).
+    kb="$here/build-keystage$sfx"
+    rm -rf "$kb"
+    kd="sdkconfig.defaults"
+    [ "$PANICOR_BOARD" = devkit ] && kd="$kd;sdkconfig.defaults.devkit$sfx"
+    (cd "$here" && idf.py -B "$kb" -D IDF_TARGET="$PANICOR_CHIP" -D SDKCONFIG="$kb/sdkconfig" -D SDKCONFIG_DEFAULTS="$kd" build)
+    ! grep -q '^CONFIG_SECURE_BOOT=y' "$kb/sdkconfig" || { echo "key stage must not enable Secure Boot"; exit 1; }
+    grep -q '^CONFIG_PANICOR_KEYSTORE_EFUSE_ECDSA=y' "$kb/sdkconfig" || { echo "key stage needs the eFuse key backend"; exit 1; }
+    ko="$out/keystage"
+    mkdir -p "$ko"
+    printf '# panicor key stage (plain, unsigned): burns the device key on GENKEY, then the release set follows\n' >"$ko/flash.txt"
+    grep -E '^0x[0-9a-f]+ ' "$kb/flash_args" | while read -r off f; do
+        cp "$kb/$f" "$ko/$(basename "$f")"
+        echo "$off $(basename "$f")" >>"$ko/flash.txt"
+    done
+    (cd "$ko" && sha256sum ./*.bin >SHA256SUMS)
+    echo "key stage in $ko:"; cat "$ko/flash.txt"
     ;;
 *)
     sed -n '2,13p' "$0"; exit 2 ;;

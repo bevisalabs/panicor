@@ -11,7 +11,7 @@ CFLAGS  += -std=c11 -Wall -Wextra -Werror -Wshadow -Wconversion -Wno-sign-conver
            -DVECTORS_PATH=\"$(abspath $(ROOT)/docs/test-vectors/vectors.txt)\"
 LDLIBS  += -lm
 
-SRCS := test_core.c $(CORE)/src/pc_link.c $(CORE)/src/pc_app.c $(CORE)/src/pc_detect.c $(CORE)/src/pc_mesh.c $(CORE)/src/pc_security.c \
+SRCS := test_core.c $(CORE)/src/pc_link.c $(CORE)/src/pc_app.c $(CORE)/src/pc_detect.c $(CORE)/src/pc_mesh.c $(CORE)/src/pc_security.c $(CORE)/src/pc_harden.c \
         $(BNO)/src/bno08x_proto.c
 
 BNO_SRCS := test_bno.c $(BNO)/src/bno08x_core.c $(BNO)/src/bno08x_proto.c

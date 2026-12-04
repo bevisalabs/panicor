@@ -11,6 +11,7 @@
 #include "pc_link.h"
 #include "pc_mesh.h"
 #include "pc_security.h"
+#include "pc_harden.h"
 
 #ifndef VECTORS_PATH
 #error "VECTORS_PATH must point to docs/test-vectors/vectors.txt"
@@ -939,6 +940,103 @@ static void test_security_flags(void)
     CHECK(pc_security_flags(&e) == (release & ~PC_STATE_FLAG_EFUSE_IDENTITY));
 }
 
+/* A fresh C5 at its first secure boot, as the release policy sees it. */
+static pc_harden_view_t fresh_c5(void)
+{
+    pc_harden_view_t v = {.secure_boot_en = true, .flash_enc_on = true, .sca_supported = true,
+                          .recovery_supported = true, .arb_supported = true};
+    return v;
+}
+
+static const pc_harden_policy_t RELEASE = {.dpa_level = 3, .xts_pseudo_level = 3, .recovery_sector = 0x3F0,
+                                           .anti_rollback = true};
+
+static void test_harden(void)
+{
+    pc_harden_plan_t p;
+    pc_harden_view_t v = fresh_c5();
+
+    /* first secure boot: all side-channel values, then the lock; recovery setup, no
+     * anti-rollback yet (no recovery bootloader before this boot) */
+    pc_harden_decide(&v, &RELEASE, &p);
+    CHECK(p.sca_burn && p.dpa_level == 3 && p.xts_pseudo_level == 3 && p.xts_clk && p.ecc_const_time);
+    CHECK(p.sca_lock);
+    CHECK(p.recovery_setup && p.recovery_sector == 0x3F0);
+    CHECK(!p.arb_enable && p.arb_version == 0);
+
+    /* the bootloader already burnt pseudo rounds HIGH: not again */
+    v.xts_pseudo_level = 3;
+    pc_harden_decide(&v, &RELEASE, &p);
+    CHECK(p.xts_pseudo_level == 0 && p.dpa_level == 3);
+
+    /* next boot: side channel done and locked, recovery in place: anti-rollback */
+    v.dpa_level = 3;
+    v.xts_clk = v.ecc_const_time = v.sca_locked = true;
+    v.recovery_sector = 0x3F0;
+    pc_harden_decide(&v, &RELEASE, &p);
+    CHECK(!p.sca_burn && !p.sca_lock && !p.recovery_setup);
+    CHECK(p.arb_enable && p.arb_version == 0);
+
+    /* anti-rollback on; a bootloader with secure version 2 runs: raise to 2, never above */
+    v.arb_en = true;
+    v.running_bl_version = 2;
+    pc_harden_decide(&v, &RELEASE, &p);
+    CHECK(!p.arb_enable && p.arb_version == 2);
+    v.arb_efuse_version = 2;
+    pc_harden_decide(&v, &RELEASE, &p);
+    CHECK(p.arb_version == 0);
+    CHECK(pc_harden_bootloader_ok(&v, 2) && pc_harden_bootloader_ok(&v, 3) && !pc_harden_bootloader_ok(&v, 1));
+
+    /* a locked group with values off (this devkit): left alone */
+    pc_harden_view_t dev = fresh_c5();
+    dev.sca_locked = true;
+    pc_harden_decide(&dev, &RELEASE, &p);
+    CHECK(!p.sca_burn && !p.sca_lock);
+
+    /* without Secure Boot nothing is ever burnt */
+    pc_harden_view_t open = fresh_c5();
+    open.secure_boot_en = false;
+    pc_harden_decide(&open, &RELEASE, &p);
+    CHECK(!p.sca_burn && !p.sca_lock && !p.recovery_setup && !p.arb_enable && p.arb_version == 0);
+
+    /* without flash encryption: no pseudo rounds */
+    pc_harden_view_t nofe = fresh_c5();
+    nofe.flash_enc_on = false;
+    pc_harden_decide(&nofe, &RELEASE, &p);
+    CHECK(p.xts_pseudo_level == 0 && p.dpa_level == 3);
+
+    /* recovery disabled (0xFFF) or set elsewhere: not touched; anti-rollback only with a
+     * usable recovery bootloader */
+    pc_harden_view_t dis = fresh_c5();
+    dis.recovery_sector = PC_RECOVERY_SECTOR_DISABLED;
+    pc_harden_decide(&dis, &RELEASE, &p);
+    CHECK(!p.recovery_setup && !p.arb_enable);
+    dis.recovery_sector = 0x200;
+    pc_harden_decide(&dis, &RELEASE, &p);
+    CHECK(!p.recovery_setup && p.arb_enable);
+
+    /* chips without these features (H2): nothing */
+    pc_harden_view_t h2 = {.secure_boot_en = true, .flash_enc_on = true};
+    pc_harden_decide(&h2, &RELEASE, &p);
+    CHECK(!p.sca_burn && !p.sca_lock && !p.recovery_setup && !p.arb_enable);
+    CHECK(pc_harden_bootloader_ok(&h2, 0));
+
+    /* partly set values: only the missing bits, levels never lowered */
+    pc_harden_view_t part = fresh_c5();
+    part.dpa_level = 1;
+    part.xts_clk = true;
+    pc_harden_policy_t low = RELEASE;
+    low.dpa_level = 0;
+    pc_harden_decide(&part, &low, &p);
+    CHECK(p.dpa_level == 0 && !p.xts_clk && p.ecc_const_time && p.sca_lock);
+
+    /* thermometer code */
+    CHECK(pc_arb_bits(0) == 0x0 && pc_arb_bits(1) == 0x1 && pc_arb_bits(2) == 0x3 && pc_arb_bits(4) == 0xF);
+    CHECK(pc_arb_bits(9) == 0xF);
+    CHECK(pc_arb_version(0x0) == 0 && pc_arb_version(0x3) == 2 && pc_arb_version(0xF) == 4);
+    CHECK(pc_arb_version(0x4) == 3); /* invalid pattern: fail closed (highest bit) */
+}
+
 int main(void)
 {
     test_link_vectors();
@@ -960,6 +1058,7 @@ int main(void)
     test_sh2();
     test_mesh();
     test_security_flags();
+    test_harden();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
