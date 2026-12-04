@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Interop test: firmware link/session/provisioning code (ESP-IDF linux target) against the
 # real host tools. Needs: host/target/release built (cargo build --release --examples in host/) and
-# this project built (idf.py --preview -B build-idf6 build here, ESP-IDF 6.1.1).
+# this project built (idf.py --preview -B build-idf6 build here, the ESP-IDF of firmware/idf-version).
 #
 # Scenarios: blank INFO, enroll, locked re-provisioning, arm + motion trigger, arm + sensor
 # stall trigger, arm + SIGTERM disarm, foreign host identity, arm + device kill trigger,

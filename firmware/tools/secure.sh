@@ -31,7 +31,7 @@ env_file="${PANICOR_ENV:-$here/secure.env}"
 # (build-secure-<mode>-<c5|h2>, build-secure-state-<c5|h2>).
 case "${PANICOR_CHIP:-}" in esp32c5|esp32h2) sfx="-${PANICOR_CHIP#esp32}" ;; *) echo "set PANICOR_CHIP (esp32c5 or esp32h2) in $env_file"; exit 2 ;; esac
 [ "$PANICOR_CHIP" = esp32h2 ] || [ "$PANICOR_BOARD" = devkit ] || { echo "no $PANICOR_CHIP board other than the devkit yet"; exit 2; }
-idf_export="${IDF_EXPORT:-$HOME/esp/esp-idf-v6.1.1/export.sh}"
+idf_export="${IDF_EXPORT:-$HOME/esp/esp-idf-v6.1/export.sh}"
 # shellcheck source=/dev/null
 # The ESP-IDF of $idf_export, also when another one is loaded in the calling shell.
 if [ "${IDF_PATH:-}" != "$(dirname "$idf_export")" ]; then

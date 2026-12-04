@@ -6,3 +6,4 @@ set(EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/../../components/panicor_cor
 set(COMPONENTS main)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(panicor-linux-device)
+include(${CMAKE_CURRENT_LIST_DIR}/../../idf-pin.cmake)

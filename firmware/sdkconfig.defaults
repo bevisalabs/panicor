@@ -60,5 +60,6 @@ CONFIG_ESP_TASK_WDT_PANIC=y
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
 # Bootloader version (esp_bootloader_desc_t, PLAN.md C30c): raise it with every bootloader that
-# is shipped; the dongle never installs an older one. 1 = ESP-IDF 5.5.6, 2 = ESP-IDF 6.1.1.
-CONFIG_BOOTLOADER_PROJECT_VER=2
+# is shipped; the dongle never installs an older one. 1 = ESP-IDF 5.5.6, 2 = ESP-IDF 6.1.1,
+# 3 = ESP-IDF release/v6.1 v6.1.1-382-g1c8a2feb (PLAN.md C41 a).
+CONFIG_BOOTLOADER_PROJECT_VER=3

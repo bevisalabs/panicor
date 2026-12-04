@@ -1647,11 +1647,19 @@ flowchart LR
     LOW are bypassed by CPA (AR2026-001): HIGH + XTS clock randomisation; the DPA/constant-time
     eFuses share WR_DIS bit 14, which ESP-IDF's app start sets on Secure Boot builds.
   - Steps:
-    1. [ ] a. ESP-IDF release/v6.1 head (C5 crypto fixes after 6.1.1: ECDSA/MPI lock, public
+    1. [x] a. ESP-IDF release/v6.1 head (C5 crypto fixes after 6.1.1: ECDSA/MPI lock, public
        key coordinate and scalar range checks, key revocation via PSA) as a second install
        `~/esp/esp-idf-v6.1` (6.1.1 stays for reproducing the locked H2's builds); build both
        chips, `make` core tests, run-interop.sh, sessions on the C5; bootloader version 3 if
        the bootloader changes (`BOOTLOADER_PROJECT_VER`); secure.sh/IDF_EXPORT default.
+       Done 2026-12-04, unified (user: "no mixtures on code states"): one pinned ESP-IDF state
+       `v6.1.1-382-g1c8a2feb` (release/v6.1 1c8a2feb, 2026-11-29) in `firmware/idf-version`;
+       `idf-pin.cmake` stops device and interop builds with any other ESP-IDF; secure.sh
+       defaults to `~/esp/esp-idf-v6.1`; bootloader version 3. Fixed on the way: the interop
+       build (esp_brownout.h only with PANICOR_BROWNOUT_SLEEP, broken since C35; tf-psa-crypto
+       link order on the linux target). Results: core tests pass, run-interop.sh 52/52, H2 and
+       C5 builds, C5 runs app + bootloader 3 (update over the link), arming 1.36-1.37 s,
+       50 frames/s. Open: the locked H2 devkit still runs the ESP-IDF 6.1.1 app and bootloader 2.
     2. [x] b. Anti-DPA in software at HIGH (`ESP_CRYPTO_DPA_PROTECTION_LEVEL_HIGH`, C5 and H2,
        no eFuse); measure the cost (TLS handshake, arming time, 100 Hz telemetry).
        Measured on the C5 (ESP-IDF 6.1.1, 3 dry-run armings each): LOW authenticated 0.28 s,

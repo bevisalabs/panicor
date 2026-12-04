@@ -8,8 +8,10 @@
 
 #include "board.h"
 #include "esp_log.h"
+#if CONFIG_PANICOR_BROWNOUT_SLEEP /* not on the linux interop target (no power_supply headers) */
 #include "esp_brownout.h"
 #include "esp_sleep.h"
+#endif
 #include "hostlog.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
