@@ -60,6 +60,11 @@ before any burn.
 | 18 | FLASH_TPUW, DIS_DOWNLOAD_MODE, DIS_DIRECT_BOOT, DIS_USB_SERIAL_JTAG_ROM_PRINT, DIS_USB_SERIAL_JTAG_DOWNLOAD_MODE, ENABLE_SECURITY_DOWNLOAD, UART_PRINT_CONTROL, FORCE_SEND_RESUME, SECURE_VERSION, SECURE_BOOT_DISABLE_FAST_WAKE | nobody (ESP-IDF 6.1 does not) | must never be set: it would freeze the app's `SECURE_VERSION` |
 | 23–28 | BLOCK_KEY0–5 | with each key | |
 
+ESP-IDF's app start aborts on every boot if `ESP_CRYPTO_FORCE_ECC_CONSTANT_TIME_POINT_MUL` is on
+and `ECC_FORCE_CONST_TIME` cannot be burnt (group 14 already locked with it at 0): such a board
+never starts that image (seen on the devkit 2026-12-04; an update rolls back, a first image
+would not). Step 1 burns it before, so the release flow never meets this.
+
 Not write-protectable at all: `RECOVERY_BOOTLOADER_FLASH_SECTOR`,
 `BOOTLOADER_ANTI_ROLLBACK_EN`, `BOOTLOADER_ANTI_ROLLBACK_SECURE_VERSION`. Code running on the
 chip could still add bits (sector 0xFFF = recovery off; a higher version = the board refuses its
