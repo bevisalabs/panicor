@@ -1719,6 +1719,34 @@ flowchart LR
     (locked off) and has no usable Key Manager (chip v1.0): a release-grade test needs a fresh
     C5, ideally the newest revision.
 
+- [ ] C42. **Drop the ESP32-H2** (requested 2026-12-04: "do not care any longer"; development
+  mode covers hardware and protocol, AGENTS.md)
+  - Goal: one chip, the ESP32-C5, in firmware, build tools, host and docs; the H2-only protocol
+    parts (option B) removed with a protocol version bump. The frozen update mode is untouched.
+  - Reasons: no public-key export (option B: SET_PUBKEY, status 6, `--ik-public`, NVS copy of
+    the public key, prepare's key file), no recovery bootloader and no bootloader anti-rollback
+    in ROM, the brownout ROM loop, surprising eFuse write-protection groups, two code paths
+    everywhere.
+  - What breaks (accepted): the locked H2 devkit gets no new firmware and does not talk to
+    hosts with protocol v11 (it stays on v10); the H2 PCB design in `hardware/gen` is obsolete
+    until the C5 PCB (separate step, C43).
+  - Steps:
+    1. [ ] Protocol v11: SET_PUBKEY (0x07) and status 6 removed; INFO eFuse bit 13
+       (ECDSA_FORCE_USE_HARDWARE_K, H2 only) reserved; docs/protocol.md, test vectors, both
+       codecs, the simulator (no "H2-like" device), interop.
+    2. [ ] Firmware: C5 only (board.h, Kconfig, keystore without option B, provision.c,
+       secinfo/secfuse/update_ota without H2 branches); the `.esp32c5` defaults merged into
+       their base files, `devkit-h2` removed; the linux interop build uses the C5 map.
+    3. [ ] Build tools: secure.sh without PANICOR_CHIP (build dirs `build-secure-<mode>`),
+       secure.env = the C5 devkit; led-on test without the H2.
+    4. [ ] Host: prepare C5 only (no key file), enroll without `--ik-public`, records without
+       `ik_public`, panicorctl texts.
+    5. [ ] Docs: README, sensor-wiring (C5 devkit only; PCB pin table marked as the old H2
+       board), hardening, CONCEPT, battery-variant, physical-attacks, TODO/TODO-SEC; history
+       in hardware-tests.md stays.
+    6. [ ] Tests: core, host, interop, builds.
+  - Then C43: the PCB for the ESP32-C5 (module choice, pin map, `design.py`, layout).
+
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
       (check-in within an interval while armed, warning, grace period, then coordinated

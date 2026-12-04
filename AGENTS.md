@@ -80,6 +80,13 @@ When the user requests a programming task, **do not start coding immediately.**
 
 # PROJECT SPECIFIC GUIDELINES - maintained by LLM
 
+- Development mode applies to hardware and protocol too (user, 2026-12-04): chips, boards and
+  the wire protocol may change whenever there is a good reason (bump the protocol version and
+  follow the protocol-change rule below). Not affected: what is explicitly frozen, i.e. the
+  update mode (HELLO version 1 mode 3, its messages and golden vectors), which must never change.
+- One chip: ESP32-C5 (ESP32-H2 support dropped, PLAN.md C42). One ESP-IDF state: the pinned
+  release/v6.1 commit in `firmware/idf-version`; builds with another ESP-IDF stop.
+
 - Hardware is generated: edit `hardware/gen/design.py` (parts, pin -> net) and the `gen_*.py`
   scripts, then regenerate; `hardware/gen/fab.sh` runs ERC, netlist check, DRC with schematic
   parity. The firmware pin map `firmware/main/board.h` must match `design.py`.
