@@ -2051,6 +2051,26 @@ flowchart LR
        the primary = the new image). Not tested on hardware: a refused recovery copy (the app's
        update path never writes an unverified one).
 
+- [ ] C47. **Optional: accept any number of dongle power-ups between sessions** (requested
+  2026-12-05). Goal: the user can connect the dongle however often it was started in between
+  (cause on the test machine: a cold start of the machine counts two dongle boots, the host
+  refuses "powered up outside this host", which triggers). WARNING: this switches off the
+  detection of a dongle powered up elsewhere (offline attacks needing power: fault injection,
+  probing) for that host; the session chain (foreign sessions), the tamper counter, rollback and
+  attestation stay.
+  - Steps:
+    1. [x] `panicor-link` record check with a policy (`PowerUps::One` as now, `PowerUps::Any`):
+       with Any the boot count may rise by any amount (never fall); the result says when
+       power-ups were tolerated (last, now) so the host can report them.
+    2. [x] panicord: `[link] power_ups = "one" | "any"` (default "one"); with "any" each
+       tolerated jump is a warning in the journal and the device record log; the start-up
+       checks list "power-up check off" as a warning.
+    3. [x] Tests (record unit tests, simulated device: refused with "one", accepted and warned
+       with "any"), config template and docs (hardening.md, control concept).
+    4. [ ] Test machine: package, `power_ups = "any"`, reconfirm, cold start of the machine,
+       arming without refusal.
+  - Decided (user): allowed with a release CA too, always with the warning. Updates keep their strict "exactly one boot" confirmation (interactive, `reconfirm` exists).
+
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
       (check-in within an interval while armed, warning, grace period, then coordinated

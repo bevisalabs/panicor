@@ -815,8 +815,19 @@ fn check_status(
                 )),
                 _ => {}
             }
-            let chain = match record.check(&s, nonce) {
-                Ok(c) => c,
+            let chain = match record.check_with(&s, nonce, cfg.link.power_ups.policy()) {
+                Ok(c) => {
+                    if let Some((last, now)) = c.tolerated {
+                        let w = format!(
+                            "dongle powered up {} time(s) outside this host's sessions (boot count {now} after {last}): \
+                             accepted because link.power_ups = \"any\"",
+                            now - last - 1
+                        );
+                        log::warn(&w);
+                        record.log(&cfg.system.record_dir, &w);
+                    }
+                    c.chain
+                }
                 Err(r) => {
                     record.log(&cfg.system.record_dir, &format!("refused: {r}"));
                     return Err(ArmError::Device(r.to_string()));

@@ -394,6 +394,15 @@ pub static SETTINGS: &[Setting] = &[
             _ => rec("warn", "the dongle may move between ports"),
         }),
         get: |c| topo(c.link.topology), ..BASE },
+    Setting { section: "link", key: "power_ups", kind: Kind::Choice(&["one", "any"]), title: "Dongle power-ups between sessions", group: "Device",
+        explain: "one: a single power-up between two sessions (a plug-in or a start of the machine); more means the dongle was powered up elsewhere: arming is refused, which triggers. any: accepted with a warning.",
+        protects: "A dongle taken away and powered up elsewhere in between (fault injection, probing).",
+        costs: "one: a machine that powers its USB port twice on a cold start refuses the dongle after every switch-on (reconfirm).",
+        safer: Safer::Order(&["one", "any"]),
+        get: |c| match c.link.power_ups {
+            panicord::config::PowerUps::One => "one".into(),
+            panicord::config::PowerUps::Any => "any".into(),
+        }, ..BASE },
     // --- Detection ---
     Setting { section: "detection", key: "frame_rate_hz", kind: int(1, 200, "Hz"), title: "Telemetry rate", group: "Detection",
         explain: "Telemetry frames per second.", get: |c| c.detection.frame_rate_hz.to_string(), ..BASE },
@@ -583,6 +592,7 @@ mod tests {
         assert!(!w("detection.gyro_mrad_s", "150", "100") && !w("detection.gyro_mrad_s", "0", "150"));
         assert!(w("detection.mag_min_ut", "15", "10") && w("detection.mag_min_ut", "15", "0") && !w("detection.mag_min_ut", "15", "20"));
         assert!(w("link.topology", "\"refuse\"", "\"warn\"") && !w("link.topology", "warn", "refuse"));
+        assert!(w("link.power_ups", "\"one\"", "\"any\"") && !w("link.power_ups", "any", "one"));
         assert!(w("system.watchdog", "/dev/watchdog0", "none") && !w("system.watchdog", "none", "/dev/watchdog0"));
         assert!(w("trigger.dm_crypt", "all", "cryptroot") && !w("trigger.dm_crypt", "cryptroot", "all"));
         assert!(w("trigger.on_hotplug", "true", "false"));

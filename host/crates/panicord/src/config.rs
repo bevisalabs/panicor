@@ -99,6 +99,27 @@ pub struct Link {
     pub max_lag_ms: u32,
     /// The USB path of the dongle against the one pinned at enrolment: off, warn or refuse.
     pub topology: Topology,
+    /// Dongle power-ups between two sessions (PLAN.md C47): "one" (default: more means it was
+    /// powered up elsewhere, refused, which triggers) or "any" (accepted with a warning; the
+    /// detection of a dongle powered up elsewhere is off on this host).
+    pub power_ups: PowerUps,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PowerUps {
+    #[default]
+    One,
+    Any,
+}
+
+impl PowerUps {
+    pub fn policy(self) -> panicor_link::record::PowerUps {
+        match self {
+            Self::One => panicor_link::record::PowerUps::One,
+            Self::Any => panicor_link::record::PowerUps::Any,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -118,6 +139,7 @@ impl Default for Link {
             challenge_timeout_ms: 2000,
             max_lag_ms: 1000,
             topology: Topology::Warn,
+            power_ups: PowerUps::One,
         }
     }
 }

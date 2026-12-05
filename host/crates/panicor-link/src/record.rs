@@ -64,6 +64,26 @@ pub struct Record {
     pub attest: crate::attest::Expected,
 }
 
+/// How many device power-ups between two accepted sessions are accepted (PLAN.md C47).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PowerUps {
+    /// At most one per session gap (a plug-in or a start of the machine); more means the
+    /// dongle was powered up elsewhere: refused.
+    #[default]
+    One,
+    /// Any number (the boot count must still never fall). Switches off the detection of a
+    /// dongle powered up elsewhere; the session chain, tamper and rollback checks stay.
+    Any,
+}
+
+/// An accepted device state: the chain after this session, and the power-ups `PowerUps::Any`
+/// let through (the last accepted boot count and the reported one), if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Checked {
+    pub chain: [u8; 32],
+    pub tolerated: Option<(u32, u32)>,
+}
+
 /// Why a reported device state is not accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
@@ -400,6 +420,12 @@ impl Record {
     /// `chain_before`. Along that path, and up to this session, the boot count may only stay or
     /// rise by one per session.
     pub fn check(&self, st: &Status, nonce: &[u8; 16]) -> Result<[u8; 32], Refusal> {
+        self.check_with(st, nonce, PowerUps::One).map(|c| c.chain)
+    }
+
+    /// `check` with a power-up policy: with `PowerUps::Any` a boot step larger than one is
+    /// tolerated (and reported in `Checked::tolerated`); everything else is checked as before.
+    pub fn check_with(&self, st: &Status, nonce: &[u8; 16], power_ups: PowerUps) -> Result<Checked, Refusal> {
         let s = &st.state;
         if s.flags & state_flag::TAMPER_MARKER != 0 && !self.tamper_marker_accepted {
             return Err(Refusal::TamperMarker);
@@ -424,10 +450,14 @@ impl Record {
             let mut chain = self.chain;
             let mut prev = self.boot_count;
             let mut path_ok = true;
+            let mut jumped = false;
             for (j, &i) in subset.iter().enumerate() {
                 let b = boots[j];
-                if b < prev || b > prev.saturating_add(1) {
+                if b < prev {
                     path_ok = false;
+                }
+                if b > prev.saturating_add(1) {
+                    jumped = true;
                 }
                 chain = chain_step(&chain, &own[i], b);
                 prev = b;
@@ -436,14 +466,18 @@ impl Record {
                 continue;
             }
             // the device's own history matches: now the boot steps decide
-            if !path_ok || s.boot_count > prev.saturating_add(1) {
+            jumped |= s.boot_count > prev.saturating_add(1);
+            if !path_ok || (jumped && power_ups == PowerUps::One) {
                 boot_jump = Some(Refusal::BootJump { last: prev, now: s.boot_count });
                 continue;
             }
             if s.boot_count < prev {
                 return Err(Refusal::Rollback);
             }
-            return Ok(chain_step(&st.chain_before, nonce, s.boot_count));
+            return Ok(Checked {
+                chain: chain_step(&st.chain_before, nonce, s.boot_count),
+                tolerated: jumped.then_some((self.boot_count, s.boot_count)),
+            });
         }
         Err(boot_jump.unwrap_or(Refusal::ForeignSession { sessions: between as u32 + 1 }))
     }
@@ -572,6 +606,39 @@ mod tests {
         let after = r.check(&st, &n)?;
         r.accept(&st.state, after);
         Ok(())
+    }
+
+    /// PLAN.md C47: with `PowerUps::Any` jumps pass (and are reported); foreign sessions,
+    /// tamper events and a falling boot count are still refused.
+    #[test]
+    fn any_power_ups_are_tolerated_and_reported() {
+        let (mut r, mut d) = (Record::new([1; 32], [2; 32], 1, false), Dev::new());
+        let arm_any = |r: &mut Record, d: &mut Dev| -> Result<Checked, Refusal> {
+            let n = new_nonce();
+            r.begin(n)?;
+            let st = d.session(&n);
+            let c = r.check_with(&st, &n, PowerUps::Any)?;
+            r.accept(&st.state, c.chain);
+            Ok(c)
+        };
+        assert_eq!(arm_any(&mut r, &mut d).unwrap().tolerated, None);
+        d.boot += 1;
+        assert_eq!(arm_any(&mut r, &mut d).unwrap().tolerated, None, "one power-up is normal");
+        let before = r.boot_count;
+        d.boot += 5;
+        assert_eq!(arm_any(&mut r, &mut d).unwrap().tolerated, Some((before, before + 5)));
+        // the strict policy still refuses the same jump
+        d.boot += 2;
+        assert!(matches!(arm(&mut r, &mut d), Err(Refusal::BootJump { .. })));
+        // a jump inside unrecorded own sessions (lost writes) passes too
+        let n1 = new_nonce();
+        r.begin(n1).unwrap();
+        d.session(&n1); // the device counted it, the host never accepted it
+        d.boot += 3;
+        assert!(arm_any(&mut r, &mut d).unwrap().tolerated.is_some());
+        // tamper events are never tolerated (the device reports another tamper count)
+        r.tamper_count += 1;
+        assert!(matches!(arm_any(&mut r, &mut d), Err(Refusal::Tampered { .. })));
     }
 
     #[test]

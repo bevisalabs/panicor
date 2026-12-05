@@ -333,3 +333,13 @@ after the production trigger: root key gone, file data on disk 2000 -> 15-21 cop
 data stays. `panicorctl control` shows the estimate for this machine (page cache, unwritten
 amount, measured or estimated rate, how much `power_off_ms` covers, which value covers all).
 
+## Dongle power-ups between sessions (PLAN.md C47)
+
+The host accepts one dongle power-up between two of its sessions (a plug-in or a start of the
+machine); more means the dongle was powered up elsewhere and arming is refused, which triggers.
+Some machines power the USB port twice on a cold start (the test machine: +2 per switch-on).
+`[link] power_ups = "any"` accepts any number, each time with a warning in the journal and the
+device record log, and `panicorctl` lists "power-up check: off". This gives up the detection of
+offline attacks that need power (fault injection, probing while the machine is off); the
+session chain (foreign sessions), the tamper counter, rollback and attestation stay checked.
+Allowed with a release CA too (user decision 2026-12-05).

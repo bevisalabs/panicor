@@ -136,8 +136,26 @@ fn launch_opts(
     arm_triggers: bool,
     device: Option<&Path>,
 ) -> Run {
+    launch_adjusted(name, pki, store, quirks, identity, extra, telemetry_out, arm_triggers, device, &|_| {})
+}
+
+/// `launch_opts` with a change to the parsed configuration (settings outside [system]).
+#[allow(clippy::too_many_arguments)]
+fn launch_adjusted(
+    name: &str,
+    pki: &TestPki,
+    store: Store,
+    quirks: Quirks,
+    identity: Option<&str>,
+    extra: &str,
+    telemetry_out: Option<Box<dyn std::io::Write + Send>>,
+    arm_triggers: bool,
+    device: Option<&Path>,
+    adjust: &dyn Fn(&mut Config),
+) -> Run {
     let sim = panicor_sim::spawn(store, quirks).unwrap();
-    let cfg = config(pki, device.unwrap_or(&sim.path), identity.unwrap_or(&pki.device_identity), &state_dir(name), extra);
+    let mut cfg = config(pki, device.unwrap_or(&sim.path), identity.unwrap_or(&pki.device_identity), &state_dir(name), extra);
+    adjust(&mut cfg);
     let (etx, erx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let power_offs = Arc::new(AtomicUsize::new(0));
@@ -585,6 +603,31 @@ fn boot_jump_refuses() {
         None,
     );
     assert!(e.contains("powered up outside this host"), "{e}");
+}
+
+/// PLAN.md C47: with link.power_ups = "any" the same jump arms, with a warning in the record
+/// log; with the default it is refused and, as the service, triggers.
+#[test]
+fn any_power_ups_arm_with_a_warning() {
+    let jumped = |p: &TestPki| {
+        let mut s = p.device_store();
+        s.counters.boot_count = 4; // + this power-up = 5, record says 0
+        s
+    };
+    let pki = TestPki::generate(&tmp("power-ups-one"));
+    let r = launch_adjusted("power-ups-one", &pki, jumped(&pki), Quirks::default(), None, "", None, true, None, &|_| {});
+    assert!(matches!(outcome(r).0, Ok(Outcome::Triggered(_))), "the default refuses and triggers");
+
+    let pki = TestPki::generate(&tmp("power-ups-any"));
+    let r = launch_adjusted("power-ups-any", &pki, jumped(&pki), Quirks::default(), None, "", None, true, None, &|c| {
+        c.link.power_ups = panicord::config::PowerUps::Any
+    });
+    wait_armed(&r);
+    r.stop.store(true, Ordering::SeqCst);
+    assert_eq!(outcome(r).0.unwrap(), Outcome::Stopped);
+    let id = panicor_link::parse_fingerprint(&pki.device_identity).unwrap();
+    let log = std::fs::read_to_string(pki.record_dir.join(format!("{}.log", panicor_link::ids::short_id(&id)))).unwrap();
+    assert!(log.contains("powered up 4 time(s) outside") && log.contains("power_ups = \"any\""), "{log}");
 }
 
 #[test]

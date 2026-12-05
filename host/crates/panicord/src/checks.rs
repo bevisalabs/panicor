@@ -229,6 +229,15 @@ pub fn dma_findings(root: &Path) -> Vec<Finding> {
     out
 }
 
+/// `link.power_ups` (PLAN.md C47): only "any" is worth a line.
+pub fn power_ups_finding(p: crate::config::PowerUps) -> Option<Finding> {
+    (p == crate::config::PowerUps::Any).then(|| Finding {
+        level: Level::Warn,
+        what: "power-up check",
+        detail: "off (link.power_ups = \"any\"): a dongle powered up elsewhere in between is accepted".into(),
+    })
+}
+
 pub fn hotplug_finding(on: bool) -> Finding {
     if on {
         Finding { level: Level::Ok, what: "hotplug", detail: "a new USB/Thunderbolt/PCI device while armed triggers".into() }

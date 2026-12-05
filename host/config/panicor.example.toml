@@ -31,6 +31,12 @@ max_lag_ms = 1000
 # The dongle's USB path (port, hubs) against the one pinned at enrolment: "off", "warn"
 # (log it, arm anyway) or "refuse" (arming fails: an extender or hub was put in between).
 topology = "warn"
+# Dongle power-ups between two of this host's sessions (PLAN.md C47): "one" (a plug-in or a
+# start of the machine; more means it was powered up elsewhere: refused, which triggers) or
+# "any" (accepted, each time with a warning in the journal and the device record log).
+# "any" switches off the detection of a dongle powered up elsewhere (offline attacks that need
+# power, such as fault injection); foreign sessions, tamper events and rollback stay checked.
+power_ups = "one"
 
 [detection]
 # Thresholds: a value of 0 disables that check (at least one must stay enabled).
