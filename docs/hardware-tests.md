@@ -299,6 +299,7 @@ identity of the development host's `panicor-hw` CA and the device record moved t
 `dry_run = true`, udev rule on the new serial; reconfirm (USB path `1-2`), arming with
 attestation, `panicorctl status` all green. Link updates of this dongle run on the test machine
 now (its record is there; `panicor-provision` copied to `/home/pix` as a test tool).
+Then (user) `dry_run = false`: armed for real, attestation ok.
 
 ### ESP32-C5 devkit (PLAN.md C40, 2026-12-03)
 
