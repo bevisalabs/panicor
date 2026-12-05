@@ -41,7 +41,7 @@ fn arm(dir: &Path, rec: &Path, e: &Enrolled, sim: &SimHandle) -> Result<(), Stri
     std::thread::sleep(Duration::from_millis(150));
     let snippet = panicor_provision::config_snippet(dir, rec, e, &sim.path);
     let cfg = Config::parse(&format!(
-        "dry_run = true\n{snippet}mlock = false\nstate_dir = \"{}\"\n[trigger]\ndm_crypt = \"none\"\n",
+        "dry_run = true\n{snippet}mlock = false\nstate_dir = \"{}\"\n[trigger]\ndm_crypt = \"none\"\n[link]\npower_ups = \"one\"\n",
         dir.join("run").display()
     ))
     .unwrap();

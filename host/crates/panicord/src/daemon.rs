@@ -820,10 +820,10 @@ fn check_status(
                     if let Some((last, now)) = c.tolerated {
                         let w = format!(
                             "dongle powered up {} time(s) outside this host's sessions (boot count {now} after {last}): \
-                             accepted because link.power_ups = \"any\"",
+                             counted, not refused (link.power_ups = \"any\")",
                             now - last - 1
                         );
-                        log::warn(&w);
+                        log::info(&w);
                         record.log(&cfg.system.record_dir, &w);
                     }
                     c.chain

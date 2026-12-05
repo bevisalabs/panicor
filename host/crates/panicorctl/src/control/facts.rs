@@ -430,7 +430,7 @@ pub fn gather(env: &Env) -> Facts {
         }
         hd.extend(tpm_without_pin(env));
         if let Some(f) = config.as_ref().and_then(|c| checks::power_ups_finding(c.link.power_ups)) {
-            hd.push(item(f.what, f.what, Level::Warn, "", f.detail));
+            hd.push(item(f.what, f.what, Level::Info, "", f.detail));
         }
     } else {
         let f = checks::sysrq_finding(sysrq);

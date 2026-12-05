@@ -2069,6 +2069,10 @@ flowchart LR
        with "any"), config template and docs (hardening.md, control concept).
     4. [ ] Test machine: package, `power_ups = "any"`, reconfirm, cold start of the machine,
        arming without refusal.
+    5. [x] (user 2026-12-05) The power-up trigger is optional: default `power_ups = "any"`,
+       "one" turns the refusal (and so the trigger) on. Boots are still counted: the dongle
+       counts every power-up, the record keeps the count and logs each tolerated jump (for
+       later checks). The start-up check reports the default as information, not a warning.
   - Decided (user): allowed with a release CA too, always with the warning. Updates keep their strict "exactly one boot" confirmation (interactive, `reconfirm` exists).
 
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote

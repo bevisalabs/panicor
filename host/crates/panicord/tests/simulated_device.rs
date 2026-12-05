@@ -46,6 +46,7 @@ dry_run = true
 host_key = "{hk}"
 device_identity = "{identity}"
 [link]
+power_ups = "one"
 timeout_ms = 120
 handshake_timeout_ms = 5000
 challenge_interval_ms = 600
@@ -616,7 +617,7 @@ fn any_power_ups_arm_with_a_warning() {
     };
     let pki = TestPki::generate(&tmp("power-ups-one"));
     let r = launch_adjusted("power-ups-one", &pki, jumped(&pki), Quirks::default(), None, "", None, true, None, &|_| {});
-    assert!(matches!(outcome(r).0, Ok(Outcome::Triggered(_))), "the default refuses and triggers");
+    assert!(matches!(outcome(r).0, Ok(Outcome::Triggered(_))), "\"one\" (the tests' setting) refuses and triggers");
 
     let pki = TestPki::generate(&tmp("power-ups-any"));
     let r = launch_adjusted("power-ups-any", &pki, jumped(&pki), Quirks::default(), None, "", None, true, None, &|c| {
@@ -627,7 +628,7 @@ fn any_power_ups_arm_with_a_warning() {
     assert_eq!(outcome(r).0.unwrap(), Outcome::Stopped);
     let id = panicor_link::parse_fingerprint(&pki.device_identity).unwrap();
     let log = std::fs::read_to_string(pki.record_dir.join(format!("{}.log", panicor_link::ids::short_id(&id)))).unwrap();
-    assert!(log.contains("powered up 4 time(s) outside") && log.contains("power_ups = \"any\""), "{log}");
+    assert!(log.contains("powered up 4 time(s) outside") && log.contains("counted, not refused"), "{log}");
 }
 
 #[test]

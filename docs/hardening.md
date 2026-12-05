@@ -335,11 +335,12 @@ amount, measured or estimated rate, how much `power_off_ms` covers, which value 
 
 ## Dongle power-ups between sessions (PLAN.md C47)
 
-The host accepts one dongle power-up between two of its sessions (a plug-in or a start of the
-machine); more means the dongle was powered up elsewhere and arming is refused, which triggers.
-Some machines power the USB port twice on a cold start (the test machine: +2 per switch-on).
-`[link] power_ups = "any"` accepts any number, each time with a warning in the journal and the
-device record log, and `panicorctl` lists "power-up check: off". This gives up the detection of
-offline attacks that need power (fault injection, probing while the machine is off); the
-session chain (foreign sessions), the tamper counter, rollback and attestation stay checked.
-Allowed with a release CA too (user decision 2026-12-05).
+The dongle counts every power-up; the host keeps the count in the device record, and every
+power-up between two of its sessions beyond the first is logged (journal and record log), for
+later checks. Refusing a dongle for that is optional (user decision 2026-12-05):
+`[link] power_ups = "any"` (default) accepts any number; `"one"` accepts one per session gap (a
+plug-in or a start of the machine) and refuses more, which triggers. Some machines power the USB
+port twice on a cold start (the test machine: +2 per switch-on), where "one" refuses the dongle
+after every switch-on. "one" detects offline attacks that need power (fault injection, probing
+while the machine is off); with "any" only the session chain (foreign sessions), the tamper
+counter, rollback and attestation stay. Allowed with a release CA either way.

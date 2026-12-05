@@ -229,12 +229,21 @@ pub fn dma_findings(root: &Path) -> Vec<Finding> {
     out
 }
 
-/// `link.power_ups` (PLAN.md C47): only "any" is worth a line.
+/// `link.power_ups` (PLAN.md C47): the optional power-up check, as information.
 pub fn power_ups_finding(p: crate::config::PowerUps) -> Option<Finding> {
-    (p == crate::config::PowerUps::Any).then(|| Finding {
-        level: Level::Warn,
-        what: "power-up check",
-        detail: "off (link.power_ups = \"any\"): a dongle powered up elsewhere in between is accepted".into(),
+    Some(match p {
+        crate::config::PowerUps::Any => Finding {
+            level: Level::Ok,
+            what: "power-up check",
+            detail: "optional, off: power-ups between sessions are counted and logged, not refused \
+                     (link.power_ups = \"one\" refuses a dongle powered up elsewhere)"
+                .into(),
+        },
+        crate::config::PowerUps::One => Finding {
+            level: Level::Ok,
+            what: "power-up check",
+            detail: "on: a dongle powered up elsewhere in between is refused (triggers)".into(),
+        },
     })
 }
 

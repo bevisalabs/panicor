@@ -395,7 +395,7 @@ pub static SETTINGS: &[Setting] = &[
         }),
         get: |c| topo(c.link.topology), ..BASE },
     Setting { section: "link", key: "power_ups", kind: Kind::Choice(&["one", "any"]), title: "Dongle power-ups between sessions", group: "Device",
-        explain: "one: a single power-up between two sessions (a plug-in or a start of the machine); more means the dongle was powered up elsewhere: arming is refused, which triggers. any: accepted with a warning.",
+        explain: "The dongle counts every power-up; the record keeps the count either way. any (default): any number between two sessions is accepted and logged. one (optional check): a single one (a plug-in or a start of the machine); more means the dongle was powered up elsewhere: arming is refused, which triggers.",
         protects: "A dongle taken away and powered up elsewhere in between (fault injection, probing).",
         costs: "one: a machine that powers its USB port twice on a cold start refuses the dongle after every switch-on (reconfirm).",
         safer: Safer::Order(&["one", "any"]),
