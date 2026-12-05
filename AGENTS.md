@@ -15,6 +15,8 @@ AGENTS.md
   to be published. Do not include there private data. If such is needed,
   always create a template configuration file, fill the private data into a
   gitignored file.
+- the LLM is responsible for maintaining the Code - it must be expandable in the future.
+  However a Human will always review the changes.
   
 ## Planning — mandatory before any programming task
             
