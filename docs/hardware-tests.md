@@ -291,6 +291,15 @@ watchdog, no IOMMU active, no Thunderbolt. Kit installed with `install-kit.sh` o
 
 
 
+2026-12-05: the locked second C5 devkit (D0:CF:13:E5:12:24, TEE in release storage mode, PLAN.md
+C46) moved to the test machine. Package updated to the current build (protocol v12); the host
+identity of the development host's `panicor-hw` CA and the device record moved there by hand
+(as Maintenance → Import does; the old pairing for 17dbecc1… parked in
+`/var/lib/panicor/moved-20261205-104410`, full backup in `/root/panicor-backup-20261205-104349.tar`);
+`dry_run = true`, udev rule on the new serial; reconfirm (USB path `1-2`), arming with
+attestation, `panicorctl status` all green. Link updates of this dongle run on the test machine
+now (its record is there; `panicor-provision` copied to `/home/pix` as a test tool).
+
 ### ESP32-C5 devkit (PLAN.md C40, 2026-12-03)
 
 ESP32-C5HF4 rev v1.0, 4 MB flash, 48 MHz crystal, USB serial D0:CF:13:E5:D1:28, eFuses
