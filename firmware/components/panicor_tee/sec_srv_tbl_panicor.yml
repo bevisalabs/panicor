@@ -26,3 +26,7 @@ secure_services:
         type: custom
         function: panicor_tee_secure_version
         args: 1
+      - id: 216
+        type: custom
+        function: panicor_tee_bootloader_promote
+        args: 0

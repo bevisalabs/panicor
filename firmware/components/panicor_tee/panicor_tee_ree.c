@@ -45,6 +45,11 @@ esp_err_t panicor_tee_secure_version(uint32_t *out)
     return (esp_err_t)esp_tee_service_call(2, SS_PANICOR_TEE_SECURE_VERSION, out);
 }
 
+esp_err_t panicor_tee_bootloader_promote(void)
+{
+    FLASH_CALL(1, SS_PANICOR_TEE_BOOTLOADER_PROMOTE); /* erases and writes flash */
+}
+
 esp_err_t panicor_tee_att_pubkey(uint8_t pub[PANICOR_TEE_PUB_LEN])
 {
     FLASH_CALL(2, SS_PANICOR_TEE_ATT_PUBKEY, pub); /* may create the key: secure storage write */
@@ -92,6 +97,11 @@ esp_err_t panicor_tee_att_pubkey(uint8_t pub[PANICOR_TEE_PUB_LEN])
 esp_err_t panicor_tee_secure_version(uint32_t *out)
 {
     *out = 0;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+esp_err_t panicor_tee_bootloader_promote(void)
+{
     return ESP_ERR_NOT_SUPPORTED;
 }
 

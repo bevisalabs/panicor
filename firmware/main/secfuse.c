@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "bootslot.h"
+#include "panicor_tee.h"
 #include "esp_bootloader_desc.h"
 #include "esp_efuse.h"
 #include "esp_efuse_table.h"
@@ -134,13 +135,22 @@ bool secfuse_heal_bootloader(void)
         ESP_LOGE(HTAG, "neither the primary nor the recovery bootloader is bootable");
         return false;
     }
-    uint8_t want[32];
     ESP_LOGW(HTAG, "primary bootloader broken, running the recovery bootloader %lu: repairing the primary",
              (unsigned long)d.version);
+#if CONFIG_SECURE_ENABLE_TEE
+    /* only the TEE may write the primary (PLAN.md C46 step 6b) */
+    esp_err_t err = panicor_tee_bootloader_promote();
+    if (err != ESP_OK) {
+        ESP_LOGE(HTAG, "repairing the primary bootloader failed: %s (the recovery copy still boots)", esp_err_to_name(err));
+        return false;
+    }
+#else
+    uint8_t want[32];
     if (!bootslot_hash(rec, ESP_BOOTLOADER_SIZE, want) || !bootslot_copy(prim, rec, ESP_BOOTLOADER_SIZE, want)) {
         ESP_LOGE(HTAG, "repairing the primary bootloader failed (the recovery copy still boots)");
         return false;
     }
+#endif
     ESP_LOGW(HTAG, "primary bootloader repaired from the recovery copy");
     return true;
 #else

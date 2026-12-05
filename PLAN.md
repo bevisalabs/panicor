@@ -2037,9 +2037,19 @@ flowchart LR
        SPI_FLASH_DANGEROUS_WRITE_ALLOWED); the recovery copy was written, the primary stayed
        intact. Bootloader updates under the TEE need step 6b. The JTAG-disabled STATUS flag
        stays off: it also asks for SOFT_DIS_JTAG, which the locked profile does not burn.
-    6b. [ ] Bootloader updates under the TEE: a panicor TEE service copies the staged,
+    6b. [x] Bootloader updates under the TEE: a panicor TEE service copies the staged,
        verified bootloader over the primary (the TEE may write there; the app never), instead of
        allowing dangerous writes for the app.
+       Done 2026-12-05 (user decision; an A/B switch via the anti-rollback eFuse rejected: one-way,
+       3 steps left, no second writable slot afterwards): service 216
+       `panicor_tee_bootloader_promote` (no arguments) checks the recovery copy (esp_image_verify
+       with the Secure Boot signature, anti-rollback eFuse, not older than a valid primary),
+       erases the primary and copies it (decrypted read, encrypted write, read back), checks the
+       primary; the app writes the recovery slot as before, then calls it, then compares the
+       primary's hash; the repair (C44 heal) uses it too. Locked devkit: app, TEE (with 216)
+       and bootloader updates over the link, arming with attestation (the TEE's measurement of
+       the primary = the new image). Not tested on hardware: a refused recovery copy (the app's
+       update path never writes an unverified one).
 
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch

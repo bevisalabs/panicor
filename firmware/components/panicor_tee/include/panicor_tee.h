@@ -29,6 +29,12 @@ esp_err_t panicor_tee_init(void);
 /* Self-test builds only: runs the TEE brownout handler (resets the chip). */
 esp_err_t panicor_tee_bod_test(void);
 esp_err_t panicor_tee_ik_pubkey(uint8_t pub[PANICOR_TEE_PUB_LEN]);
+/* Bootloader update and repair under the TEE (PLAN.md C46 step 6b): the TEE checks the
+ * bootloader in the recovery slot (format, Secure Boot signature, never below the
+ * anti-rollback eFuse, never older than a valid primary) and copies it over the primary, which
+ * only the TEE may write. ESP_ERR_IMAGE_INVALID / ESP_ERR_INVALID_VERSION: refused, nothing
+ * written; ESP_ERR_FLASH_OP_FAIL: the primary may be broken, the recovery copy boots. */
+esp_err_t panicor_tee_bootloader_promote(void);
 /* Secure version of the running TEE image (refuse TEE updates below it). */
 esp_err_t panicor_tee_secure_version(uint32_t *out);
 /* Public key of ESP-TEE's attestation key (created on first use), to be certified by IK. */

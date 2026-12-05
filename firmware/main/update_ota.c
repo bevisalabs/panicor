@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "bootslot.h"
+#include "panicor_tee.h"
 #include "pc_version.h"
 #include "secfuse.h"
 
@@ -12,6 +13,7 @@
 #include "esp_efuse.h"
 #include "esp_efuse_table.h"
 #include "esp_flash_partitions.h"
+#include "esp_image_format.h"
 #include "spi_flash_mmap.h"
 #include "esp_partition.h"
 #include "esp_log.h"
@@ -149,6 +151,12 @@ static uint8_t begin(const pc_update_begin_t *b, bool bootloader)
         if (primary == NULL) {
             return PC_UPDATE_NO_SLOT;
         }
+#if CONFIG_SECURE_ENABLE_TEE
+        /* only the TEE writes the primary, from the recovery slot (PLAN.md C46 step 6b) */
+        if (secfuse_recovery_active() == NULL) {
+            return PC_UPDATE_NO_SLOT;
+        }
+#endif
         if (b->size == 0 || b->size > primary->size) {
             return PC_UPDATE_TOO_LARGE;
         }
@@ -242,9 +250,22 @@ static uint8_t install_bootloader(void)
         }
     }
     ESP_LOGW(TAG, "writing the bootloader (version %lu): keep the power on", (unsigned long)desc.version);
+#if CONFIG_SECURE_ENABLE_TEE
+    /* The TEE checks the recovery copy again (signature, versions) and copies it over the
+     * primary (PLAN.md C46 step 6b); the app cannot write there. */
+    esp_err_t err = panicor_tee_bootloader_promote();
+    uint8_t got[32];
+    if (err != ESP_OK || !bootslot_hash(s.primary, s.size, got) || memcmp(got, s.sha256, sizeof(got)) != 0) {
+        ESP_LOGE(TAG, "the TEE did not install the bootloader: %s", esp_err_to_name(err));
+        return err == ESP_ERR_IMAGE_INVALID ? PC_UPDATE_IMAGE_REJECTED
+               : err == ESP_ERR_INVALID_VERSION ? PC_UPDATE_OLDER_VERSION
+                                                : PC_UPDATE_FLASH_ERROR;
+    }
+#else
     if (!bootslot_copy(s.primary, s.part, s.size, s.sha256)) {
         return PC_UPDATE_FLASH_ERROR;
     }
+#endif
     ESP_LOGW(TAG, "bootloader %lu installed%s", (unsigned long)desc.version, rec ? " (recovery copy too)" : "");
     return PC_UPDATE_OK;
 }

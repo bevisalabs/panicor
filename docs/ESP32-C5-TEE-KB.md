@@ -324,7 +324,14 @@ flashed with `esptool --before no-reset`.
   `CONFIG_SPI_FLASH_DANGEROUS_WRITE_ALLOWED` (which would open it for good). The recovery
   bootloader slot (0x3F0000) is not protected. panicor's bootloader update therefore wrote
   the recovery copy and failed at the primary ("copy to PrimaryBTLDR failed"); the primary
-  stayed intact. Plan: a TEE service writes the verified bootloader (PLAN.md C46 6b).
+  stayed intact. Solved by panicor's service 216 (PLAN.md C46 6b): the app writes the
+  recovery slot, the TEE verifies that copy (`esp_image_verify` treats the eFuse recovery
+  address as a bootloader and checks its Secure Boot v2 signature in the TEE build too) and
+  copies it over the primary (`bootloader_flash_erase_range/write` are allowed inside the TEE;
+  with flash encryption: decrypted read, encrypted write, since the tweak depends on the
+  address). Anti-rollback bits read from `EFUSE.rd_repeat_data0`.
+- ESP-IDF's size check lists `tee_0/1` as "app partitions too small" for panicor.bin: harmless
+  (the app goes into `ota_N`).
 
 ## 10. Security assessment for panicor
 

@@ -327,7 +327,9 @@ The device refuses it (1) while the running app is still pending (the passive ap
 staging area), checks the image as a bootloader there (with Secure Boot: its signature
 against the burnt digests and the bootloader anti-rollback eFuse), then copies it into the
 recovery bootloader slot when the ROM uses one, then over the primary bootloader, reading each
-back before it answers UPDATE_END; then it reboots. No UPDATE_CONFIRM: the host checks the
+back before it answers UPDATE_END (with ESP-TEE only the TEE may write the primary: the
+device writes the recovery slot, the TEE checks that copy again and copies it over the
+primary, PLAN.md C46 step 6b; without a recovery slot it refuses with 9); then it reboots. No UPDATE_CONFIRM: the host checks the
 reported `bootloader_version` and boot +1 in UPDATE_STATE. Without a recovery bootloader a
 power loss during the copy bricks the device. (Device behaviour only; the messages of the
 update mode are unchanged.)

@@ -299,3 +299,116 @@ esp_err_t _ss_panicor_tee_secure_version(uint32_t *out)
     *out = esp_app_desc.secure_version;
     return ESP_OK;
 }
+
+/* ---- Bootloader promotion (PLAN.md C46 step 6b) --------------------------------------------
+ * The TEE closes the primary bootloader region to the app (ESP-TEE's SPI1 protection). The
+ * app writes a new bootloader into the recovery slot (the ROM's second bootloader, its address
+ * burnt in eFuse); this service checks that copy itself and copies it over the primary. A
+ * power loss leaves the recovery copy, which the ROM starts when the primary is broken; the
+ * app then calls this service again (repair). */
+#if CONFIG_BOOTLOADER_RECOVERY_ENABLE
+
+#include "bootloader_flash_priv.h"
+#include "esp_fault.h"
+#include "esp_image_format.h"
+#include "hal/efuse_hal.h"
+#include "soc/efuse_struct.h"
+
+#define BL_PRIMARY CONFIG_BOOTLOADER_OFFSET_IN_FLASH
+#define BL_SIZE (CONFIG_PARTITION_TABLE_OFFSET - CONFIG_BOOTLOADER_OFFSET_IN_FLASH)
+/* esp_bootloader_desc_t after the image and segment headers: magic 0x50, secure_version at 3,
+ * version (u32) at 4 */
+#define BL_DESC 32
+#define BL_DESC_MAGIC 0x50
+#define BL_CHUNK 512
+
+typedef struct {
+    uint8_t secure_version;
+    uint32_t version;
+} bl_info_t;
+
+static uint8_t s_src[BL_CHUNK] __attribute__((aligned(4)));
+static uint8_t s_back[BL_CHUNK] __attribute__((aligned(4)));
+
+/* A bootloader image at `addr`: format, hash and (Secure Boot v2) its signature against the
+ * burnt digests, then its description. */
+static bool bl_valid(uint32_t addr, bl_info_t *out)
+{
+    esp_image_metadata_t md;
+    const esp_partition_pos_t pos = {.offset = addr, .size = BL_SIZE};
+    uint8_t d[8];
+    if (esp_image_verify(ESP_IMAGE_VERIFY_SILENT, &pos, &md) != ESP_OK ||
+        bootloader_flash_read(addr + BL_DESC, d, sizeof(d), true) != ESP_OK || d[0] != BL_DESC_MAGIC) {
+        return false;
+    }
+    out->secure_version = d[3];
+    out->version = (uint32_t)d[4] | (uint32_t)d[5] << 8 | (uint32_t)d[6] << 16 | (uint32_t)d[7] << 24;
+    return true;
+}
+
+/* The ROM's minimum bootloader secure version (0 while bootloader anti-rollback is off). */
+static uint8_t bl_min_secure_version(void)
+{
+    if (!EFUSE.rd_repeat_data0.bootloader_anti_rollback_en) {
+        return 0;
+    }
+    uint32_t bits = EFUSE.rd_repeat_data0.bootloader_anti_rollback_secure_version_lo |
+                    (uint32_t)EFUSE.rd_repeat_data0.bootloader_anti_rollback_secure_version_hi << 3;
+    uint8_t v = 0;
+    for (uint8_t i = 0; i < 4; i++) {
+        if (bits & (1u << i)) {
+            v = (uint8_t)(i + 1u); /* thermometer code */
+        }
+    }
+    return v;
+}
+
+esp_err_t _ss_panicor_tee_bootloader_promote(void)
+{
+    if (!efuse_hal_recovery_bootloader_enabled()) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    const uint32_t rec = efuse_hal_get_recovery_bootloader_address();
+    bl_info_t r, p;
+    if (!bl_valid(rec, &r)) {
+        return ESP_ERR_IMAGE_INVALID;
+    }
+    const uint8_t min = bl_min_secure_version();
+    const bool prim_ok = bl_valid(BL_PRIMARY, &p) && p.secure_version >= min;
+    /* never below the anti-rollback eFuse, never older than a primary the ROM would start */
+    bool allowed = r.secure_version >= min && (!prim_ok || r.version >= p.version);
+    if (!allowed) {
+        return ESP_ERR_INVALID_VERSION;
+    }
+    ESP_FAULT_ASSERT(r.secure_version >= min && (!prim_ok || r.version >= p.version));
+
+    const bool enc = efuse_hal_flash_encryption_enabled();
+    if (bootloader_flash_erase_range(BL_PRIMARY, BL_SIZE) != ESP_OK) {
+        return ESP_ERR_FLASH_OP_FAIL;
+    }
+    for (uint32_t at = 0; at < BL_SIZE; at += BL_CHUNK) {
+        /* decrypted read, encrypted write: the flash encryption tweak depends on the address */
+        if (bootloader_flash_read(rec + at, s_src, BL_CHUNK, true) != ESP_OK ||
+            bootloader_flash_write(BL_PRIMARY + at, s_src, BL_CHUNK, enc) != ESP_OK ||
+            bootloader_flash_read(BL_PRIMARY + at, s_back, BL_CHUNK, true) != ESP_OK ||
+            memcmp(s_src, s_back, BL_CHUNK) != 0) {
+            mbedtls_platform_zeroize(s_src, sizeof(s_src));
+            return ESP_ERR_FLASH_OP_FAIL; /* the recovery copy still boots */
+        }
+    }
+    mbedtls_platform_zeroize(s_src, sizeof(s_src));
+    mbedtls_platform_zeroize(s_back, sizeof(s_back));
+    if (!bl_valid(BL_PRIMARY, &p) || p.version != r.version) {
+        return ESP_ERR_FLASH_OP_FAIL;
+    }
+    return ESP_OK;
+}
+
+#else
+
+esp_err_t _ss_panicor_tee_bootloader_promote(void)
+{
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+#endif
