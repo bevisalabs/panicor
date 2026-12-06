@@ -2,14 +2,15 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
-## 2026-12-06 — a replaced or emulated motion sensor could stay "quiet" (C48, scan F2, host part)
+## 2026-12-06 — a replaced or emulated motion sensor could stay "quiet" (C48, scan F2)
 
 **Before:** the host's frozen-values check (`detection.frozen_ms`) was off by default, so an
 emulator or a replaced sensor sending constant values kept an armed host quiet.
 
 **Now:** `frozen_ms = 600` by default (a real sensor changes its values within at most 120 ms at
 rest, measured on the test machine); the simulator adds sensor noise like a real one. The
-firmware half (the sensor's product ID pinned at enrolment) follows with the next firmware build.
+firmware pins the sensor's product ID (part number, firmware version, build) at its first start
+after COMMIT (NVS blob `sensid`) and refuses another sensor as tampered.
 
 Found by a Claude Security scan (report `CLAUDE-SECURITY-20261205-151704/`, F2 2/3).
 

@@ -55,8 +55,10 @@ void secinfo_report(uint8_t out[SECINFO_REPORT_LEN])
         out[2] = (uint8_t)e;
         out[3] = (uint8_t)(e >> 8);
         out[4] = 3;                                  /* SPI_BOOT_CRYPT_CNT 0b111 */
-        static const uint8_t purposes[6] = {9, 10, 4, 1, 0, 0}; /* DIGEST0, DIGEST1, XTS, ECDSA */
+        /* the release layout (PLAN.md C46 step 5): device key, TEE storage key from the key
+         * stage, then the digests and the flash encryption key of the first boot */
+        static const uint8_t purposes[6] = {1, 8, 9, 10, 4, 0}; /* ECDSA, HMAC_UP, DIGEST0/1, XTS */
         memcpy(out + 6, purposes, 6);
-        out[12] = 0x0C;                              /* RD_DIS: KEY2 (XTS) and KEY3 (ECDSA) */
+        out[12] = 0x13;                              /* RD_DIS: KEY0, KEY1, KEY4 */
     }
 }

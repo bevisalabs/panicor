@@ -16,7 +16,16 @@
  * private key (SEC1 DER), created at COMMIT (epoch.c). */
 /* STORE_ATT_CERT: certificate of ESP-TEE's attestation key, issued by IK (PLAN.md C46),
  * erased at every COMMIT and issued again on first use. */
-typedef enum { STORE_CERT = 0, STORE_CA = 1, STORE_EK_CERT = 2, STORE_EK_KEY = 3, STORE_ATT_CERT = 4 } store_blob_t;
+/* STORE_SENSOR_ID: the motion sensor's identity (product ID), pinned at its first start after
+ * COMMIT (C48, scan F2). */
+typedef enum {
+    STORE_CERT = 0,
+    STORE_CA = 1,
+    STORE_EK_CERT = 2,
+    STORE_EK_KEY = 3,
+    STORE_ATT_CERT = 4,
+    STORE_SENSOR_ID = 5,
+} store_blob_t;
 
 /* Counters since COMMIT (reported in STATUS, docs/protocol.md). */
 typedef enum { STORE_CNT_BOOT = 0, STORE_CNT_TAMPER = 1 } store_counter_t;
