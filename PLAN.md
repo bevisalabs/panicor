@@ -2075,6 +2075,30 @@ flowchart LR
        later checks). The start-up check reports the default as information, not a warning.
   - Decided (user): allowed with a release CA too, always with the warning. Updates keep their strict "exactly one boot" confirmation (interactive, `reconfirm` exists).
 
+- [ ] C48. **Security scan 2026-12-05: resolve every MEDIUM finding** (requested 2026-12-06;
+  report CLAUDE-SECURITY-20261205-151704, gitignored). One commit per finding, tests with each.
+  - Steps:
+    1. [x] F3+F4 `fsutil.rs` (host): the directory is opened with O_DIRECTORY|O_NOFOLLOW, owner
+       from fstat of that fd, temp file and rename relative to it (openat/renameat); a symlink
+       in place of the file is replaced with the new mode, never its 0777.
+    2. [ ] F8 `maint.rs`: the retire directory is created with create_dir (not _all), checked
+       with symlink_metadata, random name; moves relative to it.
+    3. [ ] F1+F5 `wipe.rs`: slots of vanished devices are freed at each rescan; a selected device
+       that gets no slot fails arming (loud, logged) instead of being dropped; one pre-spawned
+       wipe thread per slot, all woken at the trigger, so one stalled device blocks no other.
+    4. [ ] F6 `powerkey.rs`: watch every input device whose key capabilities include KEY_POWER
+       (bit 116), not by name; a warning and a start-up check when none is found.
+    5. [ ] F7 SysRq (user: clear while armed): panicord clears bits 4, 64, 128 of
+       /proc/sys/kernel/sysrq when it arms for real and restores the old value at a clean
+       disarm; the package ships a sysctl drop-in kernel.sysrq = 16.
+    6. [ ] F2 (user: firmware + host checks): the firmware pins the BNO085's product ID and
+       software version (with the label, at enrolment) and refuses another; the host turns
+       detection.frozen_ms on by default (600 ms); the mesh over the sensor stays hardware.
+    7. [ ] F9 TEE (firmware): the TEE verifies IK's signature with IK's public key before
+       returning it, exports the public key twice and compares, and runs the IK operation with
+       all interrupts masked; then TEE update of the locked devkit over the link.
+  - Effort (mine): about 6-8 h including tests, plus the TEE update on the test machine.
+
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
       (check-in within an interval while armed, warning, grace period, then coordinated

@@ -2,6 +2,21 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2026-12-06 — root wrote through a linked directory and copied a link's 0777 mode (C48, scan F3/F4)
+
+**Before:** `fsutil::write_atomic` and `open_append` refused a link only as the last path
+component. A user who replaced the record or configuration directory with a link to a
+root-owned directory made root create the file there, owned by that user (the owner came
+from `lstat` of the link). Replacing a file that was a link copied the link's mode 0777 to the
+new root-owned file.
+
+**Now:** the directory is opened with `O_DIRECTORY|O_NOFOLLOW` and the temporary file,
+`fstatat`, `renameat` and the append all work relative to that descriptor; a new file takes the
+owner of the real directory (`fstat`); anything but a regular file in place of the target
+gets `new_mode`.
+
+Found by a Claude Security scan (report `CLAUDE-SECURITY-20261205-151704/`, F3 2/2, F4 2/3).
+
 ## 2026-11-30 — the shutdown hook could hang inside the key wipe (C35)
 
 `panicorctl shutdown-hook`, the last step of every systemd reboot and power-off, dropped the
