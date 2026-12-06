@@ -2,6 +2,21 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2026-12-06 — the key wipe could silently leave devices out or be blocked by one device (C48, scan F1/F5)
+
+**Before:** the wipe stage had 32 slots. At arming a device beyond them was dropped without a
+word; slots of devices that were closed were never freed, so opening and closing devices while
+armed used them up; and the trigger wiped the slots one after another on one thread, so one
+device whose suspend never returned (in-flight I/O that never completes, e.g. a stalled FUSE
+backing file a user set up through udisks) kept every later device's key in RAM.
+
+**Now:** 64 slots; a selected device that gets no slot at arming fails the arming; each rescan
+frees the slots of devices that are gone; at the trigger every slot is wiped in its own thread
+at once. A slot's name and its prepared wipe have separate locks, so neither the rescan nor the
+last scan at the trigger waits on a stuck wipe. The power-off stays bounded by `power_off_ms`.
+
+Found by a Claude Security scan (report `CLAUDE-SECURITY-20261205-151704/`, F1 2/2, F5 2/2).
+
 ## 2026-12-06 — the kit export's retire step followed a planted link (C48, scan F8)
 
 **Before:** retiring a dongle after a kit export moved its records into `moved-<seconds>`,

@@ -2083,7 +2083,7 @@ flowchart LR
        in place of the file is replaced with the new mode, never its 0777.
     2. [x] F8 `maint.rs`: the retire directory is created with create_dir (not _all), checked
        with symlink_metadata, random name; moves relative to it.
-    3. [ ] F1+F5 `wipe.rs`: slots of vanished devices are freed at each rescan; a selected device
+    3. [x] F1+F5 `wipe.rs`: slots of vanished devices are freed at each rescan; a selected device
        that gets no slot fails arming (loud, logged) instead of being dropped; one pre-spawned
        wipe thread per slot, all woken at the trigger, so one stalled device blocks no other.
     4. [ ] F6 `powerkey.rs`: watch every input device whose key capabilities include KEY_POWER
