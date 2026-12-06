@@ -2081,7 +2081,7 @@ flowchart LR
     1. [x] F3+F4 `fsutil.rs` (host): the directory is opened with O_DIRECTORY|O_NOFOLLOW, owner
        from fstat of that fd, temp file and rename relative to it (openat/renameat); a symlink
        in place of the file is replaced with the new mode, never its 0777.
-    2. [ ] F8 `maint.rs`: the retire directory is created with create_dir (not _all), checked
+    2. [x] F8 `maint.rs`: the retire directory is created with create_dir (not _all), checked
        with symlink_metadata, random name; moves relative to it.
     3. [ ] F1+F5 `wipe.rs`: slots of vanished devices are freed at each rescan; a selected device
        that gets no slot fails arming (loud, logged) instead of being dropped; one pre-spawned

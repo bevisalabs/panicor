@@ -2,6 +2,19 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2026-12-06 — the kit export's retire step followed a planted link (C48, scan F8)
+
+**Before:** retiring a dongle after a kit export moved its records into `moved-<seconds>`,
+created with `create_dir_all`, which accepts an existing link to a directory. A user who owned
+the record directory could plant such links and make root move `*.rec`/`*.log` files into
+any directory on the same filesystem.
+
+**Now:** `fsutil::park` creates the directory with `mkdirat` (a taken name, link or not, moves
+on to `<name>-<n>`) and moves the entries with `renameat` between descriptors opened with
+`O_DIRECTORY|O_NOFOLLOW`.
+
+Found by a Claude Security scan (report `CLAUDE-SECURITY-20261205-151704/`, F8 2/3).
+
 ## 2026-12-06 — root wrote through a linked directory and copied a link's 0777 mode (C48, scan F3/F4)
 
 **Before:** `fsutil::write_atomic` and `open_append` refused a link only as the last path

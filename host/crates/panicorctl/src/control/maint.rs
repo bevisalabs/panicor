@@ -124,12 +124,10 @@ pub fn export(env: &Env, f: &Facts, io: &mut Io) -> Result<String, String> {
     if io.yes("Retire the dongle here (park this machine's device records, so it no longer arms the dongle; the other machine becomes its only host)?").map_err(err)? {
         let rec_dir = env.path(&c.system.record_dir.display().to_string());
         let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let park = rec_dir.join(format!("moved-{secs}"));
-        fs::create_dir_all(&park).map_err(err)?;
-        for (p, _, _) in files.iter().filter(|(p, _, _)| p.starts_with("var/lib/panicor/")) {
-            let name = p.trim_start_matches("var/lib/panicor/");
-            fs::rename(rec_dir.join(name), park.join(name)).map_err(err)?;
-        }
+        let names: Vec<&str> =
+            files.iter().filter(|(p, _, _)| p.starts_with("var/lib/panicor/")).map(|(p, _, _)| p.trim_start_matches("var/lib/panicor/")).collect();
+        // a new directory, never a planted link under its name (C48, scan F8)
+        let park = panicor_link::fsutil::park(&rec_dir, &format!("moved-{secs}"), &names).map_err(err)?;
         writeln!(io.out, "records parked in {}", park.display()).ok();
     }
     Ok(format!("kit {}: copy it to the other machine, run panicorctl there (Maintenance → Import), then delete it", out.display()))

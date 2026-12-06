@@ -101,6 +101,50 @@ pub fn open_append(path: &Path, new_mode: u32) -> io::Result<File> {
     Ok(f)
 }
 
+/// Move the entries `names` of `dir` into a new subdirectory `<prefix>` (or `<prefix>-<n>` when
+/// the name is taken), created here, mode 0700. Every step works on descriptors opened without
+/// following links: a planted link under the subdirectory's name is never used (C48, scan F8).
+/// Returns the new directory's path.
+pub fn park(dir: &Path, prefix: &str, names: &[&str]) -> io::Result<std::path::PathBuf> {
+    let d = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(dir)?;
+    let mut sub = None;
+    for n in 0..100 {
+        let name = if n == 0 { prefix.to_string() } else { format!("{prefix}-{n}") };
+        let c = CString::new(name.clone()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "bad name"))?;
+        // SAFETY: valid descriptor and name.
+        if unsafe { libc::mkdirat(d.as_raw_fd(), c.as_ptr(), 0o700) } == 0 {
+            sub = Some((name, c));
+            break;
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::AlreadyExists {
+            return Err(e);
+        }
+    }
+    let (sub, c) = sub.ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, "no free name for the parked records"))?;
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: valid descriptor and name.
+    let fd = unsafe { libc::openat(d.as_raw_fd(), c.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a fresh descriptor this call owns.
+    let p = unsafe { File::from_raw_fd(fd) };
+    for n in names {
+        if n.contains('/') {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a plain name"));
+        }
+        let c = CString::new(*n).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "bad name"))?;
+        // SAFETY: valid descriptors and names.
+        if unsafe { libc::renameat(d.as_raw_fd(), c.as_ptr(), p.as_raw_fd(), c.as_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    p.sync_all()?;
+    d.sync_all()?;
+    Ok(dir.join(sub))
+}
+
 /// Root only: give `new` the owner of the regular file it replaces, else of the opened
 /// directory (fstat of its descriptor: the real directory, never a link). Nothing to do for
 /// other users, or for root-owned places.
@@ -173,6 +217,24 @@ mod tests {
         assert!(write_atomic(&d.join("records/x.rec"), b"x", 0o600).is_err());
         assert!(open_append(&d.join("records/x.log"), 0o600).is_err());
         assert_eq!(fs::read_dir(&target).unwrap().count(), 0, "nothing in the link's target");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// F8: a link planted under the park directory's name is never followed.
+    #[test]
+    fn park_never_uses_a_planted_link() {
+        let d = tmp("park");
+        let target = d.join("elsewhere");
+        fs::create_dir(&target).unwrap();
+        let rec = d.join("rec");
+        fs::create_dir(&rec).unwrap();
+        fs::write(rec.join("a.log"), "x").unwrap();
+        std::os::unix::fs::symlink(&target, rec.join("moved-1")).unwrap();
+        let p = park(&rec, "moved-1", &["a.log"]).unwrap();
+        assert_eq!(p, rec.join("moved-1-1"));
+        assert!(rec.join("moved-1-1/a.log").exists());
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        assert!(park(&rec, "x", &["../a"]).is_err());
         fs::remove_dir_all(&d).unwrap();
     }
 
