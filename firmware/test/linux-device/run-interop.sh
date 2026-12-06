@@ -54,6 +54,8 @@ write_config() { # $1 = output, $2 = pki dir
         cat <<EOF
 
 [link]
+# the strict power-up check (PLAN.md C47: optional, default "any"), tested by "boot jump"
+power_ups = "one"
 timeout_ms = 300
 handshake_timeout_ms = 5000
 # epoch key challenges often, so every armed scenario answers several (PLAN.md C17)
@@ -132,7 +134,7 @@ export PANICOR_SIM_RELEASE=1
 start_device
 unset PANICOR_SIM_RELEASE   # read at every call; the device process keeps its copy
 "$bin/panicor-provision" info --port "$PANICOR_PTY_LINK" >"$work/info-rel.txt" 2>&1 || true
-grep -q "release state   yes" "$work/info-rel.txt" && grep -q "KEY3            ECDSA_KEY_P256, read-protected" "$work/info-rel.txt" \
+grep -q "release state   yes" "$work/info-rel.txt" && grep -q "KEY0            ECDSA_KEY_P256, read-protected" "$work/info-rel.txt" \
     && ok "INFO security report decoded (release state)" || { bad "release report"; cat "$work/info-rel.txt"; }
 stop_device
 start_device

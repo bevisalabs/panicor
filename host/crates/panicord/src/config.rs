@@ -186,7 +186,7 @@ impl Default for Detection {
             mag_delta_cut: 1000,
             mag_min_ut: 15,
             mag_max_ut: 150,
-            frozen_ms: 0,
+            frozen_ms: 600,
             switch_loop: false,
         }
     }

@@ -2,6 +2,17 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2026-12-06 — a replaced or emulated motion sensor could stay "quiet" (C48, scan F2, host part)
+
+**Before:** the host's frozen-values check (`detection.frozen_ms`) was off by default, so an
+emulator or a replaced sensor sending constant values kept an armed host quiet.
+
+**Now:** `frozen_ms = 600` by default (a real sensor changes its values within at most 120 ms at
+rest, measured on the test machine); the simulator adds sensor noise like a real one. The
+firmware half (the sensor's product ID pinned at enrolment) follows with the next firmware build.
+
+Found by a Claude Security scan (report `CLAUDE-SECURITY-20261205-151704/`, F2 2/3).
+
 ## 2026-12-06 — Alt+SysRq+B rebooted an armed machine past the key wipe (C48, scan F7)
 
 **Before:** panicor only warned when `kernel.sysrq` allowed the reboot key (Debian's 438,

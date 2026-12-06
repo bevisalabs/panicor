@@ -952,9 +952,10 @@ impl Device {
                     tilt_max_mdeg: 50,
                     orientation_max_mdeg: 80,
                     mag_delta_max_cut: if reasons & reason::MAGNETIC != 0 { cfg.mag_delta_cut + 100 } else { 40 },
+                    // sensor noise, as a real sensor always has (the host's frozen check)
                     gyro_mrad_s: [1, -2, 3],
-                    accel_mm_s2: [4, -5, 6],
-                    mag_cut: [2500, -300, 4100],
+                    accel_mm_s2: [4 + (seq % 3) as i32, -5, 6],
+                    mag_cut: [2500 + (seq % 5) as i32, -300, 4100],
                     rotation_q14: [0, 0, 0, 16384],
                 };
                 s.send(&Message::Telemetry(t))?;

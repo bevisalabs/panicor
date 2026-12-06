@@ -2094,6 +2094,8 @@ flowchart LR
     6. [ ] F2 (user: firmware + host checks): the firmware pins the BNO085's product ID and
        software version (with the label, at enrolment) and refuses another; the host turns
        detection.frozen_ms on by default (600 ms); the mesh over the sensor stays hardware.
+       Host part done 2026-12-06. Firmware part written (sensor.c check_identity, store blob
+       "sensid"), NOT built yet: the pinned ESP-IDF v6.1 checkout is missing on this machine.
     7. [ ] F9 TEE (firmware): the TEE verifies IK's signature with IK's public key before
        returning it, exports the public key twice and compares, and runs the IK operation with
        all interrupts masked; then TEE update of the locked devkit over the link.

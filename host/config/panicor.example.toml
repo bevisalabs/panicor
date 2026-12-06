@@ -56,7 +56,7 @@ mag_delta_cut = 1000       # change of the magnetic field vector since arming, 0
 # Checked by the host itself (the dongle does not see these):
 mag_min_ut = 15            # plausible magnetic field strength at arming and while armed;
 mag_max_ut = 150           # outside = saturated or shielded magnetometer (Earth: 25..65 uT)
-frozen_ms = 0              # magnetometer or acceleration values unchanged this long = frozen
+frozen_ms = 600            # magnetometer or acceleration values unchanged this long = frozen (0 = off); on by default against a replaced or emulated sensor (C48, scan F2)
                            # sensor; 0 = off. The tuning's rest phase measures and proposes it.
 switch_loop = false        # normally-closed switches in series on the dongle's switch input
                            # (to GND): one opening or the wire cut counts as motion
