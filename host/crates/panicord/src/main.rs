@@ -97,6 +97,7 @@ fn main() -> ExitCode {
     for f in checks::run(cfg.system.inhibit_suspend, cfg.system.watchdog.as_deref(), cfg.trigger.on_hotplug)
         .into_iter()
         .chain(checks::power_ups_finding(cfg.link.power_ups))
+        .chain(std::iter::once(checks::power_button_finding()))
     {
         let line = format!("check {}: {}", f.what, f.detail);
         match f.level {

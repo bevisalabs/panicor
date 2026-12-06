@@ -494,7 +494,9 @@ impl Wiz {
                 for (l, v) in [
                     ("Movement beyond the thresholds", on(true)),
                     ("Dongle pulled, silent or answering wrong", on(true)),
-                    ("Power button, Ctrl-Alt-Del, a forced suspend", on(true)),
+                    // the button only where an input device sends KEY_POWER (scan F6)
+                    ("Power button", on(!panicord::powerkey::find().is_empty())),
+                    ("Ctrl-Alt-Del, a forced suspend", on(true)),
                     ("New USB or PCI device", on(c.trigger.on_hotplug)),
                     ("Switch loop opening", on(c.detection.switch_loop)),
                     ("Boot without the dongle (red mode)", on(c.system.red_mode)),

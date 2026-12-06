@@ -429,6 +429,8 @@ pub fn gather(env: &Env) -> Facts {
             hd.push(item(f.what, f.what, level, "", f.detail));
         }
         hd.extend(tpm_without_pin(env));
+        let f = checks::power_button_finding();
+        hd.push(item(f.what, f.what, if f.level == checks::Level::Ok { Level::Ok } else { Level::Warn }, "", f.detail));
         if let Some(f) = config.as_ref().and_then(|c| checks::power_ups_finding(c.link.power_ups)) {
             hd.push(item(f.what, f.what, Level::Info, "", f.detail));
         }

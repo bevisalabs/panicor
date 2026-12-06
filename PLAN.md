@@ -2086,7 +2086,7 @@ flowchart LR
     3. [x] F1+F5 `wipe.rs`: slots of vanished devices are freed at each rescan; a selected device
        that gets no slot fails arming (loud, logged) instead of being dropped; one pre-spawned
        wipe thread per slot, all woken at the trigger, so one stalled device blocks no other.
-    4. [ ] F6 `powerkey.rs`: watch every input device whose key capabilities include KEY_POWER
+    4. [x] F6 `powerkey.rs`: watch every input device whose key capabilities include KEY_POWER
        (bit 116), not by name; a warning and a start-up check when none is found.
     5. [ ] F7 SysRq (user: clear while armed): panicord clears bits 4, 64, 128 of
        /proc/sys/kernel/sysrq when it arms for real and restores the old value at a clean

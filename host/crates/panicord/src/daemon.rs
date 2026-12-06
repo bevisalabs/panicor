@@ -454,7 +454,10 @@ fn run_inner(
                 }
             }
         }) {
-            Ok(0) => false,
+            Ok(0) => {
+                log::warn("power button: no input device sends KEY_POWER here: a press is left to logind, a hold cuts the power without a trigger");
+                false
+            }
             Ok(_) => true,
             Err(e) => {
                 log::warn(&format!("power button: {e} (left to logind)"));

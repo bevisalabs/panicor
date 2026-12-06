@@ -229,6 +229,20 @@ pub fn dma_findings(root: &Path) -> Vec<Finding> {
     out
 }
 
+/// The power button (C37, scan F6): the devices panicord would watch while armed.
+pub fn power_button_finding() -> Finding {
+    let n = crate::powerkey::find().len();
+    if n > 0 {
+        Finding { level: Level::Ok, what: "power button", detail: format!("{n} input device(s) send KEY_POWER: a press while armed triggers") }
+    } else {
+        Finding {
+            level: Level::Warn,
+            what: "power button",
+            detail: "no input device sends KEY_POWER: a press while armed does not trigger, a hold cuts the power with the keys in RAM".into(),
+        }
+    }
+}
+
 /// `link.power_ups` (PLAN.md C47): the optional power-up check, as information.
 pub fn power_ups_finding(p: crate::config::PowerUps) -> Option<Finding> {
     Some(match p {

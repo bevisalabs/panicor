@@ -2,6 +2,20 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2026-12-06 — the power-button trigger watched only devices named "Power Button" (C48, scan F6)
+
+**Before:** panicord picked the input devices for the power-button trigger by the name "Power
+Button". Machines that send the power key through intel-vbtn, intel-hid or gpio-keys were not
+watched, while logind was still told to ignore every power key: a press did nothing and a
+4-second hold cut the power with the keys in RAM. Nothing told the owner.
+
+**Now:** every input device whose key capabilities include KEY_POWER (bit 116 of
+`capabilities/key`) is watched, keyboards with a power key included. When none is found,
+arming logs a warning; the start-up checks and `panicorctl status` report the power button,
+and the setup summary shows it on or off accordingly.
+
+Found by a Claude Security scan (report `CLAUDE-SECURITY-20261205-151704/`, F6 2/2).
+
 ## 2026-12-06 — the key wipe could silently leave devices out or be blocked by one device (C48, scan F1/F5)
 
 **Before:** the wipe stage had 32 slots. At arming a device beyond them was dropped without a
