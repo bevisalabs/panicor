@@ -2088,7 +2088,7 @@ flowchart LR
        wipe thread per slot, all woken at the trigger, so one stalled device blocks no other.
     4. [x] F6 `powerkey.rs`: watch every input device whose key capabilities include KEY_POWER
        (bit 116), not by name; a warning and a start-up check when none is found.
-    5. [ ] F7 SysRq (user: clear while armed): panicord clears bits 4, 64, 128 of
+    5. [x] F7 SysRq (user: clear while armed): panicord clears bits 4, 64, 128 of
        /proc/sys/kernel/sysrq when it arms for real and restores the old value at a clean
        disarm; the package ships a sysctl drop-in kernel.sysrq = 16.
     6. [ ] F2 (user: firmware + host checks): the firmware pins the BNO085's product ID and

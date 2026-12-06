@@ -276,8 +276,12 @@ the power cut, without decay.
   that ignores the block triggers through the systemd-sleep hook; C36), Ctrl-Alt-Del (`ctrl-alt-del.target` runs
   `panicorctl ctrl-alt-del`: armed = trigger, C37, otherwise reboot; `CtrlAltDelBurstAction=none`).
   While armed the coordinated power-off is only `panicorctl poweroff` / `reboot` (root).
-  Not catchable: Alt+SysRq+B (`--check` warns if `kernel.sysrq` allows it; Debian's default
-  438 does).
+  Alt+SysRq+B cannot be caught (the kernel reboots before user space runs), so it is switched
+  off (C48, scan F7): the package ships `/usr/lib/sysctl.d/50-panicor.conf` with
+  `kernel.sysrq = 16` (sync only), and panicord, armed for real, clears the reboot, signal, SAK
+  and dump functions in `/proc/sys/kernel/sysrq` and restores the earlier value at a clean
+  disarm (never after a trigger; after a crash it stays cleared). `--check` still warns about a
+  risky value.
 - RAM after the shutdown with the hook installed (`ramdump-exp.sh`, PKG=1), Debian and Arch:
   root key gone after `systemctl reboot` and `systemctl poweroff` (raw and expanded); the
   plaintext marker gone as well only with `init_on_free=1` (0 of ~2000 copies, otherwise ~2000).

@@ -2,6 +2,19 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2026-12-06 — Alt+SysRq+B rebooted an armed machine past the key wipe (C48, scan F7)
+
+**Before:** panicor only warned when `kernel.sysrq` allowed the reboot key (Debian's 438,
+Ubuntu's 176). Someone at the keyboard of an armed machine could reboot it at once inside the
+kernel: no trigger, no key wipe, no shutdown hook, the disk keys left in RAM across the warm
+reset.
+
+**Now:** the package ships `kernel.sysrq = 16` (`/usr/lib/sysctl.d/50-panicor.conf`), and
+panicord, armed for real, clears the risky functions (4, 8, 64, 128) and restores the earlier
+value at a clean disarm (not after a trigger).
+
+Found by a Claude Security scan (report `CLAUDE-SECURITY-20261205-151704/`, F7 2/2).
+
 ## 2026-12-06 — the power-button trigger watched only devices named "Power Button" (C48, scan F6)
 
 **Before:** panicord picked the input devices for the power-button trigger by the name "Power

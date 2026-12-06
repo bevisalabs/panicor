@@ -16,6 +16,7 @@ pub mod log;
 pub mod plaus;
 pub mod poweroff;
 pub mod powerkey;
+pub mod sysrq;
 pub mod shutdown;
 pub mod trigger;
 pub mod wipe;

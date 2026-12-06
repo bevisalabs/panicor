@@ -440,6 +440,24 @@ fn run_inner(
         }
     };
     let monitor = Monitor::start(trigger.clone(), cfg.timeout(), watchdog.clone());
+    // Armed for real (the service; a tuning session has no power button): no SysRq reboot
+    // past the trigger (scan F7); restored at a clean disarm.
+    let sysrq = if cfg.dry_run || !deps.power_key {
+        None
+    } else {
+        match crate::sysrq::Guard::arm() {
+            Ok(g) => {
+                if let Some(old) = g.changed_from() {
+                    log::info(&format!("SysRq: reboot, signal, SAK and dump keys off while armed (kernel.sysrq {old} -> {})", crate::sysrq::without_risky(old)));
+                }
+                Some(g)
+            }
+            Err(e) => {
+                log::warn(&format!("SysRq: kernel.sysrq could not be restricted ({e}): Alt+SysRq+B still reboots past the trigger"));
+                None
+            }
+        }
+    };
     // Coordinated reboot/power-off: the button and panicorctl announce, systemd confirms.
     let power_key = deps.power_key
         && match crate::powerkey::watch({
@@ -646,6 +664,12 @@ fn run_inner(
         session.close();
     }
     armed.store(false, Ordering::SeqCst);
+    // never after a trigger: the time until the power-off stays without SysRq reboot
+    if let (Some(g), false) = (&sysrq, matches!(outcome, Ok(Outcome::Triggered(_)))) {
+        if let Err(e) = g.restore() {
+            log::warn(&format!("SysRq: earlier kernel.sysrq not restored: {e}"));
+        }
+    }
     monitor.stop();
     if let Some(w) = &watchdog {
         w.close();
