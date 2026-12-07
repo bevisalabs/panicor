@@ -26,13 +26,34 @@
 #include "panicor_tee.h"
 #include "pc_tbs.h"
 #include "psa/crypto.h"
+#include "riscv/csr.h"
+#include "riscv/encoding.h"
 
 /* The ECDSA peripheral with the eFuse key (IK). On the C5 the Key Manager deploys the eFuse
  * key into the peripheral; ESP-TEE keeps the Key Manager for the TEE, which is why the app
  * cannot use the key at all (its driver retries forever). The sequence follows ESP-IDF's
- * PSA driver (psa_crypto_driver_esp_ecdsa.c); the hardware works little-endian. Services
- * run one at a time, and the app has no access to these peripherals: no locks. */
+ * PSA driver (psa_crypto_driver_esp_ecdsa.c); the hardware works little-endian.
+ *
+ * ESP-TEE's APM leaves the ECDSA registers open to the app (only the Key Manager is
+ * TEE-only), and app interrupts can run while a service does. So every IK operation runs
+ * with machine interrupts masked: the C5 has one core, no app code runs until it is done
+ * (security scan 2026-12-05, F9). The public key is exported twice and must agree, and a
+ * signature is verified with it before it leaves the TEE. Masked for at most IK_TRIES
+ * operations (a few ms each): the brownout handler waits that long at worst. */
 #define IK_TRIES 8
+
+/* Machine interrupts off; returns whether they were on. */
+static bool irq_off(void)
+{
+    return (RV_CLEAR_CSR(mstatus, MSTATUS_MIE) & MSTATUS_MIE) != 0;
+}
+
+static void irq_restore(bool was_on)
+{
+    if (was_on) {
+        RV_SET_CSR(mstatus, MSTATUS_MIE);
+    }
+}
 
 /* The eFuse block with purpose ECDSA_KEY_P256, read from the purpose registers directly:
  * ESP-IDF's eFuse API does not return inside the TEE (seen on the devkit, 2026-12-04). */
@@ -85,14 +106,21 @@ static esp_err_t ik_pub(uint8_t pub[PANICOR_TEE_PUB_LEN])
         return ESP_ERR_NOT_FOUND;
     }
     ecdsa_hal_config_t conf = {.mode = ECDSA_MODE_EXPORT_PUBKEY, .curve = ECDSA_CURVE_SECP256R1, .efuse_key_blk = blk};
-    uint8_t qx[32], qy[32];
+    uint8_t qx[32], qy[32], qx2[32], qy2[32];
     bool ok = false;
+    bool irq = irq_off();
     hw(true);
     for (int i = 0; i < IK_TRIES && !ok; i++) {
         ecdsa_hal_export_pubkey(&conf, qx, qy, 32);
         ok = ecdsa_hal_get_operation_result() && !all_zero(qx, 32) && !all_zero(qy, 32);
+        if (ok) {
+            /* a second export must give the same key */
+            ecdsa_hal_export_pubkey(&conf, qx2, qy2, 32);
+            ok = ecdsa_hal_get_operation_result() && memcmp(qx, qx2, 32) == 0 && memcmp(qy, qy2, 32) == 0;
+        }
     }
     hw(false);
+    irq_restore(irq);
     if (!ok) {
         return ESP_FAIL;
     }
@@ -102,7 +130,24 @@ static esp_err_t ik_pub(uint8_t pub[PANICOR_TEE_PUB_LEN])
     return ESP_OK;
 }
 
-/* IK's signature (r || s, big-endian) over a SHA-256 hash, nonce from the TRNG. */
+/* `sig` (r || s) is a valid P-256 signature of `hash` under `pub` (uncompressed point). */
+static bool sig_valid(const uint8_t pub[PANICOR_TEE_PUB_LEN], const uint8_t hash[32], const uint8_t sig[PANICOR_TEE_SIG_LEN])
+{
+    psa_key_attributes_t a = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&a, PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1));
+    psa_set_key_bits(&a, 256);
+    psa_set_key_usage_flags(&a, PSA_KEY_USAGE_VERIFY_HASH);
+    psa_set_key_algorithm(&a, PSA_ALG_ECDSA(PSA_ALG_SHA_256));
+    psa_key_id_t id = 0;
+    bool ok = psa_import_key(&a, pub, PANICOR_TEE_PUB_LEN, &id) == PSA_SUCCESS &&
+              psa_verify_hash(id, PSA_ALG_ECDSA(PSA_ALG_SHA_256), hash, 32, sig, PANICOR_TEE_SIG_LEN) == PSA_SUCCESS;
+    psa_destroy_key(id);
+    psa_reset_key_attributes(&a);
+    return ok;
+}
+
+/* IK's signature (r || s, big-endian) over a SHA-256 hash, nonce from the TRNG. The caller
+ * verifies it (sig_valid) before it leaves the TEE. */
 static esp_err_t ik_sign(const uint8_t hash[32], uint8_t sig[PANICOR_TEE_SIG_LEN])
 {
     int blk = ik_block();
@@ -117,12 +162,14 @@ static esp_err_t ik_sign(const uint8_t hash[32], uint8_t sig[PANICOR_TEE_SIG_LEN
     uint8_t z[32], r[32], s[32];
     reverse(hash, z, 32);
     bool ok = false;
+    bool irq = irq_off();
     hw(true);
     for (int i = 0; i < IK_TRIES && !ok; i++) {
         ecdsa_hal_gen_signature(&conf, z, r, s, 32);
         ok = ecdsa_hal_get_operation_result() && !all_zero(r, 32) && !all_zero(s, 32);
     }
     hw(false);
+    irq_restore(irq);
     if (ok) {
         reverse(r, sig, 32);
         reverse(s, sig + 32, 32);
@@ -195,10 +242,12 @@ esp_err_t _ss_panicor_tee_ik_certify(const uint8_t *tbs, size_t len, uint8_t *si
         return ESP_ERR_INVALID_ARG;
     }
     /* The subject key must be one of the TEE's keys, under that key's own name. */
-    esp_err_t err = ik_pub(key);
+    uint8_t ik[PANICOR_TEE_PUB_LEN];
+    esp_err_t err = ik_pub(ik);
     if (err != ESP_OK) {
         return err;
     }
+    memcpy(key, ik, sizeof(key));
     bool allowed = memcmp(subject, key, sizeof(key)) == 0 && pc_tbs_name_cn_starts(name, name_len, PANICOR_TEE_CN_DEVICE);
     if (!allowed && ek_pub(key) == ESP_OK) {
         allowed = memcmp(subject, key, sizeof(key)) == 0 && pc_tbs_name_cn_starts(name, name_len, PANICOR_TEE_CN_EPOCH);
@@ -219,6 +268,11 @@ esp_err_t _ss_panicor_tee_ik_certify(const uint8_t *tbs, size_t len, uint8_t *si
     }
     if ((err = ik_sign(hash, out)) != ESP_OK) {
         return err;
+    }
+    /* only a signature of exactly this TBS under IK leaves the TEE (F9) */
+    if (!sig_valid(ik, hash, out)) {
+        mbedtls_platform_zeroize(out, sizeof(out));
+        return ESP_FAIL;
     }
     memcpy(sig, out, sizeof(out));
     mbedtls_platform_zeroize(out, sizeof(out));

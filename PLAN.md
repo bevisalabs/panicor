@@ -2096,9 +2096,11 @@ flowchart LR
        detection.frozen_ms on by default (600 ms); the mesh over the sensor stays hardware.
        Done 2026-12-06: host part; firmware check_identity (sensor.c, NVS blob "sensid"),
        host-tested with the sensor shim. Needs an app update of the devkit to take effect.
-    7. [ ] F9 TEE (firmware): the TEE verifies IK's signature with IK's public key before
+    7. [x] F9 TEE (firmware): the TEE verifies IK's signature with IK's public key before
        returning it, exports the public key twice and compares, and runs the IK operation with
        all interrupts masked; then TEE update of the locked devkit over the link.
+       Done 2026-12-07 (builds: locked devkit TEE, release, 0 warnings). NOT on hardware: the
+       test machine is unreachable and the devkit's signing key is missing on this machine.
   - Effort (mine): about 6-8 h including tests, plus the TEE update on the test machine.
 
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote

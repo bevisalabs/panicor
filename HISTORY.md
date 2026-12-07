@@ -2,6 +2,21 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2026-12-07 — the TEE's device-key operations could be raced by the app (C48, scan F9)
+
+**Before:** ESP-TEE leaves the ECDSA peripheral's registers open to the app (only the Key
+Manager is TEE-only), and app interrupts could run while panicor's TEE service drove the
+peripheral with the eFuse device key. A compromised app could have changed the hash being
+signed, or the exported public key that the certify policy compares against, and the TEE
+returned the signature without checking it.
+
+**Now:** every device-key operation in the TEE runs with machine interrupts masked (one core:
+no app code runs meanwhile); the public key is exported twice and both exports must agree; a
+signature is verified with the device key's public key over exactly the certified hash before
+it leaves the TEE. Not changed: ESP-TEE's APM table (part of the pinned ESP-IDF).
+
+Found by a Claude Security scan (report `CLAUDE-SECURITY-20261205-151704/`, F9 2/3).
+
 ## 2026-12-06 — a replaced or emulated motion sensor could stay "quiet" (C48, scan F2)
 
 **Before:** the host's frozen-values check (`detection.frozen_ms`) was off by default, so an
