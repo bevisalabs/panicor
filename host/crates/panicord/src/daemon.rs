@@ -178,6 +178,14 @@ fn run_inner(
     // PLAN.md C30b: a release CA arms only a locked-down dongle (checked on its STATUS).
     let role = panicor_link::role::of_ca_cert(cfg.pki.ca_cert.as_deref()).map_err(ArmError::Setup)?;
     let mut record = Record::load(&cfg.system.record_dir, &device).map_err(ArmError::Setup)?;
+    // The reason of the trigger that powered the machine off last (C49).
+    if deps.power_key {
+        if let Some((reason, secs)) = crate::note::take() {
+            let line = format!("the last trigger (unix time {secs}) was: {}", reason.as_str());
+            log::warn(&line);
+            record.log(&cfg.system.record_dir, &format!("TRIGGER (at unix time {secs}): {}", reason.as_str()));
+        }
+    }
     let identity = Identity::load(cfg.pki.ca_cert.as_deref(), &cfg.pki.host_cert, &cfg.pki.host_key)
         .map_err(ArmError::Setup)?;
     let tls = client_config(&identity, device, EpochPin::Expect(record.epoch))
@@ -202,13 +210,16 @@ fn run_inner(
         "page cache after the wipe: {}",
         if drop { "emptied (bounded by power_off_ms)" } else { "kept (trigger.drop_cache; auto needs init_on_free=1)" }
     ));
+    // The service keeps the trigger's reason across the power-off (C49); a tuning session not.
+    let note = if deps.power_key { crate::note::Note::efi() } else { None };
     let trigger = Arc::new(
-        Trigger::prepare(
+        Trigger::prepare_with_note(
             std::mem::replace(&mut deps.power, Box::new(crate::trigger::DryRunPowerOff)),
             wipe,
             timing,
             !cfg.dry_run,
             Some(Duration::from_millis(t.rescan_ms.into())),
+            note,
         )
         .map_err(|e| ArmError::Setup(format!("trigger: {e}")))?,
     );

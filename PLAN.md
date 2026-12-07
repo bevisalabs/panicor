@@ -2103,6 +2103,14 @@ flowchart LR
        test machine is unreachable and the devkit's signing key is missing on this machine.
   - Effort (mine): about 6-8 h including tests, plus the TEE update on the test machine.
 
+- [x] C49. **The trigger's reason survives the power-off** (requested 2026-12-07: the test
+  machine powered off after arming at every start, and no reason was left: journald and the
+  record log are on the encrypted root, which the wipe suspends). A thread prepared at arming
+  writes reason and time into a UEFI variable (`PanicorLastTrigger-…`, note.rs) in parallel with
+  the wipe (nothing waits for it); the next start of the service logs it (journal, record log
+  "TRIGGER (at unix time …)") and deletes it. Machines without UEFI keep no note.
+  Test machine: package, `dry_run = true`, panicord enabled, a power cycle with the dongle.
+
 - [ ] F1. **Future (noted 2026-11-27, not started): dead man's switch and signed remote
       trigger over a standard REST API.** Concept: CONCEPT.md section 12. Dead man's switch
       (check-in within an interval while armed, warning, grace period, then coordinated

@@ -348,3 +348,11 @@ port twice on a cold start (the test machine: +2 per switch-on), where "one" ref
 after every switch-on. "one" detects offline attacks that need power (fault injection, probing
 while the machine is off); with "any" only the session chain (foreign sessions), the tamper
 counter, rollback and attestation stay. Allowed with a release CA either way.
+
+## The reason of the last trigger (PLAN.md C49)
+
+A trigger powers the machine off before journald writes its last lines, and the record log is on
+the encrypted root that the wipe suspends. So panicord keeps the reason in a UEFI variable
+(`PanicorLastTrigger-5d9e3c1a-7b2f-4e8d-a6c4-1f0b9e2d7c35` in efivarfs), written in parallel with
+the wipe; the next start reports it in the journal ("the last trigger … was: …") and in the
+device record log (`TRIGGER (at unix time …): …`) and deletes it. Without UEFI there is none.
