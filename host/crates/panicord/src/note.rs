@@ -67,7 +67,10 @@ pub fn take() -> Option<(Reason, u64)> {
 pub fn take_at(dir: &Path) -> Option<(Reason, u64)> {
     let path: PathBuf = dir.join(NAME);
     let b = fs::read(&path).ok()?;
-    remove(&path);
+    if let Err(e) = remove(&path) {
+        // left in place it would be reported again, and the next trigger could not replace it
+        crate::log::warn(&format!("trigger note {}: not removed ({e})", path.display()));
+    }
     if b.len() != LEN || &b[4..8] != b"PCT1" {
         return None;
     }
@@ -75,8 +78,8 @@ pub fn take_at(dir: &Path) -> Option<(Reason, u64)> {
     Some((reason, u64::from_le_bytes(b[9..17].try_into().ok()?)))
 }
 
-/// efivarfs marks variables immutable; clear that before the removal.
-fn remove(path: &Path) {
+/// efivarfs marks variables immutable; clear that before the removal (CAP_LINUX_IMMUTABLE).
+fn remove(path: &Path) -> std::io::Result<()> {
     const FS_IOC_GETFLAGS: libc::c_ulong = 0x8008_6601;
     const FS_IOC_SETFLAGS: libc::c_ulong = 0x4008_6602;
     const FS_IMMUTABLE_FL: libc::c_long = 0x10;
@@ -90,7 +93,7 @@ fn remove(path: &Path) {
             }
         }
     }
-    let _ = fs::remove_file(path);
+    fs::remove_file(path)
 }
 
 #[cfg(test)]

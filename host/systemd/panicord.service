@@ -56,7 +56,9 @@ RestrictRealtime=no
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
-CapabilityBoundingSet=CAP_SYS_BOOT CAP_SYS_ADMIN CAP_IPC_LOCK CAP_DAC_OVERRIDE
+# CAP_LINUX_IMMUTABLE: efivarfs marks variables immutable; panicord removes and rewrites its
+# own trigger note (PanicorLastTrigger-…, PLAN.md C49)
+CapabilityBoundingSet=CAP_SYS_BOOT CAP_SYS_ADMIN CAP_IPC_LOCK CAP_DAC_OVERRIDE CAP_LINUX_IMMUTABLE
 DeviceAllow=/dev/mapper/control rw
 DeviceAllow=char-ttyACM rw
 # Only used if system.watchdog is set.

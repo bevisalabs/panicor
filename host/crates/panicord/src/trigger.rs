@@ -678,7 +678,10 @@ mod tests {
         thread::sleep(Duration::from_millis(80));
         assert!(t.describe_wipe().contains("cryptdata"), "{}", t.describe_wipe());
         t.fire(Reason::Motion);
-        assert_eq!(*f.wiped.lock().unwrap(), vec!["cryptroot", "cryptdata"]);
+        // the wipes run in parallel (C48 F5): any order
+        let mut got = f.wiped.lock().unwrap().clone();
+        got.sort();
+        assert_eq!(got, vec!["cryptdata", "cryptroot"]);
     }
 
     #[test]
