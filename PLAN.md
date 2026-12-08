@@ -2099,8 +2099,10 @@ flowchart LR
     7. [x] F9 TEE (firmware): the TEE verifies IK's signature with IK's public key before
        returning it, exports the public key twice and compares, and runs the IK operation with
        all interrupts masked; then TEE update of the locked devkit over the link.
-       Done 2026-12-07 (builds: locked devkit TEE, release, 0 warnings). NOT on hardware: the
-       test machine is unreachable and the devkit's signing key is missing on this machine.
+       Done 2026-12-07 (builds: locked devkit TEE, release, 0 warnings). On hardware
+       2026-12-08: the locked devkit at the test machine updated over the link (app
+       1.0.0+210.g8d895d4, TEE), both attested; sensor identity pinned at the first start; armed
+       for real with the epoch-key challenges answered (device key certified through the new TEE).
   - Effort (mine): about 6-8 h including tests, plus the TEE update on the test machine.
 
 - [x] C49. **The trigger's reason survives the power-off** (requested 2026-12-07: the test
