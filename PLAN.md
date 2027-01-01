@@ -2336,3 +2336,23 @@ anything) back in triggers - before, only a name not seen at arming did. Nothing
 
 - None beyond the behaviour above: a re-plugged known device is treated as a new one, since
   panicor cannot tell the same device from a copy of it.
+
+---
+
+# PLAN: Dependabot for the GitHub repository
+
+Status: **config merged into `dev` together with `feat/c5-port`** (2027-01-01); the repository
+settings are open.
+
+## Goal
+
+Dependabot enabled on bevisalabs/panicor: alerts, security updates and version updates.
+
+## Steps
+
+- [x] 1. `.github/dependabot.yml`: Cargo (`/host`) and GitHub Actions, weekly, minor and patch
+      Cargo updates in one PR, 7 days of cooldown for new releases.
+- [x] 2. Merge it into `dev` (the default branch, the only one GitHub reads it from), together
+      with `feat/c5-port` (PR #5), so that Dependabot works on the current code.
+- [ ] 3. Repository settings: Dependabot alerts and security updates on.
+- [ ] 4. Check: the first "Dependabot Updates" run is green.

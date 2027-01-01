@@ -1,0 +1,23 @@
+# Dependabot version updates. GitHub reads this file from the default branch only.
+# Alerts and security updates are repository settings (Settings -> Advanced Security).
+# Not covered: ESP-IDF, which Dependabot does not know; it is pinned in firmware/idf-version.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /host
+    schedule:
+      interval: weekly
+    # New releases wait a week (a bad or hijacked one is usually pulled by then);
+    # security updates are not delayed.
+    cooldown:
+      default-days: 7
+    groups:
+      cargo-compatible:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
