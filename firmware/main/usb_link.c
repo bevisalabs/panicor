@@ -3,7 +3,8 @@
 #include <stdatomic.h>
 #include <string.h>
 
-#include "driver/usb_serial_jtag.h"
+#include "driver/usb_serial_jtag.h" /* usb_serial_jtag_is_connected() (SOF monitor) */
+#include "usj.h"
 #include "hal/usb_serial_jtag_ll.h"
 #include "esp_check.h"
 #include "esp_log.h"
@@ -12,16 +13,12 @@
 static const char *TAG = "usb";
 
 #define RX_STREAM_SIZE 4096
-#define DRIVER_BUF_SIZE 1024
-/* ESP-IDF's RX interrupt empties the USB FIFO into this ring and silently drops the packet
- * when the ring is full (the return of xRingbufferSendFromISR is ignored), so the hardware
- * never NAKs the host. It must hold everything the host can have in flight: the update
- * window (8 UPDATE_DATA, about 2.3 KB with TLS and framing) plus margin. */
-#define DRIVER_RX_BUF_SIZE 4096
-/* usb_serial_jtag_write_bytes() queues all or nothing into a byte ring buffer of
- * DRIVER_BUF_SIZE: a write larger than the ring never fits and fails at once, every time (a
- * full link frame is 5 + 1024 bytes). Writes are cut to pieces that always fit. */
-#define TX_CHUNK (DRIVER_BUF_SIZE / 2)
+/* Transport buffers (usj.c: IRAM-safe interrupt handler with flow control, a workaround for
+ * ESP-TEE, PLAN.md C46). The receive side NAKs the host when full, so it needs no room for
+ * everything in flight; it stays large enough for the update window (about 2.3 KB). */
+#define USJ_RX_SIZE 4096
+#define USJ_TX_SIZE 1024
+#define TX_CHUNK (USJ_TX_SIZE / 2)
 #define RX_CHUNK 256
 /* Longest the RX task waits for room in the stream buffer before declaring an overflow. */
 #define RX_STALL_MS 500
@@ -72,7 +69,7 @@ static void rx_task(void *arg)
     (void)arg;
     static uint8_t buf[RX_CHUNK];
     for (;;) {
-        int n = usb_serial_jtag_read_bytes(buf, sizeof(buf), pdMS_TO_TICKS(RX_POLL_MS));
+        int n = (int)usj_read(buf, sizeof(buf), pdMS_TO_TICKS(RX_POLL_MS));
         bool notify = false;
 #if CONFIG_PANICOR_USB_DIAG
         if (n > 0) {
@@ -121,8 +118,7 @@ esp_err_t usb_link_init(TaskHandle_t consumer)
     ESP_RETURN_ON_FALSE(s_rx, ESP_ERR_NO_MEM, TAG, "stream buffer");
     pc_link_rx_init(&s_parser);
 
-    usb_serial_jtag_driver_config_t cfg = {.tx_buffer_size = DRIVER_BUF_SIZE, .rx_buffer_size = DRIVER_RX_BUF_SIZE};
-    ESP_RETURN_ON_ERROR(usb_serial_jtag_driver_install(&cfg), TAG, "usb_serial_jtag");
+    ESP_RETURN_ON_ERROR(usj_init(USJ_RX_SIZE, USJ_TX_SIZE), TAG, "usb transport");
     atomic_store(&s_connected, usb_serial_jtag_is_connected());
     atomic_store(&s_consumer, consumer);
     BaseType_t ok = xTaskCreate(rx_task, "usb_rx", 3072, NULL, 7, NULL);
@@ -213,7 +209,7 @@ esp_err_t usb_link_send(uint8_t kind, const uint8_t *payload, size_t len, TickTy
             return ESP_ERR_TIMEOUT;
         }
         size_t c = n - off > TX_CHUNK ? TX_CHUNK : n - off;
-        int w = usb_serial_jtag_write_bytes(buf + off, c, end - now);
+        int w = (int)usj_write(buf + off, c, end - now);
         if (w > 0) {
             off += (size_t)w;
         }

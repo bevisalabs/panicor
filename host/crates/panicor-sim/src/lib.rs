@@ -20,7 +20,7 @@ use panicor_link::serial::Port;
 use panicor_link::session::Session;
 use panicor_link::tls::Identity;
 use panicor_link::LinkError;
-use panicor_proto::app::{
+use panicor_proto::app::{attest, 
     reason, state_flag, status_result, Config, DeviceCounters, DeviceState, Message, Status, Telemetry, RECENT_BOOTS,
 };
 use ring::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
@@ -79,6 +79,14 @@ pub struct Quirks {
     pub answer_challenges: u32,
 }
 
+/// What an update session replaces.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    App,
+    Bootloader,
+    Tee,
+}
+
 /// Device-side persistent state (what the firmware keeps in eFuse and NVS), PLAN.md C14.
 #[derive(Default)]
 pub struct Store {
@@ -104,6 +112,18 @@ pub struct Store {
     pub efuse_backend: bool,
     /// Secure version of the running image (anti-rollback, PLAN.md C29).
     pub secure_version: u32,
+    /// Firmware with ESP-TEE: answers attestation requests (PLAN.md C46); otherwise
+    /// "unsupported", like a firmware without the TEE.
+    pub attesting: bool,
+    /// The attestation key and its certificate (issued by IK at COMMIT while attesting).
+    pub att: Option<(panicor_pki::SoftwareKey, Vec<u8>)>,
+    /// Digests the token reports for bootloader, TEE and app.
+    pub att_digests: [[u8; 32]; 3],
+    /// Secure version of the running TEE (UPDATE_BEGIN_TEE refuses lower ones, PLAN.md C46).
+    pub tee_secure_version: u32,
+    /// ESP-TEE refuses the received TEE image at the switch (bad signature): the old TEE
+    /// stays, the device restarts all the same.
+    pub tee_switch_fails: bool,
     /// The last image accepted by an update session (the simulated "boot slot").
     pub updated_image: Option<Vec<u8>>,
     /// Running an updated image not yet confirmed by an accepted session.
@@ -124,9 +144,6 @@ pub struct Store {
     /// The running firmware's version string (UPDATE_STATE); an accepted update sets it from
     /// the image's app description.
     pub running_version: String,
-    /// eFuse backend: the device knows the public key of its burnt key (NVS). Lost with an
-    /// NVS erase, like on the ESP32-H2; SET_PUBKEY hands it back.
-    pub ik_public_lost: bool,
     /// The chip is locked down (PLAN.md C30b): Secure Boot, flash encryption release, JTAG and
     /// ROM download mode off. Reported in STATUS flags and the INFO security report.
     pub release: bool,
@@ -173,6 +190,10 @@ impl Store {
             }
         }
         let (ek, ek_cert) = issuer.issue_epoch().map_err(|_| prov::status::INTERNAL)?;
+        if self.attesting {
+            let (k, c) = issuer.issue_attestation().map_err(|_| prov::status::INTERNAL)?;
+            self.att = Some((k, c.cert_der.to_vec()));
+        }
         self.ek = Some(ek);
         self.ek_cert = Some(ek_cert.cert_der.to_vec());
         self.counters = DeviceCounters::default();
@@ -187,8 +208,7 @@ impl Store {
         let keep = (self.ik.take(), self.efuse_backend, self.tamper_marker);
         *self = Self { efuse_backend: keep.1, tamper_marker: keep.2, ..Self::default() };
         if keep.1 {
-            self.ik_public_lost = keep.0.is_some();
-            self.ik = keep.0;
+            self.ik = keep.0; // the ESP32-C5 reads the public key back from the eFuse key
         }
     }
 
@@ -227,8 +247,10 @@ impl Store {
                     | efuse::WR_DIS_CRYPT_CNT,
                 crypt_cnt: 3,
                 secure_version: self.secure_version.min(16) as u8,
-                key_purpose: [9, 10, 4, if self.efuse_backend { 1 } else { 0 }, 0, 0],
-                rd_dis: 0b0100 | if self.efuse_backend { 0b1000 } else { 0 },
+                // the release layout (PLAN.md C46 step 5): device key, TEE storage key from
+                // the key stage, then the digests and the flash encryption key of the first boot
+                key_purpose: [if self.efuse_backend { 1 } else { 0 }, 8, 9, 10, 4, 0],
+                rd_dis: 0b10010 | if self.efuse_backend { 0b1 } else { 0 },
                 app_secure_version: self.secure_version as u16,
                 rs_err: [0, 0],
                 bootloader_version: 1,
@@ -488,9 +510,6 @@ impl Device {
                 };
                 if s.efuse_backend {
                     if let Some(k) = &s.ik {
-                        if s.ik_public_lost {
-                            return (prov::status::PUBKEY_UNKNOWN, vec![]);
-                        }
                         return (prov::status::OK, k.public_raw.clone());
                     }
                     if !burn {
@@ -505,20 +524,6 @@ impl Device {
                         (prov::status::OK, pubkey)
                     }
                     Err(_) => (prov::status::INTERNAL, vec![]),
-                }
-            }
-            prov::CMD_SET_PUBKEY => {
-                // the firmware checks a fresh signature against the offered key; here: equality
-                match &s.ik {
-                    Some(k) if s.efuse_backend && s.ik_public_lost => {
-                        if data == k.public_raw.as_slice() {
-                            s.ik_public_lost = false;
-                            (prov::status::OK, vec![])
-                        } else {
-                            (prov::status::BAD_REQUEST, vec![])
-                        }
-                    }
-                    _ => (prov::status::WRONG_STATE, vec![]),
                 }
             }
             prov::CMD_SET_CERT | prov::CMD_SET_CA => {
@@ -602,17 +607,30 @@ impl Device {
     /// An update session, like the firmware's `serve_update` (size, secure version, SHA-256,
     /// image and app-description magic). Success "reboots": boot count +1, new secure version.
     /// `bootloader`: a bootloader update (C30c), `secure_version` is then its version.
-    fn serve_update(&mut self, s: &mut Session<File>, size: u32, secure_version: u32, sha256: [u8; 32], bootloader: bool) -> Result<(), LinkError> {
+    fn serve_update(&mut self, s: &mut Session<File>, size: u32, secure_version: u32, sha256: [u8; 32], kind: Target) -> Result<(), LinkError> {
+        let bootloader = kind == Target::Bootloader;
         use panicor_proto::app::update as u;
         let ack = |s: &mut Session<File>, stage, status, offset| s.send(&Message::UpdateAck { stage, status, offset });
         let (current, pending) = {
             let st = self.store.lock().unwrap();
-            (if bootloader { st.bootloader_version.max(1) } else { st.secure_version }, st.pending_verify)
+            let current = match kind {
+                Target::Bootloader => st.bootloader_version.max(1),
+                Target::Tee if !st.attesting => u32::MAX, // no ESP-TEE: refused below
+                Target::Tee => st.tee_secure_version,
+                Target::App => st.secure_version,
+            };
+            (current, st.pending_verify)
         };
-        let limit = if bootloader { 0x10000 } else { SLOT_SIZE };
+        let limit = match kind {
+            Target::Bootloader => 0x10000,
+            Target::Tee => 0x40000,
+            Target::App => SLOT_SIZE,
+        };
         let status = if self.quirks.tampered {
             u::TAMPERED
-        } else if bootloader && pending {
+        } else if kind == Target::Tee && current == u32::MAX {
+            u::NO_SLOT
+        } else if kind != Target::App && pending {
             u::NOT_NOW
         } else if size == 0 || size > limit {
             u::TOO_LARGE
@@ -649,6 +667,8 @@ impl Device {
                         u::HASH_MISMATCH
                     } else if bootloader && (img[0] != 0xE9 || img.get(32) != Some(&0x50) || le32(36) != Some(secure_version)) {
                         u::IMAGE_REJECTED
+                    } else if kind == Target::Tee && img.get(80..87) != Some(b"esp_tee") {
+                        u::IMAGE_REJECTED
                     } else if !bootloader && (img[0] != 0xE9 || le32(32) != Some(0xABCD_5432) || le32(36) != Some(secure_version)) {
                         u::IMAGE_REJECTED
                     } else {
@@ -657,6 +677,18 @@ impl Device {
                     ack(s, u::STAGE_END, status, img.len() as u32)?;
                     if status != u::OK {
                         let _ = s.recv(Instant::now() + Duration::from_secs(5));
+                        return Ok(());
+                    }
+                    if kind == Target::Tee {
+                        let mut st = self.store.lock().unwrap();
+                        if !st.tee_switch_fails {
+                            st.tee_secure_version = secure_version;
+                            st.att_digests[1] = panicor_link::attest::image_digest(&img).unwrap_or([0; 32]);
+                        }
+                        st.counters.boot_count += 1; // the restart (into the new TEE)
+                        drop(st);
+                        self.emit(Event::Updated(size, secure_version));
+                        s.close();
                         return Ok(());
                     }
                     if bootloader {
@@ -725,17 +757,51 @@ impl Device {
                     };
                     s.send(&Message::UpdateAck { stage: u::STAGE_CONFIRM, status, offset: 0 })?;
                 }
-                Message::UpdateBegin { size, secure_version, sha256 } => return self.serve_update(s, size, secure_version, sha256, false),
-                Message::UpdateBeginBootloader { size, version, sha256 } => return self.serve_update(s, size, version, sha256, true),
+                Message::UpdateBegin { size, secure_version, sha256 } => {
+                    return self.serve_update(s, size, secure_version, sha256, Target::App)
+                }
+                Message::UpdateBeginBootloader { size, version, sha256 } => {
+                    return self.serve_update(s, size, version, sha256, Target::Bootloader)
+                }
+                Message::UpdateBeginTee { size, secure_version, sha256 } => {
+                    return self.serve_update(s, size, secure_version, sha256, Target::Tee)
+                }
                 _ => return Err(LinkError::Unexpected("update mode: expected UPDATE_QUERY, UPDATE_CONFIRM or UPDATE_BEGIN")),
             }
         }
     }
 
     fn serve(&mut self, s: &mut Session<File>) -> Result<(), LinkError> {
-        let cfg = match s.recv(Instant::now() + Duration::from_secs(5))? {
-            Message::Config(c) => c,
-            _ => return Err(LinkError::Unexpected("expected CONFIG")),
+        // Before CONFIG: attestation requests (protocol v12, PLAN.md C46), like the firmware.
+        let cfg = loop {
+            let m = match s.recv(Instant::now() + Duration::from_secs(5)) {
+                // an attestation-only session (PLAN.md C46): not counted, the next HELLO follows
+                Err(LinkError::PeerClosed) | Err(LinkError::Eof) => return Ok(()),
+                other => other?,
+            };
+            match m {
+                Message::Config(c) => break c,
+                Message::AttestRequest { nonce, offset } => {
+                    let bundle = attest_bundle(&self.store.lock().unwrap(), &nonce);
+                    let reply = match bundle {
+                        None => Message::AttestData { status: attest::UNSUPPORTED, total: 0, offset, data: vec![] },
+                        Some(b) if offset as usize > b.len() => {
+                            Message::AttestData { status: attest::BAD_OFFSET, total: 0, offset, data: vec![] }
+                        }
+                        Some(b) => {
+                            let end = (offset as usize + attest::CHUNK).min(b.len());
+                            Message::AttestData {
+                                status: attest::OK,
+                                total: b.len() as u16,
+                                offset,
+                                data: b[offset as usize..end].to_vec(),
+                            }
+                        }
+                    };
+                    s.send(&reply)?;
+                }
+                _ => return Err(LinkError::Unexpected("expected CONFIG")),
+            }
         };
         self.emit(Event::ConfigReceived(cfg));
         // Counted at CONFIG, like the firmware: chain and recent boots as before this session.
@@ -886,9 +952,10 @@ impl Device {
                     tilt_max_mdeg: 50,
                     orientation_max_mdeg: 80,
                     mag_delta_max_cut: if reasons & reason::MAGNETIC != 0 { cfg.mag_delta_cut + 100 } else { 40 },
+                    // sensor noise, as a real sensor always has (the host's frozen check)
                     gyro_mrad_s: [1, -2, 3],
-                    accel_mm_s2: [4, -5, 6],
-                    mag_cut: [2500, -300, 4100],
+                    accel_mm_s2: [4 + (seq % 3) as i32, -5, 6],
+                    mag_cut: [2500 + (seq % 5) as i32, -300, 4100],
                     rotation_q14: [0, 0, 0, 16384],
                 };
                 s.send(&Message::Telemetry(t))?;
@@ -919,4 +986,43 @@ pub fn provisioned_store(dir: &Path) -> (testpki::TestPki, Store) {
     let pki = testpki::TestPki::generate(dir);
     let store = pki.device_store();
     (pki, store)
+}
+
+/// The attestation bundle a TEE firmware sends (PLAN.md C46): `u16 cert_len ‖ certificate ‖
+/// token`, the token in ESP-TEE's JSON format, signed over header ‖ eat ‖ public_key.
+fn attest_bundle(store: &Store, nonce: &[u8; 32]) -> Option<Vec<u8>> {
+    if !store.attesting {
+        return None;
+    }
+    let (key, cert) = store.att.as_ref()?;
+    let hex = |b: &[u8]| panicor_proto::to_hex(b);
+    let claim = |d: &[u8; 32], ty: u8| {
+        format!(
+            r#"{{"type":{ty},"ver":"1.0.0","idf_ver":"v6.1.1","secure_ver":1,"part_chip_rev":{{"min":0,"max":99}},"part_digest":{{"type":0,"calc_digest":"{}","digest_validated":true,"sign_verified":true}}}}"#,
+            hex(d)
+        )
+    };
+    let [bl, tee, app] = &store.att_digests;
+    let header = r#"{"magic":"44fef7cc","encr_alg":"","sign_alg":"ecdsa_secp256r1_sha256","key_id":"tee_att_key0"}"#;
+    let eat = format!(
+        r#"{{"auth_challenge":"{}","client_id":262974944,"chip_id":23,"device_ver":100,"sw_claims":{{"tee":{},"app":{},"bootloader":{}}}}}"#,
+        hex(nonce),
+        claim(tee, 1),
+        claim(app, 2),
+        claim(bl, 0)
+    );
+    let p = &key.public_raw;
+    let mut compressed = vec![if p[64] & 1 == 1 { 3u8 } else { 2 }];
+    compressed.extend_from_slice(&p[1..33]);
+    let pk = format!(r#"{{"compressed":"{}"}}"#, hex(&compressed));
+    let rng = ring::rand::SystemRandom::new();
+    let kp = EcdsaKeyPair::from_pkcs8(&ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING, &key.pkcs8_der, &rng).ok()?;
+    let sig = kp.sign(&rng, format!("{header}{eat}{pk}").as_bytes()).ok()?;
+    let sig = sig.as_ref();
+    let token =
+        format!(r#"{{"header":{header},"eat":{eat},"public_key":{pk},"sign":{{"r":"{}","s":"{}"}}}}"#, hex(&sig[..32]), hex(&sig[32..]));
+    let mut b = (cert.len() as u16).to_le_bytes().to_vec();
+    b.extend_from_slice(cert);
+    b.extend_from_slice(token.as_bytes());
+    Some(b)
 }

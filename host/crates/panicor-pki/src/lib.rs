@@ -216,6 +216,22 @@ impl DeviceIssuer {
         Ok((sk, Issued::from(cert, None)))
     }
 
+    /// Certificate of an attestation key, issued by IK (PLAN.md C46; the firmware's TEE
+    /// certifies its attestation key under this name only).
+    pub fn issue_attestation(&self) -> Result<(SoftwareKey, Issued), Error> {
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+        let mut p = CertificateParams::default();
+        p.use_authority_key_identifier_extension = true;
+        p.distinguished_name = dn(&format!("panicor attestation {}", short_id(&self.identity)));
+        p.is_ca = IsCa::ExplicitNoCa;
+        p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        device_validity(&mut p);
+        add_subject_key_id(&mut p, &key);
+        let cert = p.signed_by(&key, &self.issuer)?;
+        let sk = SoftwareKey { pkcs8_der: key.serialize_der(), public_raw: key.public_key_raw().to_vec() };
+        Ok((sk, Issued::from(cert, None)))
+    }
+
     /// An EK certificate for a name outside the IK's name constraint (tests).
     pub fn issue_epoch_for_name(&self, name: &str) -> Result<(SoftwareKey, Issued), Error> {
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;

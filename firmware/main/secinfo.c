@@ -74,7 +74,7 @@ void secinfo_report(uint8_t out[SECINFO_REPORT_LEN])
         ESP_EFUSE_SECURE_BOOT_KEY_REVOKE2,
         ESP_EFUSE_SECURE_BOOT_AGGRESSIVE_REVOKE,
         ESP_EFUSE_WR_DIS_SPI_BOOT_CRYPT_CNT,
-        ESP_EFUSE_ECDSA_FORCE_USE_HARDWARE_K,
+        NULL, /* 13: reserved (ECDSA_FORCE_USE_HARDWARE_K of the ESP32-H2 until protocol v10) */
         ESP_EFUSE_DIS_USB_SERIAL_JTAG_ROM_PRINT,
     };
     uint16_t e = 0;
@@ -97,7 +97,7 @@ void secinfo_report(uint8_t out[SECINFO_REPORT_LEN])
     out[12] = rd;
     put16(out + 14, (uint16_t)esp_app_get_description()->secure_version);
     /* Reed-Solomon error counters of BLOCK1..BLOCK10 (4 bits per block: errors, fail). */
-    put32(out + 16, REG_READ(EFUSE_RD_RS_ERR0_REG));
-    put32(out + 20, REG_READ(EFUSE_RD_RS_ERR1_REG));
+    put32(out + 16, REG_READ(EFUSE_RD_RS_DATA_ERR0_REG));
+    put32(out + 20, REG_READ(EFUSE_RD_RS_DATA_ERR1_REG));
     put32(out + 24, update_bootloader_version());
 }

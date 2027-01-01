@@ -1,4 +1,4 @@
-/* Production backend (ESP32-H2): P-256 key in an eFuse key block, purpose ECDSA_KEY.
+/* Production backend (ESP32-C5): P-256 key in an eFuse key block, purpose ECDSA_KEY (P-256).
  *
  * - GENKEY on a device without such a block draws the key from PSA (TRNG), burns it
  *   (esp_efuse_write_key read-protects the block and write-protects its purpose), keeps
@@ -6,10 +6,11 @@
  *   only calls it after the host confirmed the burn (docs/protocol.md section 3).
  * - Signing runs in the ECDSA peripheral through ESP-IDF's PSA driver: the key is a PSA
  *   opaque key that only carries the block number (esp_ecdsa_opaque_key_t).
- * - The H2 cannot export the public key. It is kept in NVS; after an NVS erase the host hands
- *   it back and it is adopted only if a fresh signature verifies (ks_adopt_public_key; to be
- *   replaced by psa_export_public_key on the ESP32-C5).
- * - An existing key is never replaced. */
+ * - Public key: exported from the eFuse key by the ECDSA peripheral (psa_export_public_key);
+ *   nothing is kept in NVS, so an NVS erase loses nothing.
+ * - An existing key is never replaced.
+ * - Key stage (PANICOR_KEYSTAGE_TEE_KEY_BLOCK >= 0): GENKEY first burns the TEE storage key
+ *   (HMAC_UP, hardware RNG) into that block, then the device key (PLAN.md C46 step 5). */
 #include "sdkconfig.h"
 
 #if CONFIG_PANICOR_KEYSTORE_EFUSE_ECDSA
@@ -24,7 +25,6 @@
 #include "mbedtls/platform_util.h"
 #include "psa_crypto_driver_esp_ecdsa.h"
 #include "rng.h"
-#include "store.h"
 
 static const char *TAG = "ks-ecdsa";
 
@@ -81,7 +81,7 @@ static esp_err_t open_key(mbedtls_svc_key_id_t *id)
     return ESP_OK;
 }
 
-esp_err_t ks_sign_hash(const uint8_t hash[32], uint8_t sig[PC_P256_SIG_LEN])
+static esp_err_t sign_hash(const uint8_t hash[32], uint8_t sig[PC_P256_SIG_LEN])
 {
     mbedtls_svc_key_id_t id = MBEDTLS_SVC_KEY_ID_INIT;
     ESP_RETURN_ON_ERROR(open_key(&id), TAG, "key");
@@ -92,37 +92,38 @@ esp_err_t ks_sign_hash(const uint8_t hash[32], uint8_t sig[PC_P256_SIG_LEN])
     return ESP_OK;
 }
 
+esp_err_t ks_certify(const uint8_t *tbs, size_t len, uint8_t sig[PC_P256_SIG_LEN])
+{
+    uint8_t hash[32];
+    ESP_RETURN_ON_ERROR(pc_sha256(tbs, len, hash), TAG, "hash");
+    return sign_hash(hash, sig);
+}
+
 /* A fresh signature by the eFuse key verifies with `pub`. */
 static esp_err_t signs_for(const uint8_t pub[KS_PUBKEY_LEN])
 {
     uint8_t challenge[32], hash[32], sig[PC_P256_SIG_LEN];
     ESP_RETURN_ON_ERROR(rng_fill(challenge, sizeof(challenge)), TAG, "random");
     ESP_RETURN_ON_ERROR(pc_sha256(challenge, sizeof(challenge), hash), TAG, "hash");
-    ESP_RETURN_ON_ERROR(ks_sign_hash(hash, sig), TAG, "sign");
+    ESP_RETURN_ON_ERROR(sign_hash(hash, sig), TAG, "sign");
     return pc_p256_verify(pub, hash, sig);
 }
 
 esp_err_t ks_public_key(uint8_t pub[KS_PUBKEY_LEN])
 {
-    ESP_RETURN_ON_FALSE(s_have_block, ESP_ERR_INVALID_STATE, TAG, "no key");
-    return store_get_pubkey(pub) == ESP_OK ? ESP_OK : ESP_ERR_NOT_FOUND;
+    mbedtls_svc_key_id_t id = MBEDTLS_SVC_KEY_ID_INIT;
+    ESP_RETURN_ON_ERROR(open_key(&id), TAG, "key");
+    size_t n = 0;
+    psa_status_t st = psa_export_public_key(id, pub, KS_PUBKEY_LEN, &n);
+    psa_destroy_key(id);
+    ESP_RETURN_ON_FALSE(st == PSA_SUCCESS && n == KS_PUBKEY_LEN, ESP_FAIL, TAG, "export public key: %d", (int)st);
+    return ESP_OK;
 }
 
-esp_err_t ks_adopt_public_key(const uint8_t pub[KS_PUBKEY_LEN])
-{
-    ESP_RETURN_ON_FALSE(s_have_block, ESP_ERR_INVALID_STATE, TAG, "no key");
-    if (signs_for(pub) != ESP_OK) {
-        ESP_LOGW(TAG, "offered public key does not belong to the eFuse key: refused");
-        return ESP_ERR_INVALID_ARG;
-    }
-    ESP_LOGW(TAG, "public key adopted after a signature check");
-    return store_set_pubkey(pub);
-}
 
 static esp_efuse_block_t free_block(void)
 {
-    /* KEY5 (BLOCK9) cannot hold an ECDSA key on the H2 (SOC_EFUSE_BLOCK9_KEY_PURPOSE_QUIRK). */
-    for (esp_efuse_block_t b = EFUSE_BLK_KEY0; b < EFUSE_BLK_KEY5; b++) {
+    for (esp_efuse_block_t b = EFUSE_BLK_KEY0; b < EFUSE_BLK_KEY_MAX; b++) {
         if (esp_efuse_key_block_unused(b)) {
             return b;
         }
@@ -130,8 +131,36 @@ static esp_efuse_block_t free_block(void)
     return EFUSE_BLK_KEY_MAX;
 }
 
+#if CONFIG_PANICOR_KEYSTAGE_TEE_KEY_BLOCK >= 0
+/* The TEE storage key: kept when already there, refused when the block holds something else. */
+static esp_err_t tee_storage_key(void)
+{
+    const esp_efuse_block_t blk = (esp_efuse_block_t)(EFUSE_BLK_KEY0 + CONFIG_PANICOR_KEYSTAGE_TEE_KEY_BLOCK);
+    if (esp_efuse_get_key_purpose(blk) == ESP_EFUSE_KEY_PURPOSE_HMAC_UP) {
+        return ESP_OK;
+    }
+    ESP_RETURN_ON_FALSE(esp_efuse_key_block_unused(blk), ESP_ERR_INVALID_STATE, TAG,
+                        "eFuse block %d is used otherwise: no TEE storage key", (int)blk);
+    uint8_t key[32];
+    esp_err_t err = rng_fill(key, sizeof(key));
+    if (err == ESP_OK) {
+        ESP_LOGW(TAG, "burning the TEE storage key (HMAC_UP) into eFuse block %d (irreversible)", (int)blk);
+        err = esp_efuse_write_key(blk, ESP_EFUSE_KEY_PURPOSE_HMAC_UP, key, sizeof(key));
+    }
+    mbedtls_platform_zeroize(key, sizeof(key));
+    ESP_RETURN_ON_ERROR(err, TAG, "TEE storage key");
+    ESP_RETURN_ON_FALSE(esp_efuse_get_key_purpose(blk) == ESP_EFUSE_KEY_PURPOSE_HMAC_UP && esp_efuse_get_key_dis_read(blk),
+                        ESP_FAIL, TAG, "TEE storage key not read-protected with purpose HMAC_UP");
+    return ESP_OK;
+}
+#endif
+
 esp_err_t ks_generate(uint8_t pub[KS_PUBKEY_LEN])
 {
+#if CONFIG_PANICOR_KEYSTAGE_TEE_KEY_BLOCK >= 0
+    /* first: the device key takes the first free block afterwards (KEY0 on a blank chip) */
+    ESP_RETURN_ON_ERROR(tee_storage_key(), TAG, "TEE storage key");
+#endif
     if (s_have_block) {
         return ks_public_key(pub); /* never replace a burnt key */
     }
@@ -151,13 +180,8 @@ esp_err_t ks_generate(uint8_t pub[KS_PUBKEY_LEN])
         for (size_t i = 0; i < 32; i++) {
             le[i] = be[31 - i];
         }
-        /* Public key first: if the burn succeeds and the device then loses power, the key is
-         * still usable. */
-        err = store_set_pubkey(pub);
-        if (err == ESP_OK) {
-            ESP_LOGW(TAG, "burning the device key into eFuse block %d (irreversible)", (int)blk);
-            err = esp_efuse_write_key(blk, ESP_EFUSE_KEY_PURPOSE_ECDSA_KEY, le, sizeof(le));
-        }
+        ESP_LOGW(TAG, "burning the device key into eFuse block %d (irreversible)", (int)blk);
+        err = esp_efuse_write_key(blk, ESP_EFUSE_KEY_PURPOSE_ECDSA_KEY, le, sizeof(le));
     }
     psa_destroy_key(id);
     psa_reset_key_attributes(&a);
@@ -167,9 +191,10 @@ esp_err_t ks_generate(uint8_t pub[KS_PUBKEY_LEN])
 
     s_have_block = true;
     s_block = blk;
-    if (signs_for(pub) != ESP_OK) {
-        /* The block is used up and what it holds is unknown: never report a wrong key. */
-        store_erase_pubkey();
+    uint8_t hw[KS_PUBKEY_LEN];
+    bool same = ks_public_key(hw) == ESP_OK && memcmp(hw, pub, KS_PUBKEY_LEN) == 0;
+    if (!same || signs_for(pub) != ESP_OK) {
+        /* the block is used up and what it holds is unknown: never report a wrong key */
         ESP_LOGE(TAG, "burnt key does not match the generated public key");
         return ESP_FAIL;
     }

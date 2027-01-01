@@ -44,8 +44,11 @@ pub struct Record {
     pub pending: Vec<[u8; 16]>,
     /// The bootloader version this host installed last (0: none); never installs an older one.
     pub bootloader_version: u32,
-    /// The IK public key (65 bytes), so this host can hand it back to an ESP32-H2 whose NVS was
-    /// erased (PLAN.md C32 option B). None in records from before.
+    /// The firmware build number this host installed last (PLAN.md C44, 0: none); never installs
+    /// an older one.
+    pub firmware_build: u32,
+    /// The IK public key (65 bytes) the device was enrolled with (for audits; the ESP32-C5
+    /// reads its own back). None in records from before.
     pub ik_public: Option<Vec<u8>>,
     /// The dongle's USB path at enrolment (`usbpath::UsbPath::pinned`, PLAN.md C34 #8), and
     /// the epoch key challenge round trip then, ms. None: pinned at the next arming.
@@ -53,6 +56,32 @@ pub struct Record {
     pub rtt_ms: Option<u32>,
     /// The random label written into the motion sensor's user record (PLAN.md C34 #3).
     pub sensor_label: Option<[u8; 16]>,
+    /// The device answered an attestation once (PLAN.md C46): from then on it must always
+    /// (a device without ESP-TEE answers "unsupported"; going back to that is refused).
+    pub attests: bool,
+    /// Expected firmware digests (attestation): pinned from the first good attestation after
+    /// enrolment, replaced by this host's own updates.
+    pub attest: crate::attest::Expected,
+}
+
+/// How many device power-ups between two accepted sessions are accepted (PLAN.md C47).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PowerUps {
+    /// At most one per session gap (a plug-in or a start of the machine); more means the
+    /// dongle was powered up elsewhere: refused.
+    #[default]
+    One,
+    /// Any number (the boot count must still never fall). Switches off the detection of a
+    /// dongle powered up elsewhere; the session chain, tamper and rollback checks stay.
+    Any,
+}
+
+/// An accepted device state: the chain after this session, and the power-ups `PowerUps::Any`
+/// let through (the last accepted boot count and the reported one), if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Checked {
+    pub chain: [u8; 32],
+    pub tolerated: Option<(u32, u32)>,
 }
 
 /// Why a reported device state is not accepted.
@@ -183,10 +212,13 @@ impl Record {
             chain: [0; 32],
             pending: vec![],
             bootloader_version: 0,
+            firmware_build: 0,
             ik_public: None,
             usb_path: None,
             rtt_ms: None,
             sensor_label: None,
+            attests: false,
+            attest: crate::attest::Expected::default(),
         }
     }
 
@@ -242,6 +274,7 @@ impl Record {
                 "tamper_count" => r.tamper_count = num()?,
                 "enrol_count" => r.enrol_count = num()?,
                 "bootloader_version" => r.bootloader_version = num()?,
+                "firmware_build" => r.firmware_build = num()?,
                 "ik_public" => {
                     let b = panicor_proto::parse_hex(v).ok_or("ik_public: bad hex")?;
                     if b.len() != 65 || b[0] != 0x04 {
@@ -257,6 +290,16 @@ impl Record {
                 }
                 "rtt_ms" => r.rtt_ms = Some(num()?),
                 "sensor_label" => r.sensor_label = Some(hex16(v).ok_or("sensor_label: expected 32 hex digits")?),
+                "attests" => {
+                    r.attests = match v {
+                        "true" => true,
+                        "false" => false,
+                        _ => return Err("attests: true or false".into()),
+                    }
+                }
+                "attest_bootloader" => r.attest.bootloader = Some(hex()?),
+                "attest_tee" => r.attest.tee = Some(hex()?),
+                "attest_app" => r.attest.app = Some(hex()?),
                 "tamper_marker_accepted" => {
                     r.tamper_marker_accepted = match v {
                         "true" => true,
@@ -296,7 +339,7 @@ impl Record {
         format!(
             "# panicor device record: written by panicor-provision and panicord, do not edit\n\
              identity = {}\nepoch = {}\nboot_count = {}\nsession_count = {}\ntamper_count = {}\n\
-             tamper_marker_accepted = {}\nenrol_count = {}\nchain = {}\npending = {}\nbootloader_version = {}\n{}{}{}{}",
+             tamper_marker_accepted = {}\nenrol_count = {}\nchain = {}\npending = {}\nbootloader_version = {}\nfirmware_build = {}\n{}{}{}{}{}{}",
             panicor_proto::to_hex(&self.identity),
             panicor_proto::to_hex(&self.epoch),
             self.boot_count,
@@ -307,10 +350,16 @@ impl Record {
             panicor_proto::to_hex(&self.chain),
             pending.join(","),
             self.bootloader_version,
+            self.firmware_build,
             self.ik_public.as_ref().map(|k| format!("ik_public = {}\n", panicor_proto::to_hex(k))).unwrap_or_default(),
             self.usb_path.as_ref().map(|p| format!("usb_path = {p}\n")).unwrap_or_default(),
             self.rtt_ms.map(|r| format!("rtt_ms = {r}\n")).unwrap_or_default(),
             self.sensor_label.map(|l| format!("sensor_label = {}\n", panicor_proto::to_hex(&l))).unwrap_or_default(),
+            if self.attests { "attests = true\n" } else { "" },
+            [("attest_bootloader", self.attest.bootloader), ("attest_tee", self.attest.tee), ("attest_app", self.attest.app)]
+                .iter()
+                .filter_map(|(k, d)| d.map(|d| format!("{k} = {}\n", panicor_proto::to_hex(&d))))
+                .collect::<String>(),
         )
     }
 
@@ -371,6 +420,12 @@ impl Record {
     /// `chain_before`. Along that path, and up to this session, the boot count may only stay or
     /// rise by one per session.
     pub fn check(&self, st: &Status, nonce: &[u8; 16]) -> Result<[u8; 32], Refusal> {
+        self.check_with(st, nonce, PowerUps::One).map(|c| c.chain)
+    }
+
+    /// `check` with a power-up policy: with `PowerUps::Any` a boot step larger than one is
+    /// tolerated (and reported in `Checked::tolerated`); everything else is checked as before.
+    pub fn check_with(&self, st: &Status, nonce: &[u8; 16], power_ups: PowerUps) -> Result<Checked, Refusal> {
         let s = &st.state;
         if s.flags & state_flag::TAMPER_MARKER != 0 && !self.tamper_marker_accepted {
             return Err(Refusal::TamperMarker);
@@ -395,10 +450,14 @@ impl Record {
             let mut chain = self.chain;
             let mut prev = self.boot_count;
             let mut path_ok = true;
+            let mut jumped = false;
             for (j, &i) in subset.iter().enumerate() {
                 let b = boots[j];
-                if b < prev || b > prev.saturating_add(1) {
+                if b < prev {
                     path_ok = false;
+                }
+                if b > prev.saturating_add(1) {
+                    jumped = true;
                 }
                 chain = chain_step(&chain, &own[i], b);
                 prev = b;
@@ -407,14 +466,18 @@ impl Record {
                 continue;
             }
             // the device's own history matches: now the boot steps decide
-            if !path_ok || s.boot_count > prev.saturating_add(1) {
+            jumped |= s.boot_count > prev.saturating_add(1);
+            if !path_ok || (jumped && power_ups == PowerUps::One) {
                 boot_jump = Some(Refusal::BootJump { last: prev, now: s.boot_count });
                 continue;
             }
             if s.boot_count < prev {
                 return Err(Refusal::Rollback);
             }
-            return Ok(chain_step(&st.chain_before, nonce, s.boot_count));
+            return Ok(Checked {
+                chain: chain_step(&st.chain_before, nonce, s.boot_count),
+                tolerated: jumped.then_some((self.boot_count, s.boot_count)),
+            });
         }
         Err(boot_jump.unwrap_or(Refusal::ForeignSession { sessions: between as u32 + 1 }))
     }
@@ -479,6 +542,14 @@ mod tests {
         r.sensor_label = Some([0x5A; 16]);
         let back = Record::parse(&r.text()).unwrap();
         assert_eq!((back.usb_path, back.rtt_ms, back.sensor_label), (r.usb_path.clone(), Some(23), Some([0x5A; 16])));
+        // attestation expectations (C46)
+        let mut a = r.clone();
+        a.attests = true;
+        a.attest = crate::attest::Expected { bootloader: Some([1; 32]), tee: None, app: Some([3; 32]) };
+        let back = Record::parse(&a.text()).unwrap();
+        assert!(back.attests);
+        assert_eq!(back.attest, a.attest);
+        assert!(!Record::parse(&r.text()).unwrap().attests);
         let spaced = r.text().replace("1-6[303a:1001]", "1-6 [303a:1001]");
         assert!(Record::parse(&spaced).is_err());
     }
@@ -535,6 +606,39 @@ mod tests {
         let after = r.check(&st, &n)?;
         r.accept(&st.state, after);
         Ok(())
+    }
+
+    /// PLAN.md C47: with `PowerUps::Any` jumps pass (and are reported); foreign sessions,
+    /// tamper events and a falling boot count are still refused.
+    #[test]
+    fn any_power_ups_are_tolerated_and_reported() {
+        let (mut r, mut d) = (Record::new([1; 32], [2; 32], 1, false), Dev::new());
+        let arm_any = |r: &mut Record, d: &mut Dev| -> Result<Checked, Refusal> {
+            let n = new_nonce();
+            r.begin(n)?;
+            let st = d.session(&n);
+            let c = r.check_with(&st, &n, PowerUps::Any)?;
+            r.accept(&st.state, c.chain);
+            Ok(c)
+        };
+        assert_eq!(arm_any(&mut r, &mut d).unwrap().tolerated, None);
+        d.boot += 1;
+        assert_eq!(arm_any(&mut r, &mut d).unwrap().tolerated, None, "one power-up is normal");
+        let before = r.boot_count;
+        d.boot += 5;
+        assert_eq!(arm_any(&mut r, &mut d).unwrap().tolerated, Some((before, before + 5)));
+        // the strict policy still refuses the same jump
+        d.boot += 2;
+        assert!(matches!(arm(&mut r, &mut d), Err(Refusal::BootJump { .. })));
+        // a jump inside unrecorded own sessions (lost writes) passes too
+        let n1 = new_nonce();
+        r.begin(n1).unwrap();
+        d.session(&n1); // the device counted it, the host never accepted it
+        d.boot += 3;
+        assert!(arm_any(&mut r, &mut d).unwrap().tolerated.is_some());
+        // tamper events are never tolerated (the device reports another tamper count)
+        r.tamper_count += 1;
+        assert!(matches!(arm_any(&mut r, &mut d), Err(Refusal::Tampered { .. })));
     }
 
     #[test]

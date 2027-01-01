@@ -71,11 +71,9 @@ CR2032 (20 mm) does not fit the 15.2 mm board width (fact, `design.py` / C11).
 
 Energy budget (estimates):
 
-- MCU floor: ~7 µA H2 deep sleep (datasheet typical); C5 ~10 µA class (verify).
-- Mesh check on the C5: LP core at 1 Hz, < 1 ms → < 1 µA average.
-- Mesh check on the H2: **no low-power core** (fact): a normal deep-sleep wake runs the
-  bootloader with Secure Boot verification (~100 ms at ~15 mA → ~1.5 mA at 1 Hz, not viable);
-  a wake stub (verify on the H2) ~5–10 µA.
+- MCU floor: C5 deep sleep ~10 µA class (verify on the devkit).
+- Mesh check on the C5: LP core at 1 Hz, < 1 ms → < 1 µA average (mesh on LP GPIOs 0–6; the
+  devkit uses IO4/IO5).
 - LDO: the AP2112K draws ~55 µA quiescent (fact) → nano-Iq LDO (TPS7A02 class, ~25 nA).
 - BNO085 kept on: hundreds of µA to ~1 mA; its sleep detects nothing. A nano-power
   accelerometer (ADXL362 ~0.3 µA, LIS2DW12 ~1 µA) is the right motion witness, and a second
@@ -125,6 +123,6 @@ LDO, power path, VBUS sense, mesh on the C5 LP core at 1 Hz, continuity bit +
 `usb_attach_count` + tamper latching on battery, no unattended motion; (3) full variant: add
 a nano-power accelerometer with "seal", the motion log, optionally a 32 kHz crystal.
 
-**Wait for the ESP32-C5 move**: the H2 has no LP core, 1 Hz mesh checks would rest on an
-unverified wake stub, and the C5 respin changes module, pin map and PCB anyway. One cheap check
-first: measure the H2 devkit's deep-sleep and wake-stub current.
+**Builds on the C5 PCB** (PLAN.md C43): the ESP32-H2 is dropped (C42), its missing LP core was
+one of the reasons. One cheap check first: measure the C5 devkit's deep-sleep and LP-core
+current.

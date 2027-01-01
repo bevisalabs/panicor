@@ -1,4 +1,4 @@
-# panicor wire protocol, version 10
+# panicor wire protocol, version 12
 
 All integers are little-endian. Both implementations (`host/crates/panicor-proto`,
 `firmware/components/panicor_core`) are tested against the vectors in
@@ -6,7 +6,7 @@ All integers are little-endian. Both implementations (`host/crates/panicor-proto
 
 ## 1. Link layer
 
-The USB CDC-ACM byte stream carries link frames. On the ESP32-H2 this is the fixed-function
+The USB CDC-ACM byte stream carries link frames. On the ESP32-C5 this is the fixed-function
 USB-Serial-JTAG (VID/PID `303a:1001`, serial number = MAC address); the host identifies the
 dongle by that serial number (`host/systemd/99-panicor.rules`). At power-up the ROM may print
 boot messages on the same port before the firmware runs; the host resynchronises on the frame
@@ -24,7 +24,7 @@ provisioning is a trusted physical step.
 
 | Kind | Name | Direction | Payload |
 |---|---|---|---|
-| `0x01` | HELLO | host → device | `version u8` (=8; =1 in mode 3), `mode u8` (1 session, 2 provision, 3 update) |
+| `0x01` | HELLO | host → device | `version u8` (=11; =1 in mode 3), `mode u8` (1 session, 2 provision, 3 update) |
 | `0x02` | HELLO_ACK | device → host | `version u8`, `mode u8`, `status u8` |
 | `0x03` | TLS | both | opaque TLS bytes; any chunking |
 | `0x04` | PROV_REQ | host → device | `cmd u8`, data |
@@ -61,7 +61,8 @@ Rules:
   ```
 
   - IK = identity key (eFuse), the device's permanent identity. EK = epoch key, created at
-    COMMIT, private key only in (encrypted) NVS: an NVS erase destroys it.
+    COMMIT, private key only in (encrypted) NVS, or with ESP-TEE in the TEE's secure storage
+    (PLAN.md C46): an NVS erase destroys it (or its certificate).
   - `id16` = first 8 bytes in hex of SHA-256 over the IK public key (65-byte point).
   - Key identifiers (RFC 5280, PLAN.md C28): every CA certificate and the EK carry a Subject
     Key Identifier; every issued certificate an Authority Key Identifier equal to its issuer's
@@ -91,6 +92,7 @@ Every type has one fixed length; anything else is a protocol error.
 | `0x04` | UPDATE_ACK | device → host | 8 |
 | `0x05` | UPDATE_STATE | device → host | 128 (update mode) |
 | `0x06` | LOG | device → host | 136 (sessions only, protocol v8) |
+| `0x07` | ATTEST_DATA | device → host | 208 (sessions only, protocol v12) |
 | `0x10` | CONFIG | host → device | 68 |
 | `0x11` | CHALLENGE | host → device | 32 |
 | `0x12` | UPDATE_BEGIN | host → device | 40 |
@@ -100,6 +102,8 @@ Every type has one fixed length; anything else is a protocol error.
 | `0x15` | UPDATE_QUERY | host → device | 4 (update mode) |
 | `0x16` | UPDATE_CONFIRM | host → device | 4 (update mode) |
 | `0x17` | UPDATE_BEGIN_BOOTLOADER | host → device | 40 (update mode) |
+| `0x18` | ATTEST_REQUEST | host → device | 36 (sessions only, protocol v12) |
+| `0x19` | UPDATE_BEGIN_TEE | host → device | 40 (update mode extension, PLAN.md C46) |
 
 UPDATE_* messages are only valid in the update mode (HELLO mode 3, below); a session takes
 CONFIG first.
@@ -220,6 +224,49 @@ meanwhile.
 `reasons` bits: 0 gyro, 1 accel, 2 tilt, 3 orientation, 4 sensor timeout, 5 sensor reset,
 6 sensor error, 7 tamper, 8 magnetic, 9 switch loop (protocol v9).
 
+#### ATTEST_REQUEST (`0x18`, 36 bytes) and ATTEST_DATA (`0x07`, 208 bytes), protocol v12
+
+Attestation (PLAN.md C46): which bootloader, TEE and app the device runs, signed inside its
+ESP-TEE. The host fetches the bundle
+
+```
+u16 cert_len ‖ attestation certificate (DER, cert_len bytes) ‖ token (ESP-TEE JSON, no NUL)
+```
+
+in chunks. ATTEST_REQUEST: `nonce` 32 (the challenge, the same for all chunks of one bundle),
+`offset` u16, reserved u16 (0). ATTEST_DATA: `status` u8, `len` u8 (0..200), `total` u16
+(bundle size, 0 unless OK), `offset` u16 (as requested), reserved u16 (0), `data` 200 bytes
+(`len` used, the rest 0).
+
+| status | meaning |
+|---|---|
+| 0 | OK |
+| 1 | unsupported (firmware without ESP-TEE) |
+| 2 | failed (no certificate or token) |
+| 3 | offset beyond the bundle |
+
+A new nonce makes the device build a new bundle (token generation hashes the bootloader, TEE
+and app images in the TEE with the device's scheduler suspended). Valid after the handshake and
+only before CONFIG: the session is not counted yet and the sensor is not running; each answer
+restarts the 5 s wait for CONFIG.
+
+Verification by the host:
+
+- The certificate is issued by the device's identity key IK (the second certificate of the
+  session chain, pinned by the TLS verification), ecdsa-with-SHA256, P-256 subject key, and
+  its subject has exactly one CommonName, starting with `panicor attestation `. The device's
+  TEE certifies ESP-TEE's TEE-only attestation key under that name only, and no other key
+  under it (the epoch key, which the app may sign with, only as `panicor epoch `).
+- The token's `public_key.compressed` is the certified key; `sign.r ‖ sign.s` is an ECDSA
+  P-256 signature over SHA-256 of the raw JSON text of `header`, `eat` and `public_key`,
+  concatenated exactly as they appear in the token; `header.sign_alg` is
+  `ecdsa_secp256r1_sha256`; `eat.auth_challenge` is the nonce (hex).
+- `eat.sw_claims.{bootloader,tee,app}.part_digest`: `digest_validated` and `sign_verified`
+  are true, `calc_digest` (SHA-256 over the image up to its appended hash) equals the
+  host's expectation. Expectations are pinned from the first good attestation after
+  enrolment; this host's own app and bootloader updates replace them with the digest of the
+  image they sent. A device that attested once must keep doing so (status 1 is refused).
+
 #### Update mode (PLAN.md C29, C30b.6) — FROZEN since firmware 1.0
 
 Updates run in their own mode so that **every firmware from 1.0 on can always be updated by
@@ -233,9 +280,12 @@ and C tests hold them as fixed hex).
   or for another update protocol version (1).
 - TLS 1.3 exactly as for a session: the host checks the device's EK chain and pins, the device
   the host certificate and pin. Only the pinned host can update.
-- Inside, the host sends any number of UPDATE_QUERY / UPDATE_CONFIRM, or one UPDATE_BEGIN or
-  UPDATE_BEGIN_BOOTLOADER, which ends the mode (image written, or refused). An update-mode
-  session is not counted.
+- Inside, the host sends any number of UPDATE_QUERY / UPDATE_CONFIRM, or one UPDATE_BEGIN,
+  UPDATE_BEGIN_BOOTLOADER or UPDATE_BEGIN_TEE, which ends the mode (image written, or
+  refused). An update-mode session is not counted.
+- Extensions (user decision, PLAN.md C46): new messages only, for TEE images; the messages
+  above and their vectors stay unchanged. A device that does not know a new message drops the
+  session (the host reports the error); nothing else changes for it.
 
 | Type | Name | Direction | Body |
 |---|---|---|---|
@@ -275,10 +325,38 @@ UPDATE_BEGIN_BOOTLOADER (`0x17`, 40 bytes, PLAN.md C30c): the same fields, `secu
 being the bootloader version (`esp_bootloader_desc_t.version`, never below the running one).
 The device refuses it (1) while the running app is still pending (the passive app slot is the
 staging area), checks the image as a bootloader there (with Secure Boot: its signature
-against the burnt digests), then copies it over offset 0 and reads it back before it answers
-UPDATE_END; then it reboots. No UPDATE_CONFIRM: the host checks the reported
-`bootloader_version` and boot +1 in UPDATE_STATE. A power loss during the copy bricks the
-device (no recovery bootloader on the H2).
+against the burnt digests and the bootloader anti-rollback eFuse), then copies it into the
+recovery bootloader slot when the ROM uses one, then over the primary bootloader, reading each
+back before it answers UPDATE_END (with ESP-TEE only the TEE may write the primary: the
+device writes the recovery slot, the TEE checks that copy again and copies it over the
+primary, PLAN.md C46 step 6b; without a recovery slot it refuses with 9); then it reboots. No UPDATE_CONFIRM: the host checks the
+reported `bootloader_version` and boot +1 in UPDATE_STATE. Without a recovery bootloader a
+power loss during the copy bricks the device. (Device behaviour only; the messages of the
+update mode are unchanged.)
+
+UPDATE_BEGIN_TEE (`0x19`, 40 bytes, extension, PLAN.md C46 step 4, vector
+`msg_update_begin_tee`): the same fields, for an ESP-TEE image (`esp_tee.bin`, project
+`esp_tee`); `secure_version` from its app description (the TEE is built with the app's
+configuration: it carries the app's secure version). Then UPDATE_DATA / UPDATE_END /
+UPDATE_ACK as for an app. The device:
+
+- refuses (1) while the running app is pending or the passive app slot is still being erased,
+  (9) without ESP-TEE, (3) below the running TEE's secure version (TEE service; a TEE from
+  before that service: the running app's secure version as the floor);
+- erases the passive TEE slot, writes it through ESP-TEE (`esp_tee_ota_*`: in 1 KB blocks,
+  the last one padded to 32 bytes with 0xFF: encrypted writes need 32-byte alignment);
+- at UPDATE_END checks the SHA-256 and the image's app description (secure version as
+  announced), answers, closes TLS, then lets ESP-TEE verify the image (format, hash, with
+  Secure Boot the signature) and switch the TEE slot; ESP-TEE restarts the chip. A refused
+  image leaves the old TEE; the chip restarts all the same.
+- A new TEE boots "pending verify" and becomes valid when the app starts; otherwise the
+  bootloader goes back to the previous TEE (ESP-TEE). No TEE anti-rollback eFuse in this
+  ESP-IDF: "never older" is the device's secure-version check plus the host's pinned digest.
+
+The host confirms with UPDATE_STATE (exactly one boot more) and an attestation in a session
+(no CONFIG, not counted): the reported TEE digest must be the sent image's (`calc_digest`:
+SHA-256 up to the appended hash); the record then expects it. Update the app first: the app
+must work with the running TEE (same service table; new TEE services only added).
 
 UPDATE_DATA (`0x13`, 248 bytes): `offset u32` (bytes before this chunk), `len u16` (1–240),
 `u16` 0, `data u8×240` (zero padding after `len`). Chunks are sent in order without gaps; the
@@ -289,7 +367,8 @@ UPDATE_END (`0x14`, 4 bytes): `u32` 0.
 UPDATE_ACK (`0x04`, 8 bytes): `stage u8` (1 begin, 2 data, 3 end, 4 confirm), `status u8`,
 `u16` 0, `offset u32` (image bytes written so far; 0 for confirm). Status: 0 ok, 1 not allowed
 now (confirm: no pending image), 2 too large, 3 older security version than the running image /
-the eFuse, 4 tampered, 5 wrong offset or length, 6 SHA-256 mismatch, 7 image rejected (format,
+the eFuse (also at UPDATE_END for an image whose firmware build number is smaller than the
+running one, PLAN.md C44: device behaviour, the messages are unchanged), 4 tampered, 5 wrong offset or length, 6 SHA-256 mismatch, 7 image rejected (format,
 chip, signature), 8 flash error, 9 no update slot.
 
 ```mermaid
@@ -331,9 +410,14 @@ the image's version; otherwise the update rolled back.
 sequenceDiagram
   participant H as Host (panicord)
   participant D as Device
-  H->>D: HELLO(version 10, session)
+  H->>D: HELLO(version 12, session)
   D->>H: HELLO_ACK(ok)
   H-->D: TLS 1.3 handshake, mutual auth, pins checked
+  loop until the bundle is complete (protocol v12)
+    H->>D: ATTEST_REQUEST(nonce, offset)
+    D->>H: ATTEST_DATA(status, total, offset, chunk)
+  end
+  Note over H: certificate, token, nonce and firmware digests checked, else arming fails
   Note over H: nonce appended to the record's pending list, fsync
   H->>D: CONFIG(nonce)
   Note over D: session counted, chain updated (one NVS write)
@@ -355,8 +439,8 @@ sequenceDiagram
 Device rules:
 
 - CONFIG (or UPDATE_BEGIN) must arrive within 5 s after the handshake and only once per
-  session; before it nothing else is accepted, after CONFIG only CHALLENGE (one outstanding at
-  a time), after UPDATE_BEGIN only UPDATE_DATA and UPDATE_END.
+  session; before it only ATTEST_REQUEST (sessions), after CONFIG only CHALLENGE (one
+  outstanding at a time), after UPDATE_BEGIN only UPDATE_DATA and UPDATE_END.
 - On a MOTION or SENSOR_FAULT transition the device sends a TELEMETRY immediately, without
   waiting for the frame period. The state stays latched until the session ends.
 - Detection: for each sensor sample, a threshold counts as exceeded when its metric is strictly
@@ -401,18 +485,14 @@ Commands (PROV_REQ `cmd`):
 | `0x04` | SET_CA | project CA certificate DER (≤ 1000 bytes), optional | — |
 | `0x05` | SET_HOST_PIN | SHA-256 of host certificate DER (32 bytes) | — |
 | `0x06` | COMMIT | — | — |
-| `0x07` | SET_PUBKEY | IK public key, 65 bytes uncompressed SEC1 | — (ESP32-H2 only, see below) |
+
+`0x07` (SET_PUBKEY) is gone since protocol v11 (PLAN.md C42): it handed an ESP32-H2 the public
+key of its eFuse key after an NVS erase. The ESP32-C5 exports it from the ECDSA peripheral, so
+GENKEY on a device with a burnt key always answers with its public key, also after an NVS
+erase.
 
 PROV_RSP status: `0` ok, `1` bad request, `2` wrong state, `3` internal error, `4` locked,
-`5` confirmation required, `6` public key unknown.
-
-ESP32-H2 public key after an NVS erase (PLAN.md C32 option B; **to be replaced on the
-ESP32-C5**, whose ECDSA peripheral exports it): the H2 cannot export the public key of its
-eFuse key, and PSA has no point arithmetic to recover it. GENKEY on a device whose key is
-burnt but whose NVS no longer holds the public key answers `6`. The host offers keys it knows
-(its device records keep `ik_public`; `--ik-public` from the IK certificate) with SET_PUBKEY;
-the device signs a fresh random value with the eFuse key, verifies it with the offered key and
-keeps it only then (`1` otherwise). GENKEY then answers with it as usual.
+`5` confirmation required (`6`, public key unknown, gone since v11).
 
 #### Security report (in INFO, protocol v7, PLAN.md C30b)
 
@@ -423,7 +503,7 @@ Nothing in it is secret. All integers little endian.
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u16 | STATUS `flags` (as in STATUS) |
-| 2 | u16 | eFuse bits: 0 `SECURE_BOOT_EN`, 1 `DIS_DIRECT_BOOT`, 2 `DIS_DOWNLOAD_MODE`, 3 `ENABLE_SECURITY_DOWNLOAD`, 4 `DIS_DOWNLOAD_MANUAL_ENCRYPT`, 5 `DIS_PAD_JTAG`, 6 `DIS_USB_JTAG`, 7 `SOFT_DIS_JTAG` (odd), 8–10 `SECURE_BOOT_KEY_REVOKE0..2`, 11 `SECURE_BOOT_AGGRESSIVE_REVOKE`, 12 write protection of `SPI_BOOT_CRYPT_CNT`, 13 `ECDSA_FORCE_USE_HARDWARE_K`, 14 `DIS_USB_SERIAL_JTAG_ROM_PRINT` |
+| 2 | u16 | eFuse bits: 0 `SECURE_BOOT_EN`, 1 `DIS_DIRECT_BOOT`, 2 `DIS_DOWNLOAD_MODE`, 3 `ENABLE_SECURITY_DOWNLOAD`, 4 `DIS_DOWNLOAD_MANUAL_ENCRYPT`, 5 `DIS_PAD_JTAG`, 6 `DIS_USB_JTAG`, 7 `SOFT_DIS_JTAG` (odd), 8–10 `SECURE_BOOT_KEY_REVOKE0..2`, 11 `SECURE_BOOT_AGGRESSIVE_REVOKE`, 12 write protection of `SPI_BOOT_CRYPT_CNT`, 13 reserved (0; `ECDSA_FORCE_USE_HARDWARE_K` of the ESP32-H2 until v10), 14 `DIS_USB_SERIAL_JTAG_ROM_PRINT` |
 | 4 | u8 | set bits of `SPI_BOOT_CRYPT_CNT` (1 development, 3 release) |
 | 5 | u8 | set bits of `SECURE_VERSION` |
 | 6 | u8×6 | `KEY_PURPOSE_0..5` |
@@ -449,7 +529,7 @@ restricted or off and the eFuse identity key.
   admin re-enrols it.
 - GENKEY always carries the one flag byte; a missing byte or an unknown bit is a bad request.
 - GENKEY with the software backend creates a new key and discards a stored certificate.
-- With the eFuse ECDSA backend (ESP32-H2), creating the key burns it into an eFuse key block,
+- With the eFuse ECDSA backend (ESP32-C5), creating the key burns it into an eFuse key block,
   which cannot be undone:
   - On a device without a key, GENKEY needs the "burn confirmed" bit; without it the device
     answers `5` and writes nothing. `panicor-provision enroll --burn-ecdsa-key` sets the bit;

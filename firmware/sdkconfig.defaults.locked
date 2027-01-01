@@ -1,0 +1,15 @@
+# Locked development profile (PLAN.md C45), applied last over a secure development build with
+# the hardening eFuses:
+#   PANICOR_EXTRA_DEFAULTS="sdkconfig.defaults.harden-devkit;sdkconfig.defaults.locked" \
+#       tools/secure.sh build dev
+# At the next start the firmware burns, irreversibly:
+# - Secure Boot fast wake off (SECURE_BOOT_DISABLE_FAST_WAKE);
+# - USB and pad JTAG off for good (DIS_USB_JTAG, DIS_PAD_JTAG; no re-enabling);
+# - ROM download mode switched to secure download mode (ENABLE_SECURITY_DOWNLOAD): esptool can
+#   only write flash (no reading flash, RAM, registers or eFuses, no espefuse, no stub, no
+#   encrypted writes). Firmware and bootloader updates go through the dongle's update path
+#   from then on; an image written by esptool in plaintext no longer starts.
+# Kept: flash encryption development mode, ROM boot messages, console logs.
+CONFIG_PANICOR_HARDEN_NO_FAST_WAKE=y
+CONFIG_PANICOR_HARDEN_SECURE_DOWNLOAD=y
+CONFIG_PANICOR_HARDEN_JTAG_OFF=y

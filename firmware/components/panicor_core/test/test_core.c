@@ -1,3 +1,4 @@
+#define _GNU_SOURCE /* memmem */
 /* Host-run unit tests for panicor_core and the portable part of bno08x.
  * Build and run: make -C firmware/components/panicor_core/test */
 #include <math.h>
@@ -11,6 +12,10 @@
 #include "pc_link.h"
 #include "pc_mesh.h"
 #include "pc_security.h"
+#include "pc_harden.h"
+#include "pc_tbs.h"
+#include "tbs_vectors.h"
+#include "pc_version.h"
 
 #ifndef VECTORS_PATH
 #error "VECTORS_PATH must point to docs/test-vectors/vectors.txt"
@@ -358,6 +363,48 @@ static void test_log_message(void)
     l.len = 200; /* clipped to PC_LOG_TEXT */
     pc_msg_log(&l, out);
     CHECK(out[2 + 7] == PC_LOG_TEXT);
+}
+
+/* C46: UPDATE_BEGIN_TEE (update mode extension; the frozen messages are untouched) */
+static void test_update_begin_tee(void)
+{
+    uint8_t v[2 + PC_UPDATE_BEGIN_LEN + 8];
+    pc_msg_rx_t rx;
+    pc_host_msg_t hm;
+    size_t used;
+    int n = load_vector("msg_update_begin_tee", v, sizeof(v));
+    pc_msg_rx_init(&rx);
+    CHECK(n == 2 + PC_UPDATE_BEGIN_LEN && pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_UPDATE_BEGIN_TEE);
+    CHECK(hm.begin.size == 196608 && hm.begin.secure_version == 1 && hm.begin.sha256[0] == 0xA0);
+}
+
+/* C46: attestation request and data (protocol v12) */
+static void test_attest_messages(void)
+{
+    uint8_t v[2 + PC_ATTEST_DATA_LEN + 8], out[2 + PC_ATTEST_DATA_LEN], chunk[PC_ATTEST_CHUNK];
+    for (int i = 0; i < PC_ATTEST_CHUNK; i++) {
+        chunk[i] = (uint8_t)(i * 7);
+    }
+    int n = load_vector("msg_attest_data", v, sizeof(v));
+    CHECK(n == 2 + PC_ATTEST_DATA_LEN && pc_msg_attest_data(PC_ATTEST_OK, 1234, 400, chunk, 200, out) == (size_t)n &&
+          memcmp(out, v, (size_t)n) == 0);
+    n = load_vector("msg_attest_data_last", v, sizeof(v));
+    CHECK(pc_msg_attest_data(PC_ATTEST_OK, 1234, 1200, chunk, 34, out) == (size_t)n && memcmp(out, v, (size_t)n) == 0);
+    n = load_vector("msg_attest_data_unsupported", v, sizeof(v));
+    CHECK(pc_msg_attest_data(PC_ATTEST_UNSUPPORTED, 0, 0, NULL, 0, out) == (size_t)n && memcmp(out, v, (size_t)n) == 0);
+    CHECK(pc_msg_attest_data(PC_ATTEST_OK, 1, 0, chunk, PC_ATTEST_CHUNK + 1, out) == 0);
+    CHECK(pc_msg_attest_data(PC_ATTEST_OK, 1, 0, NULL, 5, out) == 0);
+
+    pc_msg_rx_t rx;
+    pc_host_msg_t hm;
+    size_t used;
+    n = load_vector("msg_attest_request", v, sizeof(v));
+    pc_msg_rx_init(&rx);
+    CHECK(n == 2 + PC_ATTEST_REQUEST_LEN && pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_ATTEST_REQUEST);
+    CHECK(used == (size_t)n && hm.attest.offset == 400 && hm.attest.nonce[0] == 0xA0 && hm.attest.nonce[31] == 0xBF);
+    v[2 + 35] = 1; /* reserved must be 0 */
+    pc_msg_rx_init(&rx);
+    CHECK(pc_msg_rx_push(&rx, v, (size_t)n, &used, &hm) == PC_MSG_RX_ERROR);
 }
 
 static void test_update_messages(void)
@@ -864,7 +911,7 @@ static void test_mesh(void)
     CHECK(!mesh_run(LINE_GLITCH_ONCE, 0x0f0f0f0fu, 0xf0f0f0f0u, 0, 35, NULL));
 }
 
-/* The locked-down ESP32-H2 devkit (docs/hardware-tests.md, C30e): every release flag. */
+/* A locked-down release board (as the former ESP32-H2 devkit, hardware-tests.md C30e): every release flag. */
 static pc_efuse_view_t locked_view(void)
 {
     pc_efuse_view_t e = {
@@ -939,6 +986,221 @@ static void test_security_flags(void)
     CHECK(pc_security_flags(&e) == (release & ~PC_STATE_FLAG_EFUSE_IDENTITY));
 }
 
+/* A fresh C5 at its first secure boot, as the release policy sees it. */
+static pc_harden_view_t fresh_c5(void)
+{
+    pc_harden_view_t v = {.secure_boot_en = true, .flash_enc_on = true, .sca_supported = true,
+                          .recovery_supported = true, .arb_supported = true};
+    return v;
+}
+
+static const pc_harden_policy_t RELEASE = {.dpa_level = 3, .xts_pseudo_level = 3, .recovery_sector = 0x3F0,
+                                           .anti_rollback = true};
+
+static void test_harden(void)
+{
+    pc_harden_plan_t p;
+    pc_harden_view_t v = fresh_c5();
+
+    /* first secure boot: all side-channel values, then the lock; recovery setup, no
+     * anti-rollback yet (no recovery bootloader before this boot) */
+    pc_harden_decide(&v, &RELEASE, &p);
+    CHECK(p.sca_burn && p.dpa_level == 3 && p.xts_pseudo_level == 3 && p.xts_clk && p.ecc_const_time);
+    CHECK(p.sca_lock);
+    CHECK(p.recovery_setup && p.recovery_sector == 0x3F0);
+    CHECK(!p.arb_enable && p.arb_version == 0);
+
+    /* the bootloader already burnt pseudo rounds HIGH: not again */
+    v.xts_pseudo_level = 3;
+    pc_harden_decide(&v, &RELEASE, &p);
+    CHECK(p.xts_pseudo_level == 0 && p.dpa_level == 3);
+
+    /* next boot: side channel done and locked, recovery in place: anti-rollback */
+    v.dpa_level = 3;
+    v.xts_clk = v.ecc_const_time = v.sca_locked = true;
+    v.recovery_sector = 0x3F0;
+    pc_harden_decide(&v, &RELEASE, &p);
+    CHECK(!p.sca_burn && !p.sca_lock && !p.recovery_setup);
+    CHECK(p.arb_enable && p.arb_version == 0);
+
+    /* anti-rollback on; a bootloader with secure version 2 runs: raise to 2, never above */
+    v.arb_en = true;
+    v.running_bl_version = 2;
+    pc_harden_decide(&v, &RELEASE, &p);
+    CHECK(!p.arb_enable && p.arb_version == 2);
+    v.arb_efuse_version = 2;
+    pc_harden_decide(&v, &RELEASE, &p);
+    CHECK(p.arb_version == 0);
+    CHECK(pc_harden_bootloader_ok(&v, 2) && pc_harden_bootloader_ok(&v, 3) && !pc_harden_bootloader_ok(&v, 1));
+
+    /* a locked group with values off (this devkit): left alone */
+    pc_harden_view_t dev = fresh_c5();
+    dev.sca_locked = true;
+    pc_harden_decide(&dev, &RELEASE, &p);
+    CHECK(!p.sca_burn && !p.sca_lock);
+
+    /* without Secure Boot nothing is ever burnt */
+    pc_harden_view_t open = fresh_c5();
+    open.secure_boot_en = false;
+    pc_harden_decide(&open, &RELEASE, &p);
+    CHECK(!p.sca_burn && !p.sca_lock && !p.recovery_setup && !p.arb_enable && p.arb_version == 0);
+
+    /* without flash encryption: no pseudo rounds */
+    pc_harden_view_t nofe = fresh_c5();
+    nofe.flash_enc_on = false;
+    pc_harden_decide(&nofe, &RELEASE, &p);
+    CHECK(p.xts_pseudo_level == 0 && p.dpa_level == 3);
+
+    /* recovery disabled (0xFFF) or set elsewhere: not touched; anti-rollback only with a
+     * usable recovery bootloader */
+    pc_harden_view_t dis = fresh_c5();
+    dis.recovery_sector = PC_RECOVERY_SECTOR_DISABLED;
+    pc_harden_decide(&dis, &RELEASE, &p);
+    CHECK(!p.recovery_setup && !p.arb_enable);
+    dis.recovery_sector = 0x200;
+    pc_harden_decide(&dis, &RELEASE, &p);
+    CHECK(!p.recovery_setup && p.arb_enable);
+
+    /* a chip or build without these features: nothing */
+    pc_harden_view_t bare = {.secure_boot_en = true, .flash_enc_on = true};
+    pc_harden_decide(&bare, &RELEASE, &p);
+    CHECK(!p.sca_burn && !p.sca_lock && !p.recovery_setup && !p.arb_enable);
+    CHECK(pc_harden_bootloader_ok(&bare, 0));
+
+    /* partly set values: only the missing bits, levels never lowered */
+    pc_harden_view_t part = fresh_c5();
+    part.dpa_level = 1;
+    part.xts_clk = true;
+    pc_harden_policy_t low = RELEASE;
+    low.dpa_level = 0;
+    pc_harden_decide(&part, &low, &p);
+    CHECK(p.dpa_level == 0 && !p.xts_clk && p.ecc_const_time && p.sca_lock);
+
+    /* thermometer code */
+    CHECK(pc_arb_bits(0) == 0x0 && pc_arb_bits(1) == 0x1 && pc_arb_bits(2) == 0x3 && pc_arb_bits(4) == 0xF);
+    CHECK(pc_arb_bits(9) == 0xF);
+    CHECK(pc_arb_version(0x0) == 0 && pc_arb_version(0x3) == 2 && pc_arb_version(0xF) == 4);
+    CHECK(pc_arb_version(0x4) == 3); /* invalid pattern: fail closed (highest bit) */
+}
+
+/* C45: fast wake, ROM messages, secure download mode, JTAG */
+static void test_harden_c45(void)
+{
+    pc_harden_plan_t p;
+    pc_harden_view_t v = fresh_c5();
+    v.fast_wake_supported = true;
+    pc_harden_policy_t none = RELEASE;
+    pc_harden_decide(&v, &none, &p);
+    CHECK(!p.no_fast_wake && !p.usb_rom_print_off && !p.uart_print_off && !p.secure_download && !p.usb_jtag_off &&
+          !p.pad_jtag_off);
+
+    /* release: fast wake off, ROM messages off; download mode is off already (bootloader) */
+    pc_harden_policy_t rel = RELEASE;
+    rel.no_fast_wake = rel.rom_print_off = true;
+    v.download_off = true;
+    pc_harden_decide(&v, &rel, &p);
+    CHECK(p.no_fast_wake && p.usb_rom_print_off && p.uart_print_off && !p.secure_download);
+    v.fast_wake_disabled = v.usb_rom_print_off = true;
+    v.uart_print = 3;
+    pc_harden_decide(&v, &rel, &p);
+    CHECK(!p.no_fast_wake && !p.usb_rom_print_off && !p.uart_print_off);
+    v.uart_print = 1; /* "on when GPIO low": not off yet */
+    pc_harden_decide(&v, &rel, &p);
+    CHECK(p.uart_print_off);
+
+    /* a chip without fast wake in its ROM: nothing */
+    pc_harden_view_t old = fresh_c5();
+    pc_harden_decide(&old, &rel, &p);
+    CHECK(!p.no_fast_wake);
+
+    /* locked development: secure download only while download mode is fully open */
+    pc_harden_policy_t lock = RELEASE;
+    lock.no_fast_wake = lock.secure_download = lock.jtag_off = true;
+    pc_harden_view_t d = fresh_c5();
+    d.fast_wake_supported = true;
+    pc_harden_decide(&d, &lock, &p);
+    CHECK(p.secure_download && p.no_fast_wake && !p.usb_rom_print_off);
+    d.secure_download = true;
+    pc_harden_decide(&d, &lock, &p);
+    CHECK(!p.secure_download);
+
+    /* JTAG: USB and pad JTAG off for good, only what is still on */
+    CHECK(p.usb_jtag_off && p.pad_jtag_off);
+    d.usb_jtag_off = true;
+    pc_harden_decide(&d, &lock, &p);
+    CHECK(!p.usb_jtag_off && p.pad_jtag_off);
+    d.pad_jtag_off = true;
+    pc_harden_decide(&d, &lock, &p);
+    CHECK(!p.usb_jtag_off && !p.pad_jtag_off);
+
+    /* without Secure Boot: never */
+    d.secure_boot_en = false;
+    d.secure_download = d.pad_jtag_off = false;
+    pc_harden_decide(&d, &lock, &p);
+    CHECK(pc_harden_plan_empty(&p));
+}
+
+/* C46: the TEE signs with IK only for the subject key it expects */
+static void test_tbs(void)
+{
+    uint8_t pub[PC_TBS_PUB_LEN];
+    CHECK(pc_tbs_subject_p256(TBS_EK, sizeof(TBS_EK), pub));
+    CHECK(memcmp(pub, TBS_EK_POINT, sizeof(pub)) == 0);
+    const uint8_t *name;
+    size_t name_len;
+    CHECK(pc_tbs_subject_p256_name(TBS_EK, sizeof(TBS_EK), pub, &name, &name_len));
+    CHECK(name > TBS_EK && name + name_len <= TBS_EK + sizeof(TBS_EK) && name[0] == 0x30);
+    CHECK(pc_tbs_name_cn_starts(name, name_len, "panicor epoch "));
+    CHECK(pc_tbs_name_cn_starts(name, name_len, "panicor epoch 0011223344556677"));
+    CHECK(!pc_tbs_name_cn_starts(name, name_len, "panicor attestation "));
+    CHECK(!pc_tbs_name_cn_starts(name, name_len, "panicor epoch 00112233445566778")); /* longer than the CN */
+    CHECK(pc_tbs_name_cn_starts(name, name_len, "panicor")); /* the CN starts with it (O=panicor is no CN) */
+    CHECK(!pc_tbs_name_cn_starts(name, name_len - 1, "panicor epoch "));                /* truncated */
+    CHECK(!pc_tbs_name_cn_starts(NULL, 0, "panicor epoch "));
+    CHECK(pc_tbs_subject_p256_name(TBS_TWO_CN, sizeof(TBS_TWO_CN), pub, &name, &name_len));
+    CHECK(!pc_tbs_name_cn_starts(name, name_len, "panicor epoch "));       /* second CN differs */
+    CHECK(!pc_tbs_name_cn_starts(name, name_len, "panicor attestation "));
+    CHECK(!pc_tbs_subject_p256(TBS_SHA384, sizeof(TBS_SHA384), pub));         /* other signature algorithm */
+    CHECK(!pc_tbs_subject_p256(TBS_P384_SUBJECT, sizeof(TBS_P384_SUBJECT), pub)); /* not a P-256 key */
+    CHECK(!pc_tbs_subject_p256(TBS_EK, sizeof(TBS_EK) - 1, pub));              /* truncated */
+    CHECK(!pc_tbs_subject_p256(NULL, 0, pub));
+    uint8_t longer[sizeof(TBS_EK) + 1];
+    memcpy(longer, TBS_EK, sizeof(TBS_EK));
+    longer[sizeof(TBS_EK)] = 0;
+    CHECK(!pc_tbs_subject_p256(longer, sizeof(longer), pub)); /* trailing bytes */
+    /* every single-byte change of the header bytes and lengths: never a read past the
+     * buffer (ASan); a change in the subject key's point gives another point */
+    uint8_t m[sizeof(TBS_EK)];
+    for (size_t i = 0; i < sizeof(m); i++) {
+        for (unsigned bit = 0; bit < 8; bit++) {
+            memcpy(m, TBS_EK, sizeof(m));
+            m[i] ^= (uint8_t)(1u << bit);
+            (void)pc_tbs_subject_p256(m, sizeof(m), pub);
+        }
+    }
+    const uint8_t *at = memmem(TBS_EK, sizeof(TBS_EK), TBS_EK_POINT, sizeof(TBS_EK_POINT));
+    CHECK(at != NULL);
+    if (at != NULL) {
+        memcpy(m, TBS_EK, sizeof(m));
+        m[(size_t)(at - TBS_EK) + 10] ^= 1;
+        CHECK(pc_tbs_subject_p256(m, sizeof(m), pub) && memcmp(pub, TBS_EK_POINT, sizeof(pub)) != 0);
+    }
+}
+
+static void test_fw_build(void)
+{
+    CHECK(pc_fw_build("1.0.0+412.g6123263", 32) == 412);
+    CHECK(pc_fw_build("1.0.0+412.g6123263-dirty", 32) == 412);
+    CHECK(pc_fw_build("6123263", 32) == 0);          /* before C44: build 0 */
+    CHECK(pc_fw_build("6bbdb7d-dirty", 32) == 0);
+    CHECK(pc_fw_build("1.0.0+", 32) == 0);
+    CHECK(pc_fw_build("1.0.0+99999999999", 32) == 0); /* does not fit: 0 */
+    char raw[8] = {'1', '+', '7', '7', '7', '7', '7', '7'}; /* not terminated */
+    CHECK(pc_fw_build(raw, 4) == 77);
+    CHECK(pc_fw_update_allowed(412, 413) && pc_fw_update_allowed(412, 412));
+    CHECK(!pc_fw_update_allowed(412, 411) && !pc_fw_update_allowed(1, 0));
+}
+
 int main(void)
 {
     test_link_vectors();
@@ -946,6 +1208,8 @@ int main(void)
     test_messages();
     test_update_messages();
     test_log_message();
+    test_attest_messages();
+    test_update_begin_tee();
     test_update_mode_frozen();
     test_config_validation();
     test_detect_quiet_and_debounce();
@@ -960,6 +1224,10 @@ int main(void)
     test_sh2();
     test_mesh();
     test_security_flags();
+    test_harden();
+    test_harden_c45();
+    test_tbs();
+    test_fw_build();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

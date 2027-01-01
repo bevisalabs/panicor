@@ -1,0 +1,14 @@
+# Name,         Type, SubType,  Offset,   Size,     Flags
+# Layout with ESP-TEE (PLAN.md C46). 4 MB flash; bootloader at 0x2000, partition table at
+# 0x10000 (CONFIG_PARTITION_TABLE_OFFSET), recovery bootloader at 0x3F0000 (outside the table).
+# TEE: two update slots, its own update data and the encrypted secure storage; the partition
+# after the TEE ones must start on an MMU page (64 KB), or Secure Boot fails on the app.
+tee_0,          app,  tee_0,    0x20000,  0x40000,
+tee_1,          app,  tee_1,    0x60000,  0x40000,
+tee_otadata,    data, tee_ota,  0xA0000,  0x2000,
+secure_storage, data, nvs,      0xA2000,  0xE000,
+nvs,            data, nvs,      0xB0000,  0x6000,
+nvs_keys,       data, nvs_keys, 0xB6000,  0x1000,   encrypted
+otadata,        data, ota,      0xB7000,  0x2000,
+ota_0,          app,  ota_0,    0xC0000,  0x190000,
+ota_1,          app,  ota_1,    0x250000, 0x190000,

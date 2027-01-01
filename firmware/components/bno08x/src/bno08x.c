@@ -6,6 +6,8 @@
 
 #include "esp_check.h"
 #include "esp_log.h"
+#include "hal/spi_ll.h"
+#include "soc/soc_caps.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "rom/ets_sys.h"
@@ -143,9 +145,15 @@ esp_err_t bno08x_create(const bno08x_pins_t *p, bno08x_t **out)
         .mode = GPIO_MODE_INPUT,
         .pull_up_en = GPIO_PULLUP_ENABLE,
         .intr_type = GPIO_INTR_NEGEDGE,
+#if SOC_GPIO_SUPPORT_PIN_HYS_FILTER
+        .hys_ctrl_mode = GPIO_HYS_SOFT_ENABLE, /* input hysteresis against glitches */
+#endif
     };
     ESP_RETURN_ON_ERROR(gpio_config(&in), TAG, "gpio intn");
-    esp_err_t err = gpio_install_isr_service(0);
+    /* IRAM dispatcher (intn_isr is IRAM_ATTR too). WORKAROUND for ESP-TEE, which delivers app
+     * interrupts even while they are masked for a flash write: a handler in flash would then
+     * run with the cache off (docs/ESP32-C5-TEE-KB.md 9b). Keep when fixed upstream: harmless. */
+    esp_err_t err = gpio_install_isr_service(ESP_INTR_FLAG_IRAM);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
         return err;
     }
@@ -168,6 +176,16 @@ esp_err_t bno08x_create(const bno08x_pins_t *p, bno08x_t **out)
         .cs_ena_pretrans = 0,
     };
     ESP_RETURN_ON_ERROR(spi_bus_add_device(p->host, &dc, &b->dev), TAG, "spi dev");
+    /* The driver only uses polling transfers (spi_device_polling_transmit), which read the raw
+     * transfer-done flag. ESP-IDF's spi_hal_init sets that flag on purpose and keeps the SPI
+     * interrupt "disabled" by routing it to the invalid CPU line; under ESP-TEE that line is
+     * still handed to the app, so an asserted SPI source livelocks every longer TEE call
+     * (PLAN.md C46, docs/ESP32-C5-TEE-KB.md). Keep the peripheral from asserting it at all. */
+    spi_dev_t *hw = SPI_LL_GET_HW(p->host);
+    if (hw != NULL) {
+        spi_ll_disable_int(hw);
+        spi_ll_clear_int_stat(hw);
+    }
     *out = b;
     return ESP_OK;
 }

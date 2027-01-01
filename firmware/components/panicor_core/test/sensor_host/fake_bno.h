@@ -23,4 +23,9 @@ void fake_bno_push_error(esp_err_t err);
 void fake_bno_flush(void);
 /* The sensor's user record (label) and how often it was written. */
 void fake_bno_set_label(const uint32_t words[4], size_t n);
+/* The part number the next reset reports (product ID). */
+void fake_bno_set_part(uint32_t part);
+/* The fake store: committed or not (clears the pinned sensor identity). */
+#include <stdbool.h>
+void fake_store_set_committed(bool c);
 int fake_bno_label_writes(void);

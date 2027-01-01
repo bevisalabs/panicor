@@ -1,0 +1,32 @@
+# panicor's TEE services (PLAN.md C46); numbers above ESP-IDF's default table (<= 197).
+secure_services:
+  - family: panicor
+    entries:
+      - id: 210
+        type: custom
+        function: panicor_tee_ik_pubkey
+        args: 1
+      - id: 211
+        type: custom
+        function: panicor_tee_ik_certify
+        args: 3
+      - id: 212
+        type: custom
+        function: panicor_tee_init
+        args: 0
+      - id: 213
+        type: custom
+        function: panicor_tee_bod_test
+        args: 0
+      - id: 214
+        type: custom
+        function: panicor_tee_att_pubkey
+        args: 1
+      - id: 215
+        type: custom
+        function: panicor_tee_secure_version
+        args: 1
+      - id: 216
+        type: custom
+        function: panicor_tee_bootloader_promote
+        args: 0

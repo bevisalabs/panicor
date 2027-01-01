@@ -291,6 +291,70 @@ watchdog, no IOMMU active, no Thunderbolt. Kit installed with `install-kit.sh` o
 
 
 
+2026-12-05: the locked second C5 devkit (D0:CF:13:E5:12:24, TEE in release storage mode, PLAN.md
+C46) moved to the test machine. Package updated to the current build (protocol v12); the host
+identity of the development host's `panicor-hw` CA and the device record moved there by hand
+(as Maintenance → Import does; the old pairing for 17dbecc1… parked in
+`/var/lib/panicor/moved-20261205-104410`, full backup in `/root/panicor-backup-20261205-104349.tar`);
+`dry_run = true`, udev rule on the new serial; reconfirm (USB path `1-2`), arming with
+attestation, `panicorctl status` all green. Link updates of this dongle run on the test machine
+now (its record is there; `panicor-provision` copied to `/home/pix` as a test tool).
+Then (user) `dry_run = false`: armed for real, attestation ok.
+
+### ESP32-C5 devkit (PLAN.md C40, 2026-12-03)
+
+ESP32-C5HF4 rev v1.0, 4 MB flash, 48 MHz crystal, USB serial D0:CF:13:E5:D1:28, eFuses
+factory-fresh before; wiring as in `docs/sensor-wiring.md` (C5 devkit). Dev CA
+`~/.local/share/panicor-hw`, records `records-c5`.
+
+| Step | Result |
+|---|---|
+| Software key (`devkit-c5` + `swkey`), erase + flash | INFO: Empty, Software; enrolment with the sensor label; dry-run arming, telemetry ~50 Hz, BNO085 sw 3.2.13 |
+| eFuse key: `enroll --burn-ecdsa-key` | KEY0 = ECDSA_KEY_P256, read- and write-protected; the exported public key matched the generated one |
+| `secure.sh flash-first dev` (Secure Boot v2 RSA + flash encryption dev) | KEY1 SECURE_BOOT_DIGEST0, KEY2 XTS_AES_128_KEY, CRYPT_CNT 1, SECURE_VERSION 1, DIS_DIRECT_BOOT, SPI_DOWNLOAD_MSPI_DIS. **Also write-protected (off): ECC_FORCE_CONST_TIME, SEC_DPA_LEVEL, XTS_DPA_PSEUDO_LEVEL, XTS_DPA_CLK_ENABLE, SECURE_BOOT_SHA384_EN** (shared WR_DIS bit 14, set by ESP-IDF's app start on Secure Boot builds; TODO.md) |
+| After the NVS erase | state Key without the host's help (public key from the ECDSA peripheral); re-enrolment kept the identity 92e0ad8cbbed2ef4 |
+| Session | TLS 1.3 with the eFuse key, flags secure-boot, efuse-identity; dry-run arming, telemetry |
+| Signed update over the link (`secure.sh update dev`) | 9936e18 installed, confirmed, boot 1, self-check ok |
+
+| Motion trigger by hand (dry run, default thresholds) | trigger after moving it (gyro 1784 mrad/s, accel 1415 mm/s²), panicord exit 3; 931 quiet frames before, no false trigger |
+| Tamper wire IO4–IO5 pulled while armed (motion limited to a 60° tilt) | SENSOR_FAULT "tamper" → trigger, exit 3; flag kept in NVS (tamper counter 1), the next arming is refused ("device reports tampering") and triggers; no eFuse marker (devkit build) |
+| Back to service | wire back, `esptool erase-region --force` of nvs (0x11000, 24 KB) and nvs_keys (0x17000, 4 KB) only (esptool refuses region erases on Secure Boot chips without `--force`), re-enrolment: same identity, tamper 0 |
+
+| Signed app update with brownout sleep (`PANICOR_EXTRA_DEFAULTS=sdkconfig.defaults.brownout`, detector level 4 = 2.92 V per ESP-IDF's estimate; the C5 counts its levels the other way round from the H2) | 1b9fee1 installed and confirmed |
+| Bootloader update over the link (`secure.sh update-bootloader dev`, version 2 → 2, signed) | copied, read back, the ROM's Secure Boot check accepted it at the next boot (console: bootloader compiled 23:44:50), boot 2, self-check ok |
+| Warm reboots of the test machine (ThinkPad, C35), C5 on its USB, console on the FTDI of the development machine | 4/4 the same: the brownout interrupt fires (`brownout: deep sleep...` starts), then within the same millisecond the chip resets with `rst:0x19 (RTC_PWR_GLITCH)`, `boot:0x3e (SPI_FAST_FLASH_BOOT)`: one reset, straps read right, **no ROM loop**, the app and the mesh check start, the dongle enumerates after every reboot. The deep sleep is never reached on the C5 (the dip falls below the power-glitch reset first); unlike the H2 the C5 needs no deep sleep to survive the dip |
+| Same 4 warm reboots, brownout sleep OFF (app 12d2238, ESP-IDF default: detector level 7 = 2.51 V, reset) | 4/4 the dongle came back: each time `rst:0xf (RTC_BOD_SYS)`, `boot:0x3e (SPI_FAST_FLASH_BOOT)`, no ROM loop. Reboot 1 had a second reset 0.45 s into the app (`rst:0x12 (RTC_SWDT_SYS)`, the hardware super watchdog, most likely a second dip; after `ks-ecdsa: device key in eFuse block 4`), so one boot more. **Result: brownout sleep makes no difference on the C5**; both variants count one boot per host reboot (once two) |
+| Afterwards on the development machine | `secure.sh update` refused: "boot 10 expected 3" (the warm reboots and replugs counted, as designed); `reconfirm` accepted it. The reason for the extra boots is visible only on the console, not to the host (PLAN.md C41) |
+
+### Second ESP32-C5 devkit: hardening eFuses (PLAN.md C41 c, 2026-12-04)
+
+ESP32-C5HF4 rev v1.0, USB serial D0:CF:13:E5:12:24, eFuses factory-fresh before. Dev CA
+`~/.local/share/panicor-hw`, records `records-c5b`; build `secure.sh build dev` with
+`PANICOR_EXTRA_DEFAULTS=sdkconfig.defaults.harden-devkit`.
+
+| Step | Result |
+|---|---|
+| Wiring check (software key) | first `bno08x: reset failed: ESP_ERR_TIMEOUT` (a loose wire on the breakout, fixed); then enrolment, dry-run arming 1.27 s, 50 frames/s. Once after replugging the firmware did not answer the host until a USB reset (console: "ready") — watch whether it recurs |
+| Key stage: plain eFuse-key image, `enroll --burn-ecdsa-key` | KEY0 = ECDSA_KEY_P256, read-protected, identity 8e5ce0a7f77de13f |
+| `secure.sh flash-first dev`, first boot | bootloader: SECURE_BOOT_EN, KEY1 digest, KEY2 XTS key, CRYPT_CNT 1, XTS_DPA_PSEUDO_LEVEL 3, WR_DIS RD_DIS; ESP-IDF app start: ECC_FORCE_CONST_TIME; firmware (`secfuse`): SEC_DPA_LEVEL 3, XTS_DPA_CLK_ENABLE, **then** WR_DIS bit 14 (all five values set before the lock), bootloader copied to 0x3F0000 and read back, **then** RECOVERY_BOOTLOADER_FLASH_SECTOR 0x3F0 |
+| Next boot | BOOTLOADER_ANTI_ROLLBACK_EN (version 0, not raised) |
+| Re-enrolment after the flash erase | same identity (public key from the eFuse key), enrol count 2 |
+| Dry-run arming | authenticated 0.29 s, armed 1.37 s, 50 frames/s, flags secure-boot, efuse-identity |
+| Bootloader update over the link | "writing the recovery bootloader (version 3)", then the primary, "installed (recovery copy too)", rebooted through Secure Boot, boot 1 |
+
+| Recovery bootloader for real: first sector of the primary bootloader erased over USB (`esptool erase-region --force 0x2000 0x1000`) | ROM: "invalid header … PRIMARY - FAIL, Loading RECOVERY Bootloader", Secure Boot verified it, app started; reconfirm, dry-run arming 1.39 s, 50 frames/s; INFO reported bootloader version 0 (read from the broken primary) |
+| Repair through a normal bootloader update | recovery slot, then primary written and read back; boots from the primary again |
+
+| C44: app 1.0.0+173 by update | confirmed; the previous image erased in the background (4.6 s) |
+| C44: bootloader 4 (anti-rollback version 1) by update | recovery slot, then primary; at the next start the firmware raised BOOTLOADER_ANTI_ROLLBACK_SECURE_VERSION to 1 (read back: 1) |
+| Downgrade through the update path | old bootloader 3: refused by the host ("older than the 4 this host installed"); old app (build 0): refused ("older than build 173"); record keeps `firmware_build = 173`, `bootloader_version = 4` |
+| Downgrade with USB access: the old, validly signed bootloader 3 written encrypted into the primary (`esptool write-flash --encrypt --force 0x2000`) | ROM: "RSA-PSS secure boot verification succeeded", "Image security version < Programmed in eFuse", "PRIMARY - FAIL", recovery bootloader 4 loaded, app ran |
+| Self-heal | first attempt aborted (ESP-IDF's write guard of the bootloader region); the crashing new app was rolled back automatically to 173. Fixed (645ec88): "primary bootloader broken, running the recovery bootloader 4: repairing the primary … repaired"; next start boots from the primary, INFO reports bootloader 4 |
+| Old app slot after the update | raw read of ota_1 (64 KB): all 0xFF |
+
+Not tested yet: the release flow (`prepare`, needs chip v1.2+: this devkit is v1.0); the
+dongle's own build refusal without the host's check (unit-tested, the host refuses first).
+
 ## 5. Release hardening (irreversible: production device)
 
 Follow `docs/hardening.md` "Procedure". Then:

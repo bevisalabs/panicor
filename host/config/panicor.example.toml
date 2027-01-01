@@ -31,6 +31,13 @@ max_lag_ms = 1000
 # The dongle's USB path (port, hubs) against the one pinned at enrolment: "off", "warn"
 # (log it, arm anyway) or "refuse" (arming fails: an extender or hub was put in between).
 topology = "warn"
+# Dongle power-ups between two of this host's sessions (PLAN.md C47). The dongle counts every
+# power-up and the device record keeps the count either way. "any" (default): any number is
+# accepted, each jump logged in the journal and the record log. "one" (optional check): one
+# per session gap (a plug-in or a start of the machine); more means the dongle was powered up
+# elsewhere (offline attacks that need power, such as fault injection): refused, which triggers.
+# Some machines power the USB port twice on a cold start: "one" refuses the dongle there.
+power_ups = "any"
 
 [detection]
 # Thresholds: a value of 0 disables that check (at least one must stay enabled).
@@ -49,7 +56,7 @@ mag_delta_cut = 1000       # change of the magnetic field vector since arming, 0
 # Checked by the host itself (the dongle does not see these):
 mag_min_ut = 15            # plausible magnetic field strength at arming and while armed;
 mag_max_ut = 150           # outside = saturated or shielded magnetometer (Earth: 25..65 uT)
-frozen_ms = 0              # magnetometer or acceleration values unchanged this long = frozen
+frozen_ms = 600            # magnetometer or acceleration values unchanged this long = frozen (0 = off); on by default against a replaced or emulated sensor (C48, scan F2)
                            # sensor; 0 = off. The tuning's rest phase measures and proposes it.
 switch_loop = false        # normally-closed switches in series on the dongle's switch input
                            # (to GND): one opening or the wire cut counts as motion

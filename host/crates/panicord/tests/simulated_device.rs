@@ -46,6 +46,7 @@ dry_run = true
 host_key = "{hk}"
 device_identity = "{identity}"
 [link]
+power_ups = "one"
 timeout_ms = 120
 handshake_timeout_ms = 5000
 challenge_interval_ms = 600
@@ -136,8 +137,26 @@ fn launch_opts(
     arm_triggers: bool,
     device: Option<&Path>,
 ) -> Run {
+    launch_adjusted(name, pki, store, quirks, identity, extra, telemetry_out, arm_triggers, device, &|_| {})
+}
+
+/// `launch_opts` with a change to the parsed configuration (settings outside [system]).
+#[allow(clippy::too_many_arguments)]
+fn launch_adjusted(
+    name: &str,
+    pki: &TestPki,
+    store: Store,
+    quirks: Quirks,
+    identity: Option<&str>,
+    extra: &str,
+    telemetry_out: Option<Box<dyn std::io::Write + Send>>,
+    arm_triggers: bool,
+    device: Option<&Path>,
+    adjust: &dyn Fn(&mut Config),
+) -> Run {
     let sim = panicor_sim::spawn(store, quirks).unwrap();
-    let cfg = config(pki, device.unwrap_or(&sim.path), identity.unwrap_or(&pki.device_identity), &state_dir(name), extra);
+    let mut cfg = config(pki, device.unwrap_or(&sim.path), identity.unwrap_or(&pki.device_identity), &state_dir(name), extra);
+    adjust(&mut cfg);
     let (etx, erx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let power_offs = Arc::new(AtomicUsize::new(0));
@@ -587,6 +606,31 @@ fn boot_jump_refuses() {
     assert!(e.contains("powered up outside this host"), "{e}");
 }
 
+/// PLAN.md C47: with link.power_ups = "any" the same jump arms, with a warning in the record
+/// log; with the default it is refused and, as the service, triggers.
+#[test]
+fn any_power_ups_arm_with_a_warning() {
+    let jumped = |p: &TestPki| {
+        let mut s = p.device_store();
+        s.counters.boot_count = 4; // + this power-up = 5, record says 0
+        s
+    };
+    let pki = TestPki::generate(&tmp("power-ups-one"));
+    let r = launch_adjusted("power-ups-one", &pki, jumped(&pki), Quirks::default(), None, "", None, true, None, &|_| {});
+    assert!(matches!(outcome(r).0, Ok(Outcome::Triggered(_))), "\"one\" (the tests' setting) refuses and triggers");
+
+    let pki = TestPki::generate(&tmp("power-ups-any"));
+    let r = launch_adjusted("power-ups-any", &pki, jumped(&pki), Quirks::default(), None, "", None, true, None, &|c| {
+        c.link.power_ups = panicord::config::PowerUps::Any
+    });
+    wait_armed(&r);
+    r.stop.store(true, Ordering::SeqCst);
+    assert_eq!(outcome(r).0.unwrap(), Outcome::Stopped);
+    let id = panicor_link::parse_fingerprint(&pki.device_identity).unwrap();
+    let log = std::fs::read_to_string(pki.record_dir.join(format!("{}.log", panicor_link::ids::short_id(&id)))).unwrap();
+    assert!(log.contains("powered up 4 time(s) outside") && log.contains("counted, not refused"), "{log}");
+}
+
 #[test]
 fn unknown_session_refuses() {
     let e = expect_arm_failure(
@@ -844,4 +888,55 @@ fn device_log_lines_reach_the_host_log() {
     let lines: Vec<String> = rx.try_iter().collect();
     let got = |s: &str| lines.iter().any(|l| l.contains("device: ") && l.contains(s));
     assert!(got("something worth knowing") && got("BNO08x sw 3.2.13"), "{lines:#?}");
+}
+
+/// Attestation (PLAN.md C46): the first arming pins the firmware digests, the next one checks
+/// them; another app, or a device that stopped attesting, is refused before arming.
+#[test]
+fn attestation_pins_then_checks_the_firmware() {
+    const DIGESTS: [[u8; 32]; 3] = [[1; 32], [2; 32], [3; 32]];
+    let pki = TestPki::generate(&tmp("attest"));
+    let id = panicor_proto::parse_hex(&pki.device_identity).unwrap().try_into().unwrap();
+    // One device across the runs: its state (counters, chain) is carried over.
+    let run = |name: &str, store: Store| -> (Result<Outcome, ArmError>, Store) {
+        let r = launch(name, &pki, store, Quirks::default(), None, "", None);
+        let res = r.daemon.join().expect("daemon thread");
+        let st = { let mut g = r.sim.store.lock().unwrap(); std::mem::take(&mut *g) };
+        (res, st)
+    };
+    let stop_when_armed = |name: &str, store: Store| -> Store {
+        let r = launch(name, &pki, store, Quirks::default(), None, "", None);
+        wait_armed(&r);
+        r.stop.store(true, Ordering::SeqCst);
+        assert_eq!(r.daemon.join().expect("daemon thread").unwrap(), Outcome::Stopped);
+        let st = { let mut g = r.sim.store.lock().unwrap(); std::mem::take(&mut *g) };
+        st
+    };
+
+    let st = stop_when_armed("attest-1", pki.attesting_store(DIGESTS));
+    let rec = panicor_link::record::Record::load(&pki.record_dir, &id).unwrap();
+    assert!(rec.attests);
+    assert_eq!(rec.attest, panicor_link::attest::Expected { bootloader: Some([1; 32]), tee: Some([2; 32]), app: Some([3; 32]) });
+
+    let mut st = stop_when_armed("attest-2", st);
+
+    // another app image
+    st.att_digests = [[1; 32], [2; 32], [9; 32]];
+    let (res, mut st) = run("attest-3", st);
+    let err = res.unwrap_err().to_string();
+    assert!(err.contains("another app"), "{err}");
+
+    // a firmware without the TEE on a device that attested before
+    st.attesting = false;
+    let (res, _) = run("attest-4", st);
+    let err = res.unwrap_err().to_string();
+    assert!(err.contains("not supported"), "{err}");
+}
+
+/// A device without TEE firmware that never attested arms as before.
+#[test]
+fn a_device_without_tee_arms_unattested() {
+    let r = armed("attest-none");
+    r.stop.store(true, Ordering::SeqCst);
+    assert_eq!(outcome(r).0.unwrap(), Outcome::Stopped);
 }

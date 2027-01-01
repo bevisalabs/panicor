@@ -90,7 +90,7 @@ impl Reason {
         }
     }
 
-    fn from_u8(v: u8) -> Option<Self> {
+    pub fn from_u8(v: u8) -> Option<Self> {
         Some(match v {
             1 => Self::Motion,
             2 => Self::SensorFault,
@@ -201,8 +201,10 @@ struct Shared {
     power: Box<dyn PowerOff>,
     wipe: WipeStage,
     timing: Timing,
-    /// sync, wipe, power-off thread.
-    threads: OnceLock<[Thread; 3]>,
+    /// sync, wipe, power-off, note thread.
+    threads: OnceLock<[Thread; 4]>,
+    /// The trigger's reason, kept across the power-off (note.rs); None: not kept.
+    note: Mutex<Option<crate::note::Note>>,
 }
 
 impl Shared {
@@ -276,6 +278,15 @@ impl Shared {
         self.wake(2);
     }
 
+    /// Write the reason where it survives the power-off; nothing waits for this.
+    fn note_step(&self) {
+        let r = self.reason();
+        if let Some(n) = self.note.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            n.write(r);
+            self.power.mark("reason noted");
+        }
+    }
+
     fn power_step(&self) {
         if !self.wait_step(&self.clean_done, self.timing.power_off_max) {
             self.power.mark(if self.wipe_done.load(Ordering::SeqCst) {
@@ -313,6 +324,18 @@ impl Trigger {
         real: bool,
         rescan: Option<Duration>,
     ) -> std::io::Result<Self> {
+        Self::prepare_with_note(power, wipe, timing, real, rescan, None)
+    }
+
+    /// `prepare`, and the trigger's reason is written to `note` (in parallel with the wipe).
+    pub fn prepare_with_note(
+        power: Box<dyn PowerOff>,
+        wipe: WipeStage,
+        timing: Timing,
+        real: bool,
+        rescan: Option<Duration>,
+        note: Option<crate::note::Note>,
+    ) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
             fired: AtomicBool::new(false),
             reason: AtomicU8::new(0),
@@ -327,6 +350,7 @@ impl Trigger {
             wipe,
             timing,
             threads: OnceLock::new(),
+            note: Mutex::new(note),
         });
         let spawn = |name: &str, step: fn(&Shared)| {
             let s = shared.clone();
@@ -340,8 +364,14 @@ impl Trigger {
             spawn("panicor-sync", Shared::sync_step)?,
             spawn("panicor-wipe", Shared::wipe_step)?,
             spawn("panicor-poweroff", Shared::power_step)?,
+            spawn("panicor-note", Shared::note_step)?,
         ];
-        let _ = shared.threads.set([threads[0].thread().clone(), threads[1].thread().clone(), threads[2].thread().clone()]);
+        let _ = shared.threads.set([
+            threads[0].thread().clone(),
+            threads[1].thread().clone(),
+            threads[2].thread().clone(),
+            threads[3].thread().clone(),
+        ]);
         let mut t = Self { shared, threads, real };
         if let (Some(every), true) = (rescan, t.shared.wipe.follows_new_devices()) {
             let s = t.shared.clone();
@@ -401,7 +431,7 @@ impl Trigger {
 
     fn start(&self, reason: Reason) {
         let _ = self.shared.t0.set(Instant::now());
-        for i in 0..3 {
+        for i in 0..4 {
             self.shared.wake(i);
         }
         self.shared.power.mark("TRIGGER");
@@ -583,6 +613,27 @@ mod tests {
         }
     }
 
+    /// C49: the reason is noted (in parallel with the wipe) and can be read back afterwards.
+    #[test]
+    fn the_reason_is_noted_for_the_next_start() {
+        let d = std::env::temp_dir().join(format!("panicor-trigger-note-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let note = crate::note::Note::at(&d);
+        let t = Trigger::prepare_with_note(Box::new(DryRunPowerOff), WipeStage::none(), Timing::bounded(0, 200, 100), false, None, note)
+            .unwrap();
+        t.fire(Reason::Hotplug);
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some((r, _)) = crate::note::take_at(&d) {
+                assert_eq!(r, Reason::Hotplug);
+                break;
+            }
+            assert!(Instant::now() < end, "no note written");
+            thread::sleep(Duration::from_millis(10));
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn a_hanging_wipe_delays_the_power_off_only_until_power_off_ms() {
         let (p, log, offs) = probe(false);
@@ -627,7 +678,10 @@ mod tests {
         thread::sleep(Duration::from_millis(80));
         assert!(t.describe_wipe().contains("cryptdata"), "{}", t.describe_wipe());
         t.fire(Reason::Motion);
-        assert_eq!(*f.wiped.lock().unwrap(), vec!["cryptroot", "cryptdata"]);
+        // the wipes run in parallel (C48 F5): any order
+        let mut got = f.wiped.lock().unwrap().clone();
+        got.sort();
+        assert_eq!(got, vec!["cryptdata", "cryptroot"]);
     }
 
     #[test]

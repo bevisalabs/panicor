@@ -37,6 +37,10 @@ usage:  (defaults: --dir /etc/panicor, --port /dev/panicor or the only Espressif
   panicor-provision state [--dir DIR] [--port TTY] [--record-dir RDIR] [--identity HEX]
       read-only: firmware and bootloader versions, pending update, counters (update mode,
       answered by every firmware from 1.0 on)
+  panicor-provision update-tee [--dir DIR] [--port TTY] --image FILE [--identity HEX] [--yes]
+      replace the dongle's TEE (update mode, PLAN.md C46): FILE is the signed ESP-TEE image
+      (esp_tee.bin); never a lower secure version than the running TEE. The new TEE is
+      confirmed by an attestation and pinned in the device record
   panicor-provision update-bootloader [--dir DIR] [--port TTY] --image FILE [--backup FILE]
                                       [--signed] [--identity HEX] [--yes]
       replace the dongle's bootloader (update mode): FILE is signed with this host's key (and
@@ -47,7 +51,8 @@ usage:  (defaults: --dir /etc/panicor, --port /dev/panicor or the only Espressif
       create this host's Secure Boot signing key in DIR and a backup key at FILE (another
       medium, kept offline): every dongle this host prepares trusts exactly these two keys
   panicor-provision prepare [--dir DIR] [--port TTY] --backup FILE [--images IDIR]
-      flash a blank ESP32-H2 with the release image set in IDIR (default
+      a blank ESP32-C5 (v1.2 or newer): side-channel eFuses, the key stage (IDIR/keystage
+      burns the device key), then the release image set in IDIR (default
       /usr/share/panicor/firmware, flash.txt) signed with this host's keys; its first boot
       locks it down for good (Secure Boot, flash encryption, JTAG and download mode off).
       Needs esptool, espefuse, espsecure (esptool package), asks for the typed word 'burn'
@@ -57,11 +62,9 @@ usage:  (defaults: --dir /etc/panicor, --port /dev/panicor or the only Espressif
       learn its epoch in a first session and write the device record to RDIR
       (default /var/lib/panicor). Re-enrolling a reset device increments its enrol count.
       --burn-ecdsa-key   allow a device without a key to burn its P-256 key into eFuse
-                         (irreversible; needed once per ESP32-H2, later enrolments reuse it)
+                         (irreversible; once per dongle, later enrolments reuse it;
+                         `prepare` burns it on release boards)
       --accept-tampered  enrol a device that carries the eFuse tamper marker
-      --ik-public HEX    an ESP32-H2 whose NVS was erased lost the public key of its eFuse
-                         key: hand it this one (from its IK certificate); the keys in this
-                         host's records are offered anyway, the dongle takes only its own
   panicor-provision reconfirm [--dir DIR] [--port TTY] [--record-dir RDIR] [--identity HEX]
                               [--accept-tampered]
       after panicord refused a boot jump or an unknown session and you checked the device:
@@ -93,7 +96,6 @@ struct Args {
     image: Option<PathBuf>,
     images: Option<PathBuf>,
     signed: bool,
-    ik_public: Option<Vec<u8>>,
     backup: Option<PathBuf>,
     yes: bool,
 }
@@ -116,7 +118,6 @@ fn parse(args: &[String]) -> Result<Args, String> {
         image: None,
         images: None,
         signed: false,
-        ik_public: None,
         backup: None,
         yes: false,
     };
@@ -135,11 +136,6 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--image" => a.image = Some(it.next().ok_or("--image needs a path")?.into()),
             "--images" => a.images = Some(it.next().ok_or("--images needs a path")?.into()),
             "--signed" => a.signed = true,
-            "--ik-public" => {
-                let h = it.next().ok_or("--ik-public needs 130 hex digits")?;
-                let k = panicor_proto::parse_hex(&h).filter(|k| k.len() == 65 && k[0] == 4).ok_or("--ik-public: expected a 65-byte uncompressed P-256 point in hex")?;
-                a.ik_public = Some(k);
-            }
             "--backup" => a.backup = Some(it.next().ok_or("--backup needs a path")?.into()),
             "--yes" => a.yes = true,
             other => return Err(format!("unknown argument: {other}")),
@@ -186,7 +182,7 @@ fn run_args(a: Args, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<(),
         "enroll" => {
             let dir = need(&a.dir, "--dir")?;
             let port = need(&a.port, "--port")?;
-            let opts = EnrollOptions { burn_confirmed: a.burn_ecdsa_key, accept_tampered: a.accept_tampered, ik_public: a.ik_public.clone() };
+            let opts = EnrollOptions { burn_confirmed: a.burn_ecdsa_key, accept_tampered: a.accept_tampered };
             let e = enroll(&dir, &a.record_dir, || open(&port), &opts)?;
             pin_link(&a.record_dir, &e.record.identity, &port, out);
             say!(out, 
@@ -264,7 +260,7 @@ fn run_args(a: Args, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<(),
             let mut confirm_sent = false;
             let r = loop {
                 std::thread::sleep(std::time::Duration::from_millis(500));
-                match open(&port).and_then(|io| confirm_update(&dir, &a.record_dir, &identity, io, &info.version, confirm_sent)) {
+                match open(&port).and_then(|io| confirm_update(&dir, &a.record_dir, &identity, io, &info.version, confirm_sent, panicor_link::attest::image_digest(&img))) {
                     Ok(r) => break r,
                     Err(e) if e.starts_with(crate::CONFIRM_UNANSWERED) => confirm_sent = true,
                     Err(e) if std::time::Instant::now() >= end => {
@@ -325,7 +321,7 @@ fn run_args(a: Args, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<(),
             );
             say!(out, 
                 "WARNING: the dongle copies it over its bootloader. A power loss during that copy (about half a \
-                 second) leaves it unbootable FOR GOOD: there is no recovery bootloader on the ESP32-H2."
+                 second) leaves it unbootable FOR GOOD unless it has a recovery bootloader (release boards prepared since PLAN.md C41)."
             );
             if !a.yes {
                 sayn!(out, "Type 'bootloader' to send it (panicord must be stopped): ");
@@ -348,7 +344,7 @@ fn run_args(a: Args, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<(),
             let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
             let r = loop {
                 std::thread::sleep(std::time::Duration::from_millis(500));
-                match open(&port).and_then(|io| crate::confirm_bootloader(&dir, &a.record_dir, &identity, io, info.version)) {
+                match open(&port).and_then(|io| crate::confirm_bootloader(&dir, &a.record_dir, &identity, io, info.version, panicor_link::attest::image_digest(&img))) {
                     Ok(r) => break r,
                     Err(e) if e.contains("not explained") || e.contains("reports bootloader") => return Err(e),
                     Err(e) if std::time::Instant::now() >= end => return Err(e),
@@ -356,6 +352,48 @@ fn run_args(a: Args, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<(),
                 }
             };
             say!(out, "bootloader {} running; record: boot {}", info.version, r.boot_count);
+            Ok(())
+        }
+        "update-tee" => {
+            let dir = need(&a.dir, "--dir")?;
+            let port = need(&a.port, "--port")?;
+            let path = need(&a.image, "--image")?;
+            let identity = match &a.identity {
+                Some(h) => panicor_link::parse_fingerprint(h).ok_or("--identity must be 64 hex digits")?,
+                None => single_identity(&a.record_dir)?,
+            };
+            let img = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let info = crate::tee_image_info(&img)?;
+            say!(out, "TEE image {} ({} bytes, secure version {}) for device {}", info.version, info.size, info.secure_version, label(&identity));
+            if !a.yes {
+                sayn!(out, "Send it? The device switches to it and restarts; panicord must be stopped. [y/N] ");
+                let mut l = String::new();
+                input.read_line(&mut l).map_err(|e| e.to_string())?;
+                if !matches!(l.trim(), "y" | "Y" | "yes") {
+                    return Err("not sent".into());
+                }
+            }
+            let mut last = 0;
+            crate::send_tee_update(&dir, &a.record_dir, &identity, open(&port)?, &img, &mut |at, size| {
+                let pct = u64::from(at) * 100 / u64::from(size.max(1));
+                if pct >= last + 25 || at == size {
+                    say!(out, "  {pct:>3} % ({at} of {size} bytes)");
+                    last = pct;
+                }
+            })?;
+            say!(out, "accepted by the device; waiting for its restart into the new TEE");
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(40);
+            let r = loop {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                match open(&port).and_then(|io| crate::confirm_tee_update(&dir, &a.record_dir, &identity, io, || open(&port), &info)) {
+                    Ok(r) => break r,
+                    Err(e) if e.contains("not explained") || e.contains("does not run") || e.contains("unverified") => return Err(e),
+                    Err(e) if std::time::Instant::now() >= end => return Err(e),
+                    Err(_) => continue,
+                }
+            };
+            say!(out, "TEE {} running and attested; record: boot {}", info.version, r.boot_count);
             Ok(())
         }
         "signing-key" => {
@@ -381,7 +419,9 @@ fn run_args(a: Args, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<(),
                 Probe::Open(i) => Ok(i),
                 Probe::Committed => Err("the dongle is already committed".into()),
             };
-            prepare::prepare(&p, input, out, &mut info)
+            // key stage: GENKEY with the burn confirmation (the typed "burn" above it)
+            let mut genkey = || crate::Client::connect(open(&port)?)?.genkey(true);
+            prepare::prepare(&p, input, out, &mut info, &mut genkey)
         }
         "info" => {
             let port = need(&a.port, "--port")?;

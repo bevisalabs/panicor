@@ -230,6 +230,34 @@ static void test_sensor_label(void)
     CHECK(sensor_stop() == ESP_OK);
 }
 
+/* C48 (scan F2): the sensor's identity is pinned at its first start after COMMIT; a sensor
+ * that reports another product ID is refused as tampered (ESP_ERR_INVALID_STATE), nothing is
+ * pinned before COMMIT. */
+static void test_sensor_identity(void)
+{
+    pc_config_t cfg = config();
+    fake_bno_set_part(10004148);
+    fake_store_set_committed(false);
+    CHECK(sensor_start(&cfg) == ESP_OK);
+    CHECK(sensor_stop() == ESP_OK);
+    fake_bno_set_part(99);
+    CHECK(sensor_start(&cfg) == ESP_OK); /* not committed: nothing pinned yet */
+    CHECK(sensor_stop() == ESP_OK);
+
+    fake_store_set_committed(true);
+    fake_bno_set_part(10004148);
+    CHECK(sensor_start(&cfg) == ESP_OK); /* pins it */
+    CHECK(sensor_stop() == ESP_OK);
+    CHECK(sensor_start(&cfg) == ESP_OK); /* the same sensor */
+    CHECK(sensor_stop() == ESP_OK);
+    fake_bno_set_part(10004149);
+    CHECK(sensor_start(&cfg) == ESP_ERR_INVALID_STATE); /* another sensor */
+    fake_bno_set_part(10004148);
+    CHECK(sensor_start(&cfg) == ESP_OK);
+    CHECK(sensor_stop() == ESP_OK);
+    fake_store_set_committed(false);
+}
+
 /* C34 #5: the switch loop. Closed (low) is quiet; open (high) for longer than the debounce
  * latches MOTION with PC_REASON_SWITCH, but only when CONFIG asks for it. */
 static void test_switch_loop(void)
@@ -310,7 +338,8 @@ int main(void)
     test_late_completion_does_not_answer_the_next_command();
     test_sensor_label();
     test_switch_loop();
-    test_tamper_during_configure();
+    test_sensor_identity();
+    test_tamper_during_configure(); /* last: latches the tamper flag for good */
     printf("test_sensor: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

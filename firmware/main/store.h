@@ -14,7 +14,18 @@
 /* STORE_CERT: identity (IK) certificate, from the project CA or self-issued at COMMIT.
  * STORE_CA: project CA (optional). STORE_EK_CERT / STORE_EK_KEY: epoch key certificate and
  * private key (SEC1 DER), created at COMMIT (epoch.c). */
-typedef enum { STORE_CERT = 0, STORE_CA = 1, STORE_EK_CERT = 2, STORE_EK_KEY = 3 } store_blob_t;
+/* STORE_ATT_CERT: certificate of ESP-TEE's attestation key, issued by IK (PLAN.md C46),
+ * erased at every COMMIT and issued again on first use. */
+/* STORE_SENSOR_ID: the motion sensor's identity (product ID), pinned at its first start after
+ * COMMIT (C48, scan F2). */
+typedef enum {
+    STORE_CERT = 0,
+    STORE_CA = 1,
+    STORE_EK_CERT = 2,
+    STORE_EK_KEY = 3,
+    STORE_ATT_CERT = 4,
+    STORE_SENSOR_ID = 5,
+} store_blob_t;
 
 /* Counters since COMMIT (reported in STATUS, docs/protocol.md). */
 typedef enum { STORE_CNT_BOOT = 0, STORE_CNT_TAMPER = 1 } store_counter_t;
@@ -52,13 +63,6 @@ esp_err_t store_get_host_pin(uint8_t pin[STORE_PIN_LEN]);
 /* Raw P-256 private scalar for the software keystore backend. */
 esp_err_t store_set_sw_key(const uint8_t d[32]);
 esp_err_t store_get_sw_key(uint8_t d[32]);
-
-/* Public key of the eFuse ECDSA backend (uncompressed SEC1), which the hardware cannot
- * export. A cache only: it can be recovered from the eFuse key (keystore_ecdsa.c). */
-#define STORE_PUBKEY_LEN 65
-esp_err_t store_set_pubkey(const uint8_t pub[STORE_PUBKEY_LEN]);
-esp_err_t store_get_pubkey(uint8_t pub[STORE_PUBKEY_LEN]);
-esp_err_t store_erase_pubkey(void);
 
 /* Tamper flag (tamper.c). Set once, never cleared by the firmware: only erasing NVS, which
  * also removes the provisioning, resets it. */

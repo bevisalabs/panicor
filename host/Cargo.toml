@@ -7,6 +7,7 @@ members = [
     "crates/panicor-sim",
     "crates/panicord",
     "crates/panicor-provision",
+    "crates/panicorctl",
 ]
 
 [workspace.package]

@@ -88,6 +88,8 @@ pub struct Deps {
     pub arm_failure_triggers: bool,
 }
 
+/// Token generation hashes all images in the TEE; the whole fetch must end within this.
+const ATTEST_TIMEOUT: Duration = Duration::from_secs(10);
 const CSV_HEADER: &str = "seq,uptime_ms,state,reasons,samples,gyro_max_mrad_s,accel_max_mm_s2,tilt_max_mdeg,\
 orientation_max_mdeg,mag_delta_max_cut,gx,gy,gz,ax,ay,az,mx,my,mz,qi,qj,qk,qr";
 
@@ -176,6 +178,14 @@ fn run_inner(
     // PLAN.md C30b: a release CA arms only a locked-down dongle (checked on its STATUS).
     let role = panicor_link::role::of_ca_cert(cfg.pki.ca_cert.as_deref()).map_err(ArmError::Setup)?;
     let mut record = Record::load(&cfg.system.record_dir, &device).map_err(ArmError::Setup)?;
+    // The reason of the trigger that powered the machine off last (C49).
+    if deps.power_key {
+        if let Some((reason, secs)) = crate::note::take() {
+            let line = format!("the last trigger (unix time {secs}) was: {}", reason.as_str());
+            log::warn(&line);
+            record.log(&cfg.system.record_dir, &format!("TRIGGER (at unix time {secs}): {}", reason.as_str()));
+        }
+    }
     let identity = Identity::load(cfg.pki.ca_cert.as_deref(), &cfg.pki.host_cert, &cfg.pki.host_key)
         .map_err(ArmError::Setup)?;
     let tls = client_config(&identity, device, EpochPin::Expect(record.epoch))
@@ -200,13 +210,16 @@ fn run_inner(
         "page cache after the wipe: {}",
         if drop { "emptied (bounded by power_off_ms)" } else { "kept (trigger.drop_cache; auto needs init_on_free=1)" }
     ));
+    // The service keeps the trigger's reason across the power-off (C49); a tuning session not.
+    let note = if deps.power_key { crate::note::Note::efi() } else { None };
     let trigger = Arc::new(
-        Trigger::prepare(
+        Trigger::prepare_with_note(
             std::mem::replace(&mut deps.power, Box::new(crate::trigger::DryRunPowerOff)),
             wipe,
             timing,
             !cfg.dry_run,
             Some(Duration::from_millis(t.rescan_ms.into())),
+            note,
         )
         .map_err(|e| ArmError::Setup(format!("trigger: {e}")))?,
     );
@@ -285,6 +298,14 @@ fn run_inner(
             link.usb = format!("unknown ({e})");
             log::info(&format!("USB path not checked: {e}"));
         }
+    }
+
+    // --- attestation (PLAN.md C46): which bootloader, TEE and app the device runs. Before
+    // CONFIG: the session is not counted yet and the device's sensor is not running.
+    if let Err(e) = attest_device(&mut session, &mut record, cfg) {
+        record.log(&cfg.system.record_dir, &format!("refused: {e}"));
+        session.close();
+        return Err(e);
     }
 
     // The nonce is durable before the device can count this session (PLAN.md C17): after a
@@ -430,6 +451,24 @@ fn run_inner(
         }
     };
     let monitor = Monitor::start(trigger.clone(), cfg.timeout(), watchdog.clone());
+    // Armed for real (the service; a tuning session has no power button): no SysRq reboot
+    // past the trigger (scan F7); restored at a clean disarm.
+    let sysrq = if cfg.dry_run || !deps.power_key {
+        None
+    } else {
+        match crate::sysrq::Guard::arm() {
+            Ok(g) => {
+                if let Some(old) = g.changed_from() {
+                    log::info(&format!("SysRq: reboot, signal, SAK and dump keys off while armed (kernel.sysrq {old} -> {})", crate::sysrq::without_risky(old)));
+                }
+                Some(g)
+            }
+            Err(e) => {
+                log::warn(&format!("SysRq: kernel.sysrq could not be restricted ({e}): Alt+SysRq+B still reboots past the trigger"));
+                None
+            }
+        }
+    };
     // Coordinated reboot/power-off: the button and panicorctl announce, systemd confirms.
     let power_key = deps.power_key
         && match crate::powerkey::watch({
@@ -444,7 +483,10 @@ fn run_inner(
                 }
             }
         }) {
-            Ok(0) => false,
+            Ok(0) => {
+                log::warn("power button: no input device sends KEY_POWER here: a press is left to logind, a hold cuts the power without a trigger");
+                false
+            }
             Ok(_) => true,
             Err(e) => {
                 log::warn(&format!("power button: {e} (left to logind)"));
@@ -633,6 +675,12 @@ fn run_inner(
         session.close();
     }
     armed.store(false, Ordering::SeqCst);
+    // never after a trigger: the time until the power-off stays without SysRq reboot
+    if let (Some(g), false) = (&sysrq, matches!(outcome, Ok(Outcome::Triggered(_)))) {
+        if let Err(e) = g.restore() {
+            log::warn(&format!("SysRq: earlier kernel.sysrq not restored: {e}"));
+        }
+    }
     monitor.stop();
     if let Some(w) = &watchdog {
         w.close();
@@ -704,6 +752,61 @@ const HOTPLUG_POLL: Duration = Duration::from_millis(250);
 
 const RECORD_SYNC_LIMIT: Duration = Duration::from_secs(2);
 
+/// Attestation before arming (PLAN.md C46, docs/protocol.md "Attestation"): fetches the
+/// bundle for a fresh nonce, verifies it against the device key the TLS session pinned and
+/// checks the firmware digests against the record (pinned at the first good attestation,
+/// replaced by this host's updates). A device that attested once must keep doing so.
+fn attest_device<F: std::io::Read + std::io::Write + std::os::fd::AsRawFd>(
+    session: &mut Session<F>,
+    record: &mut Record,
+    cfg: &Config,
+) -> Result<(), ArmError> {
+    let ik = session
+        .peer_ik_point()
+        .ok_or_else(|| ArmError::Device("attestation: no device key in the session chain".into()))?;
+    let nonce = challenge::new_challenge();
+    use panicor_link::attest::FetchError;
+    let fetched = panicor_link::attest::fetch(session, &nonce, Instant::now() + ATTEST_TIMEOUT).map_err(|e| match e {
+        FetchError::Link(e) => ArmError::Link(e),
+        FetchError::Device(s) => ArmError::Device(s),
+    });
+    let bundle = match fetched? {
+        Some(b) => b,
+        None if !record.attests => {
+            log::info("attestation: the device firmware has no ESP-TEE (not attested)");
+            return Ok(());
+        }
+        None => {
+            return Err(ArmError::Device(format!(
+                "attestation: {} (this device attested before)",
+                panicor_proto::app::attest::describe(panicor_proto::app::attest::UNSUPPORTED)
+            )))
+        }
+    };
+    let claims = panicor_link::attest::verify(&bundle, &ik, &nonce).map_err(ArmError::Device)?;
+    let pinned = panicor_link::attest::check(&claims, &record.attest).map_err(ArmError::Device)?;
+    if pinned != record.attest || !record.attests {
+        log::info(&format!(
+            "attestation: firmware digests pinned now (bootloader {}, TEE {} {}, app {} {})",
+            short(&claims.bootloader.digest),
+            claims.tee.version,
+            short(&claims.tee.digest),
+            claims.app.version,
+            short(&claims.app.digest)
+        ));
+        record.attest = pinned;
+        record.attests = true;
+        record.store(&cfg.system.record_dir).map_err(ArmError::Setup)?;
+    } else {
+        log::info(&format!("attestation ok (app {}, TEE {})", claims.app.version, claims.tee.version));
+    }
+    Ok(())
+}
+
+fn short(d: &[u8; 32]) -> String {
+    d[..6].iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// STATUS: device result, configuration echo, then the device state against the record
 /// (PLAN.md C14). An accepted state is written to the record.
 fn check_status(
@@ -750,8 +853,19 @@ fn check_status(
                 )),
                 _ => {}
             }
-            let chain = match record.check(&s, nonce) {
-                Ok(c) => c,
+            let chain = match record.check_with(&s, nonce, cfg.link.power_ups.policy()) {
+                Ok(c) => {
+                    if let Some((last, now)) = c.tolerated {
+                        let w = format!(
+                            "dongle powered up {} time(s) outside this host's sessions (boot count {now} after {last}): \
+                             counted, not refused (link.power_ups = \"any\")",
+                            now - last - 1
+                        );
+                        log::info(&w);
+                        record.log(&cfg.system.record_dir, &w);
+                    }
+                    c.chain
+                }
                 Err(r) => {
                     record.log(&cfg.system.record_dir, &format!("refused: {r}"));
                     return Err(ArmError::Device(r.to_string()));

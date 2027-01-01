@@ -229,6 +229,38 @@ pub fn dma_findings(root: &Path) -> Vec<Finding> {
     out
 }
 
+/// The power button (C37, scan F6): the devices panicord would watch while armed.
+pub fn power_button_finding() -> Finding {
+    let n = crate::powerkey::find().len();
+    if n > 0 {
+        Finding { level: Level::Ok, what: "power button", detail: format!("{n} input device(s) send KEY_POWER: a press while armed triggers") }
+    } else {
+        Finding {
+            level: Level::Warn,
+            what: "power button",
+            detail: "no input device sends KEY_POWER: a press while armed does not trigger, a hold cuts the power with the keys in RAM".into(),
+        }
+    }
+}
+
+/// `link.power_ups` (PLAN.md C47): the optional power-up check, as information.
+pub fn power_ups_finding(p: crate::config::PowerUps) -> Option<Finding> {
+    Some(match p {
+        crate::config::PowerUps::Any => Finding {
+            level: Level::Ok,
+            what: "power-up check",
+            detail: "optional, off: power-ups between sessions are counted and logged, not refused \
+                     (link.power_ups = \"one\" refuses a dongle powered up elsewhere)"
+                .into(),
+        },
+        crate::config::PowerUps::One => Finding {
+            level: Level::Ok,
+            what: "power-up check",
+            detail: "on: a dongle powered up elsewhere in between is refused (triggers)".into(),
+        },
+    })
+}
+
 pub fn hotplug_finding(on: bool) -> Finding {
     if on {
         Finding { level: Level::Ok, what: "hotplug", detail: "a new USB/Thunderbolt/PCI device while armed triggers".into() }

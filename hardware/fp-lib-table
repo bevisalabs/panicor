@@ -1,4 +1,4 @@
 (fp_lib_table
   (version 7)
-  (lib (name "panicor")(type "KiCad")(uri "${KIPRJMOD}/lib/panicor.pretty")(options "")(descr "Footprints from kicad-footprints 10.0.8 (CC-BY-SA 4.0, see lib/LICENSE.md)"))
+  (lib (name "panicor")(type "KiCad")(uri "${KIPRJMOD}/lib/panicor.pretty")(options "")(descr "Footprints from kicad-footprints 10.0.8 and espressif/kicad-libraries (CC-BY-SA 4.0, see lib/LICENSE.md)"))
 )

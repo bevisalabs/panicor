@@ -119,6 +119,18 @@ impl TestPki {
         self.device.store()
     }
 
+    /// The enrolled device with a TEE firmware: answers attestation (PLAN.md C46) with the
+    /// given bootloader, TEE and app digests.
+    pub fn attesting_store(&self, digests: [[u8; 32]; 3]) -> Store {
+        let mut s = self.device.store();
+        let issuer = DeviceIssuer::new(&self.device.ik.pkcs8_der, &self.device.ik.public_raw).unwrap();
+        let (k, c) = issuer.issue_attestation().unwrap();
+        s.attesting = true;
+        s.att = Some((k, c.cert_der.to_vec()));
+        s.att_digests = digests;
+        s
+    }
+
     /// The same die after an NVS erase and re-provisioning (by anyone): same IK, new epoch.
     pub fn reset_store(&self) -> Store {
         let mut s = self.device.store();

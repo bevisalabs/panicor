@@ -29,6 +29,10 @@ esp_err_t epoch_self_issue_identity(void);
 /* New epoch: EK, EK certificate (issued by IK), counters reset. */
 esp_err_t epoch_create(void);
 
+/* The certificate of ESP-TEE's attestation key, issued by IK (PLAN.md C46): from NVS, or
+ * issued now when missing. ESP_ERR_NOT_SUPPORTED without ESP-TEE. */
+esp_err_t epoch_attest_cert(uint8_t *der, size_t cap, size_t *len);
+
 /* TLS identity: certificate chain [EK, IK] and the EK private key. `chain` and `key` must be
  * initialised by the caller. */
 esp_err_t epoch_tls_identity(mbedtls_x509_crt *chain, mbedtls_pk_context *key);

@@ -1,23 +1,35 @@
 #include "update.h"
+#include "update_tee.h"
 
 #include <string.h>
+
+#include "bootslot.h"
+#include "panicor_tee.h"
+#include "pc_version.h"
+#include "secfuse.h"
 
 #include "esp_app_desc.h"
 #include "esp_bootloader_desc.h"
 #include "esp_efuse.h"
 #include "esp_efuse_table.h"
 #include "esp_flash_partitions.h"
+#include "esp_image_format.h"
 #include "spi_flash_mmap.h"
 #include "esp_partition.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "mbedtls/platform_util.h"
 #include "psa/crypto.h"
 #include "sdkconfig.h"
 
 static const char *TAG = "update";
+
+/* A TEE update runs (update_tee.c): begin/write/finish/abort/reboot go there. */
+static bool s_tee;
 
 static struct {
     const esp_partition_t *part;
@@ -27,24 +39,10 @@ static struct {
     uint32_t written;
     uint32_t secure_version; /* bootloader update: the bootloader version */
     bool bootloader;
-    const esp_partition_t *primary; /* bootloader update: the bootloader at offset 0 */
+    const esp_partition_t *primary; /* bootloader update: the primary bootloader (0x2000) */
     uint8_t sha256[32];
     psa_hash_operation_t sha;
 } s;
-
-/* The bootloader region (offset 0 up to the partition table) as a partition. */
-static const esp_partition_t *primary_bootloader(void)
-{
-    const esp_partition_t *p =
-        esp_partition_find_first(ESP_PARTITION_TYPE_BOOTLOADER, ESP_PARTITION_SUBTYPE_BOOTLOADER_PRIMARY, NULL);
-    if (p == NULL &&
-        esp_partition_register_external(NULL, ESP_PRIMARY_BOOTLOADER_OFFSET, ESP_BOOTLOADER_SIZE, "PrimaryBTLDR",
-                                        ESP_PARTITION_TYPE_BOOTLOADER, ESP_PARTITION_SUBTYPE_BOOTLOADER_PRIMARY,
-                                        &p) != ESP_OK) {
-        return NULL;
-    }
-    return p;
-}
 
 /* The version of the bootloader in flash. Not esp_bootloader_get_description(): in an app that
  * returns the app's own compiled-in copy (CONFIG_BOOTLOADER_PROJECT_VER of the app's build),
@@ -52,9 +50,55 @@ static const esp_partition_t *primary_bootloader(void)
 uint32_t update_bootloader_version(void)
 {
     esp_bootloader_desc_t d;
-    return esp_ota_get_bootloader_description(NULL, &d) == ESP_OK && d.magic_byte == ESP_BOOTLOADER_DESC_MAGIC_BYTE
+    if (secfuse_primary_bootable() && esp_ota_get_bootloader_description(NULL, &d) == ESP_OK &&
+        d.magic_byte == ESP_BOOTLOADER_DESC_MAGIC_BYTE) {
+        return d.version;
+    }
+    /* Primary broken or below the anti-rollback eFuse: the ROM runs the recovery bootloader
+     * (PLAN.md C44 self-heal). */
+    const esp_partition_t *rec = secfuse_recovery_active();
+    return rec && esp_ota_get_bootloader_description(rec, &d) == ESP_OK && d.magic_byte == ESP_BOOTLOADER_DESC_MAGIC_BYTE
                ? d.version
                : 0;
+}
+
+/* After a confirmed update the other app slot still holds the previous signed image, which a
+ * flash-level attacker or a forced slot switch could start again: it is erased (PLAN.md C44).
+ * Sector by sector at low priority, so an armed session only sees short flash pauses; no
+ * update starts meanwhile (the slot is also the staging area). */
+#define SCRUB_TASK_PRIORITY 1
+static volatile bool s_scrubbing;
+
+static void scrub_task(void *arg)
+{
+    const esp_partition_t *p = arg;
+    ESP_LOGW(TAG, "erasing the previous image in %s", p->label);
+    esp_err_t err = ESP_OK;
+    for (uint32_t at = 0; at < p->size && err == ESP_OK; at += SPI_FLASH_SEC_SIZE) {
+        err = esp_partition_erase_range(p, at, SPI_FLASH_SEC_SIZE);
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    ESP_LOGW(TAG, "previous image in %s erased: %s", p->label, esp_err_to_name(err));
+    s_scrubbing = false;
+    vTaskDelete(NULL);
+}
+
+/* Erase the other app slot when the running image is confirmed and the other slot holds an
+ * app image. */
+static void scrub_inactive(void)
+{
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    const esp_partition_t *other = esp_ota_get_next_update_partition(NULL);
+    esp_app_desc_t d;
+    if (s_scrubbing || other == NULL || other == run || update_pending() ||
+        esp_ota_get_partition_description(other, &d) != ESP_OK) {
+        return; /* nothing to erase (or not now) */
+    }
+    s_scrubbing = true;
+    if (xTaskCreate(scrub_task, "scrub", 3072, (void *)other, SCRUB_TASK_PRIORITY, NULL) != pdPASS) {
+        s_scrubbing = false;
+        ESP_LOGE(TAG, "no task to erase the previous image");
+    }
 }
 
 static esp_timer_handle_t s_verify_timer;
@@ -74,6 +118,11 @@ static uint32_t min_secure_version(void)
 
 void update_abort(void)
 {
+    if (s_tee) {
+        update_tee_abort();
+        s_tee = false;
+        return;
+    }
     if (s.open) {
         esp_ota_abort(s.h);
     }
@@ -84,6 +133,9 @@ void update_abort(void)
 static uint8_t begin(const pc_update_begin_t *b, bool bootloader)
 {
     update_abort();
+    if (s_scrubbing) {
+        return PC_UPDATE_NOT_NOW; /* the slot is being erased */
+    }
     const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
     if (part == NULL) {
         return PC_UPDATE_NO_SLOT;
@@ -95,10 +147,16 @@ static uint8_t begin(const pc_update_begin_t *b, bool bootloader)
         if (update_pending()) {
             return PC_UPDATE_NOT_NOW;
         }
-        primary = primary_bootloader();
+        primary = bootslot_primary();
         if (primary == NULL) {
             return PC_UPDATE_NO_SLOT;
         }
+#if CONFIG_SECURE_ENABLE_TEE
+        /* only the TEE writes the primary, from the recovery slot (PLAN.md C46 step 6b) */
+        if (secfuse_recovery_active() == NULL) {
+            return PC_UPDATE_NO_SLOT;
+        }
+#endif
         if (b->size == 0 || b->size > primary->size) {
             return PC_UPDATE_TOO_LARGE;
         }
@@ -155,27 +213,22 @@ uint8_t update_begin_bootloader(const pc_update_begin_t *b)
     return begin(b, true);
 }
 
-/* SHA-256 over the first `len` bytes of `p` (decrypted reads with flash encryption). */
-static bool region_matches(const esp_partition_t *p, uint32_t len, const uint8_t want[32])
+uint8_t update_begin_tee(const pc_update_begin_t *b)
 {
-    static uint8_t buf[512];
-    uint8_t got[32];
-    size_t glen = 0;
-    psa_hash_operation_t c = PSA_HASH_OPERATION_INIT;
-    bool ok = psa_hash_setup(&c, PSA_ALG_SHA_256) == PSA_SUCCESS;
-    for (uint32_t at = 0; ok && at < len; at += sizeof(buf)) {
-        uint32_t n = len - at < sizeof(buf) ? len - at : sizeof(buf);
-        ok = esp_partition_read(p, at, buf, n) == ESP_OK && psa_hash_update(&c, buf, n) == PSA_SUCCESS;
+    update_abort();
+    if (s_scrubbing || update_pending()) {
+        return PC_UPDATE_NOT_NOW; /* one change at a time: the running app must be confirmed */
     }
-    ok = ok && psa_hash_finish(&c, got, sizeof(got), &glen) == PSA_SUCCESS && memcmp(got, want, 32) == 0;
-    psa_hash_abort(&c);
-    return ok;
+    uint8_t st = update_tee_begin(b);
+    s_tee = st == PC_UPDATE_OK;
+    return st;
 }
 
-/* The checked bootloader in the staging slot goes over offset 0. A power loss during the
- * copy (about half a second) leaves no bootable bootloader: the H2 has no recovery
- * bootloader in ROM (PLAN.md C30c, risk accepted). Read back and copied a second time once if
- * the read-back differs. */
+/* The checked bootloader in the staging slot goes over the bootloader. With a recovery
+ * bootloader the ROM uses (C5, PLAN.md C41 c) it is written there first, then over the
+ * primary one, each read back: a power loss during either copy leaves one valid bootloader.
+ * Without one a power loss during the copy (about half a second) leaves none
+ * (PLAN.md C30c, risk accepted). */
 static uint8_t install_bootloader(void)
 {
     esp_bootloader_desc_t desc;
@@ -184,20 +237,44 @@ static uint8_t install_bootloader(void)
         ESP_LOGW(TAG, "bootloader rejected: version does not match UPDATE_BEGIN_BOOTLOADER");
         return PC_UPDATE_IMAGE_REJECTED;
     }
-    uint32_t len = (s.size + SPI_FLASH_SEC_SIZE - 1) / SPI_FLASH_SEC_SIZE * SPI_FLASH_SEC_SIZE;
-    for (int attempt = 0; attempt < 2; attempt++) {
-        ESP_LOGW(TAG, "writing the bootloader (version %lu): keep the power on", (unsigned long)desc.version);
-        if (esp_partition_copy(s.primary, 0, s.part, 0, len) == ESP_OK && region_matches(s.primary, s.size, s.sha256)) {
-            ESP_LOGW(TAG, "bootloader %lu installed", (unsigned long)desc.version);
-            return PC_UPDATE_OK;
-        }
-        ESP_LOGE(TAG, "bootloader copy failed or differs, attempt %d", attempt + 1);
+    if (!secfuse_bootloader_allowed(desc.secure_version)) {
+        /* below the bootloader anti-rollback eFuse: the ROM would not boot it */
+        ESP_LOGW(TAG, "bootloader rejected: anti-rollback version %u below the eFuse", desc.secure_version);
+        return PC_UPDATE_OLDER_VERSION;
     }
-    return PC_UPDATE_FLASH_ERROR;
+    const esp_partition_t *rec = secfuse_recovery_active();
+    if (rec != NULL) {
+        ESP_LOGW(TAG, "writing the recovery bootloader (version %lu)", (unsigned long)desc.version);
+        if (!bootslot_copy(rec, s.part, s.size, s.sha256)) {
+            return PC_UPDATE_FLASH_ERROR; /* the primary bootloader is untouched */
+        }
+    }
+    ESP_LOGW(TAG, "writing the bootloader (version %lu): keep the power on", (unsigned long)desc.version);
+#if CONFIG_SECURE_ENABLE_TEE
+    /* The TEE checks the recovery copy again (signature, versions) and copies it over the
+     * primary (PLAN.md C46 step 6b); the app cannot write there. */
+    esp_err_t err = panicor_tee_bootloader_promote();
+    uint8_t got[32];
+    if (err != ESP_OK || !bootslot_hash(s.primary, s.size, got) || memcmp(got, s.sha256, sizeof(got)) != 0) {
+        ESP_LOGE(TAG, "the TEE did not install the bootloader: %s", esp_err_to_name(err));
+        return err == ESP_ERR_IMAGE_INVALID ? PC_UPDATE_IMAGE_REJECTED
+               : err == ESP_ERR_INVALID_VERSION ? PC_UPDATE_OLDER_VERSION
+                                                : PC_UPDATE_FLASH_ERROR;
+    }
+#else
+    if (!bootslot_copy(s.primary, s.part, s.size, s.sha256)) {
+        return PC_UPDATE_FLASH_ERROR;
+    }
+#endif
+    ESP_LOGW(TAG, "bootloader %lu installed%s", (unsigned long)desc.version, rec ? " (recovery copy too)" : "");
+    return PC_UPDATE_OK;
 }
 
 uint8_t update_write(uint32_t offset, const uint8_t *data, size_t len)
 {
+    if (s_tee) {
+        return update_tee_write(offset, data, len);
+    }
     if (!s.open) {
         return PC_UPDATE_NOT_NOW;
     }
@@ -213,11 +290,17 @@ uint8_t update_write(uint32_t offset, const uint8_t *data, size_t len)
 
 uint32_t update_written(void)
 {
+    if (s_tee) {
+        return update_tee_written();
+    }
     return s.written;
 }
 
 uint8_t update_finish(void)
 {
+    if (s_tee) {
+        return update_tee_finish();
+    }
     if (!s.open) {
         return PC_UPDATE_NOT_NOW;
     }
@@ -250,6 +333,15 @@ uint8_t update_finish(void)
         update_abort();
         return PC_UPDATE_IMAGE_REJECTED;
     }
+    /* No downgrade (PLAN.md C44): the build number must not be smaller than the running one. */
+    uint32_t running = pc_fw_build(esp_app_get_description()->version, sizeof(desc.version));
+    uint32_t next = pc_fw_build(desc.version, sizeof(desc.version));
+    if (!pc_fw_update_allowed(running, next)) {
+        ESP_LOGW(TAG, "image rejected: build %lu is older than the running build %lu", (unsigned long)next,
+                 (unsigned long)running);
+        update_abort();
+        return PC_UPDATE_OLDER_VERSION;
+    }
     if (esp_ota_set_boot_partition(s.part) != ESP_OK) {
         update_abort();
         return PC_UPDATE_FLASH_ERROR;
@@ -260,6 +352,9 @@ uint8_t update_finish(void)
 
 void update_reboot(void)
 {
+    if (s_tee) {
+        update_tee_reboot();
+    }
     esp_restart();
 }
 
@@ -287,6 +382,7 @@ void update_boot_check(bool self_check_ok)
     esp_ota_img_states_t st;
     if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) != ESP_OK ||
         st != ESP_OTA_IMG_PENDING_VERIFY) {
+        scrub_inactive(); /* confirmed earlier: no previous image may stay */
         return;
     }
     if (!self_check_ok) {
@@ -321,6 +417,9 @@ void update_session_ok(void)
     /* With BOOTLOADER_APP_ANTI_ROLLBACK this also burns the secure version eFuse. */
     esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
     ESP_LOGW(TAG, "updated image confirmed: %s", esp_err_to_name(err));
+    if (err == ESP_OK) {
+        scrub_inactive();
+    }
 }
 
 void update_fill_state(pc_update_state_t *s)

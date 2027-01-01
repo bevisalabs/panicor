@@ -1,0 +1,6 @@
+# Development builds for chip revision v1.2+ (PLAN.md C45): the same minimum revision as the
+# release, so the revision-dependent ESP-IDF code (ROM patches, memory-barrier workaround) is
+# the release's. Applied last:
+#   PANICOR_EXTRA_DEFAULTS=sdkconfig.defaults.rev12 tools/secure.sh build dev
+# The bootloader refuses to start on an older chip (both current devkits are v1.0).
+CONFIG_ESP32C5_REV_MIN_102=y

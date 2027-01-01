@@ -7,11 +7,11 @@ CC      ?= cc
 CFLAGS  ?= -O1 -g
 CFLAGS  += -std=c11 -Wall -Wextra -Werror -Wshadow -Wconversion -Wno-sign-conversion \
            -fsanitize=address,undefined -fno-sanitize-recover=all \
-           -I$(CORE)/include -I$(BNO)/include \
+           -I$(CORE)/include -I$(BNO)/include -I../../panicor_tee/include \
            -DVECTORS_PATH=\"$(abspath $(ROOT)/docs/test-vectors/vectors.txt)\"
 LDLIBS  += -lm
 
-SRCS := test_core.c $(CORE)/src/pc_link.c $(CORE)/src/pc_app.c $(CORE)/src/pc_detect.c $(CORE)/src/pc_mesh.c $(CORE)/src/pc_security.c \
+SRCS := test_core.c $(CORE)/src/pc_link.c $(CORE)/src/pc_app.c $(CORE)/src/pc_detect.c $(CORE)/src/pc_mesh.c $(CORE)/src/pc_security.c $(CORE)/src/pc_harden.c $(CORE)/src/pc_version.c ../../panicor_tee/pc_tbs.c \
         $(BNO)/src/bno08x_proto.c
 
 BNO_SRCS := test_bno.c $(BNO)/src/bno08x_core.c $(BNO)/src/bno08x_proto.c
@@ -35,7 +35,7 @@ $(OUT)/test_bno: $(BNO_SRCS) $(BNO)/include/bno08x_core.h $(BNO)/include/bno08x_
 	mkdir -p $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(BNO_SRCS) $(LDLIBS)
 
-$(OUT)/test_core: $(SRCS) $(wildcard $(CORE)/include/*.h) $(BNO)/include/bno08x_proto.h
+$(OUT)/test_core: $(SRCS) tbs_vectors.h $(wildcard $(CORE)/include/*.h) $(BNO)/include/bno08x_proto.h
 	mkdir -p $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(SRCS) $(LDLIBS)
 

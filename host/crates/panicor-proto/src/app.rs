@@ -16,10 +16,42 @@ pub const TYPE_UPDATE_STATE: u8 = 0x05;
 pub const TYPE_UPDATE_QUERY: u8 = 0x15;
 pub const TYPE_UPDATE_CONFIRM: u8 = 0x16;
 pub const TYPE_UPDATE_BEGIN_BOOTLOADER: u8 = 0x17;
+/// Update mode extension (PLAN.md C46): like UPDATE_BEGIN, a TEE image follows.
+pub const TYPE_UPDATE_BEGIN_TEE: u8 = 0x19;
 /// Device -> host, sessions only (protocol v8, PLAN.md C31): one log line of the device.
 pub const TYPE_LOG: u8 = 0x06;
 pub const LOG_TEXT: usize = 128;
 pub const LOG_LEN: usize = 8 + LOG_TEXT;
+
+/// Attestation (protocol v12, PLAN.md C46): the host fetches the bundle
+/// `u16 cert_len ‖ attestation certificate (DER) ‖ ESP-TEE token (JSON)` in chunks.
+pub mod attest {
+    /// Host -> device: nonce 32, offset u16, reserved u16.
+    pub const TYPE_REQUEST: u8 = 0x18;
+    /// Device -> host: status u8, len u8, total u16, offset u16, reserved u16, data 200.
+    pub const TYPE_DATA: u8 = 0x07;
+    pub const NONCE_LEN: usize = 32;
+    pub const REQUEST_LEN: usize = 36;
+    pub const CHUNK: usize = 200;
+    pub const DATA_LEN: usize = 8 + CHUNK;
+    /// Largest bundle the device produces.
+    pub const MAX: usize = 4096;
+
+    pub const OK: u8 = 0;
+    pub const UNSUPPORTED: u8 = 1;
+    pub const FAILED: u8 = 2;
+    pub const BAD_OFFSET: u8 = 3;
+
+    pub fn describe(status: u8) -> &'static str {
+        match status {
+            OK => "ok",
+            UNSUPPORTED => "attestation not supported (firmware without ESP-TEE)",
+            FAILED => "the device could not produce the attestation",
+            BAD_OFFSET => "offset beyond the attestation data",
+            _ => "unknown status",
+        }
+    }
+}
 
 /// Firmware update over an authenticated session (docs/protocol.md, PLAN.md C29).
 pub mod update {
@@ -59,7 +91,7 @@ pub mod update {
             OK => "ok",
             NOT_NOW => "not allowed now",
             TOO_LARGE => "image too large for the update slot",
-            OLDER_VERSION => "older security version than the device runs (anti-rollback)",
+            OLDER_VERSION => "older security version or firmware build than the device runs (anti-rollback)",
             TAMPERED => "device is tampered",
             BAD_OFFSET => "wrong offset or length",
             HASH_MISMATCH => "SHA-256 mismatch",
@@ -472,6 +504,9 @@ pub enum Message {
     /// Update mode, host -> device: a bootloader follows (C30c); `version` is the bootloader
     /// version, never below the running one.
     UpdateBeginBootloader { size: u32, version: u32, sha256: [u8; 32] },
+    /// Update mode, host -> device: a TEE image follows (C46); `secure_version` never below
+    /// the running TEE's.
+    UpdateBeginTee { size: u32, secure_version: u32, sha256: [u8; 32] },
     /// Update mode, host -> device: send UPDATE_STATE.
     UpdateQuery,
     /// Update mode, host -> device: keep the running (pending) image.
@@ -480,6 +515,10 @@ pub enum Message {
     UpdateState(UpdateState),
     /// Session, device -> host: a log line (PLAN.md C31).
     Log(DeviceLog),
+    /// Session, host -> device: the attestation bundle for `nonce`, from `offset` (C46).
+    AttestRequest { nonce: [u8; attest::NONCE_LEN], offset: u16 },
+    /// Session, device -> host: `data` (0..=attest::CHUNK bytes) of a `total`-byte bundle.
+    AttestData { status: u8, total: u16, offset: u16, data: Vec<u8> },
 }
 
 /// LOG: one line of the device's log, as the device wrote it.
@@ -598,6 +637,13 @@ impl Message {
                 b.extend_from_slice(sha256);
                 (TYPE_UPDATE_BEGIN_BOOTLOADER, b)
             }
+            Self::UpdateBeginTee { size, secure_version, sha256 } => {
+                let mut b = Vec::with_capacity(update::BEGIN_LEN);
+                b.extend_from_slice(&size.to_le_bytes());
+                b.extend_from_slice(&secure_version.to_le_bytes());
+                b.extend_from_slice(sha256);
+                (TYPE_UPDATE_BEGIN_TEE, b)
+            }
             Self::UpdateQuery => (TYPE_UPDATE_QUERY, vec![0u8; update::QUERY_LEN]),
             Self::UpdateConfirm => (TYPE_UPDATE_CONFIRM, vec![0u8; update::CONFIRM_LEN]),
             Self::UpdateState(s) => (TYPE_UPDATE_STATE, s.encode().to_vec()),
@@ -611,6 +657,22 @@ impl Message {
                 b[7] = n as u8;
                 b[8..8 + n].copy_from_slice(&t[..n]);
                 (TYPE_LOG, b)
+            }
+            Self::AttestRequest { nonce, offset } => {
+                let mut b = vec![0u8; attest::REQUEST_LEN];
+                b[..attest::NONCE_LEN].copy_from_slice(nonce);
+                b[32..34].copy_from_slice(&offset.to_le_bytes());
+                (attest::TYPE_REQUEST, b)
+            }
+            Self::AttestData { status, total, offset, data } => {
+                let n = data.len().min(attest::CHUNK);
+                let mut b = vec![0u8; attest::DATA_LEN];
+                b[0] = *status;
+                b[1] = n as u8;
+                b[2..4].copy_from_slice(&total.to_le_bytes());
+                b[4..6].copy_from_slice(&offset.to_le_bytes());
+                b[8..8 + n].copy_from_slice(&data[..n]);
+                (attest::TYPE_DATA, b)
             }
             Self::UpdateAck { stage, status, offset } => {
                 let mut b = vec![*stage, *status, 0, 0];
@@ -640,7 +702,7 @@ fn expected_len(t: u8) -> Result<usize, ProtoError> {
         TYPE_CONFIG => Ok(Config::LEN),
         TYPE_CHALLENGE => Ok(32),
         TYPE_RESPONSE => Ok(RESPONSE_LEN),
-        TYPE_UPDATE_BEGIN | TYPE_UPDATE_BEGIN_BOOTLOADER => Ok(update::BEGIN_LEN),
+        TYPE_UPDATE_BEGIN | TYPE_UPDATE_BEGIN_BOOTLOADER | TYPE_UPDATE_BEGIN_TEE => Ok(update::BEGIN_LEN),
         TYPE_UPDATE_DATA => Ok(update::DATA_LEN),
         TYPE_UPDATE_END => Ok(update::END_LEN),
         TYPE_UPDATE_ACK => Ok(update::ACK_LEN),
@@ -648,6 +710,8 @@ fn expected_len(t: u8) -> Result<usize, ProtoError> {
         TYPE_UPDATE_CONFIRM => Ok(update::CONFIRM_LEN),
         TYPE_UPDATE_STATE => Ok(update::STATE_LEN),
         TYPE_LOG => Ok(LOG_LEN),
+        attest::TYPE_REQUEST => Ok(attest::REQUEST_LEN),
+        attest::TYPE_DATA => Ok(attest::DATA_LEN),
         other => Err(ProtoError::UnknownType(other)),
     }
 }
@@ -728,6 +792,11 @@ impl MessageDecoder {
                 version: u32::from_le_bytes(body[4..8].try_into().expect("4")),
                 sha256: body[8..40].try_into().expect("32"),
             },
+            TYPE_UPDATE_BEGIN_TEE => Message::UpdateBeginTee {
+                size: u32::from_le_bytes(body[0..4].try_into().expect("4")),
+                secure_version: u32::from_le_bytes(body[4..8].try_into().expect("4")),
+                sha256: body[8..40].try_into().expect("32"),
+            },
             TYPE_UPDATE_QUERY | TYPE_UPDATE_CONFIRM => {
                 if body.iter().any(|&b| b != 0) {
                     return Err(ProtoError::BadValue("UPDATE_QUERY/CONFIRM reserved"));
@@ -747,6 +816,27 @@ impl MessageDecoder {
                     // the device's own text: shown, never interpreted; invalid UTF-8 replaced
                     text: String::from_utf8_lossy(&body[8..8 + n]).chars().filter(|c| !c.is_control()).collect(),
                 })
+            }
+            attest::TYPE_REQUEST => {
+                if body[34..36] != [0, 0] {
+                    return Err(ProtoError::BadValue("ATTEST_REQUEST reserved"));
+                }
+                Message::AttestRequest {
+                    nonce: body[..attest::NONCE_LEN].try_into().expect("32"),
+                    offset: u16::from_le_bytes([body[32], body[33]]),
+                }
+            }
+            attest::TYPE_DATA => {
+                let n = body[1] as usize;
+                if n > attest::CHUNK || body[6..8] != [0, 0] || body[8 + n..].iter().any(|&b| b != 0) {
+                    return Err(ProtoError::BadValue("ATTEST_DATA length or padding"));
+                }
+                Message::AttestData {
+                    status: body[0],
+                    total: u16::from_le_bytes([body[2], body[3]]),
+                    offset: u16::from_le_bytes([body[4], body[5]]),
+                    data: body[8..8 + n].to_vec(),
+                }
             }
             TYPE_UPDATE_ACK => {
                 if body[2..4] != [0, 0] {

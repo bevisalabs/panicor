@@ -4,10 +4,9 @@
  * PANICOR_SIM_EFUSE_KEY (a file path): eFuse ECDSA semantics. The key lives in that file
  * (standing in for the read-protected eFuse block), so it survives an NVS erase; INFO
  * reports the eFuse backend, GENKEY needs the burn confirmation and never replaces an
- * existing key, and - like the ESP32-H2 - the public key is known only from NVS: after an NVS
- * erase GENKEY reports "public key unknown" until the host hands it back (SET_PUBKEY, checked
- * with a signature). The ECDSA peripheral itself is not emulated: signing is done in software
- * with PSA. */
+ * existing key, and - like the ESP32-C5 - the public key is read from the key itself, so an
+ * NVS erase loses nothing. The ECDSA peripheral itself is not emulated: signing is done in
+ * software with PSA. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -112,7 +111,7 @@ static esp_err_t derive_public(uint8_t pub[KS_PUBKEY_LEN])
     return st == PSA_SUCCESS && n == KS_PUBKEY_LEN ? ESP_OK : ESP_FAIL;
 }
 
-esp_err_t ks_sign_hash(const uint8_t hash[32], uint8_t sig[PC_P256_SIG_LEN])
+static esp_err_t sign_hash(const uint8_t hash[32], uint8_t sig[PC_P256_SIG_LEN])
 {
     mbedtls_svc_key_id_t id = MBEDTLS_SVC_KEY_ID_INIT;
     ESP_RETURN_ON_ERROR(load(&id), TAG, "no key");
@@ -122,30 +121,19 @@ esp_err_t ks_sign_hash(const uint8_t hash[32], uint8_t sig[PC_P256_SIG_LEN])
     return st == PSA_SUCCESS && n == PC_P256_SIG_LEN ? ESP_OK : ESP_FAIL;
 }
 
-esp_err_t ks_public_key(uint8_t pub[KS_PUBKEY_LEN])
+esp_err_t ks_certify(const uint8_t *tbs, size_t len, uint8_t sig[PC_P256_SIG_LEN])
 {
-    if (!efuse_file()) {
-        return derive_public(pub);
-    }
-    if (!ks_has_key()) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    return store_get_pubkey(pub) == ESP_OK ? ESP_OK : ESP_ERR_NOT_FOUND; /* as on the H2 */
+    uint8_t hash[32];
+    ESP_RETURN_ON_ERROR(pc_sha256(tbs, len, hash), TAG, "hash");
+    return sign_hash(hash, sig);
 }
 
-esp_err_t ks_adopt_public_key(const uint8_t pub[KS_PUBKEY_LEN])
+esp_err_t ks_public_key(uint8_t pub[KS_PUBKEY_LEN])
 {
-    if (!efuse_file() || !ks_has_key()) {
+    if (efuse_file() && !ks_has_key()) {
         return ESP_ERR_INVALID_STATE;
     }
-    uint8_t c[32], hash[32], sig[PC_P256_SIG_LEN];
-    if (rng_fill(c, sizeof(c)) != ESP_OK || pc_sha256(c, sizeof(c), hash) != ESP_OK || ks_sign_hash(hash, sig) != ESP_OK ||
-        pc_p256_verify(pub, hash, sig) != ESP_OK) {
-        ESP_LOGW(TAG, "offered public key does not belong to the key: refused");
-        return ESP_ERR_INVALID_ARG;
-    }
-    ESP_LOGW(TAG, "public key adopted after a signature check");
-    return store_set_pubkey(pub);
+    return derive_public(pub);
 }
 
 esp_err_t ks_generate(uint8_t pub[KS_PUBKEY_LEN])
@@ -167,6 +155,5 @@ esp_err_t ks_generate(uint8_t pub[KS_PUBKEY_LEN])
     psa_reset_key_attributes(&a);
     mbedtls_platform_zeroize(d, sizeof(d));
     ESP_RETURN_ON_ERROR(err, TAG, "generate/store key");
-    ESP_RETURN_ON_ERROR(derive_public(pub), TAG, "public key");
-    return efuse_file() ? store_set_pubkey(pub) : ESP_OK;
+    return derive_public(pub);
 }

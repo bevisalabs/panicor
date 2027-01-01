@@ -11,7 +11,13 @@
 #include "mbedtls/platform_util.h"
 #include "pcrypto.h"
 #include "rng.h"
+#include "sdkconfig.h"
 #include "store.h"
+#if CONFIG_SECURE_ENABLE_TEE
+#include "esp_tee_sec_storage.h"
+#include "panicor_tee.h"
+#include "psa_crypto_driver_esp_ecdsa.h"
+#endif
 
 static const char *TAG = "epoch";
 
@@ -35,24 +41,50 @@ static void id16(const uint8_t id[32], char out[17])
     }
 }
 
-/* The IK public key as a public-only pk context (the eFuse key cannot export it itself). */
-static int ik_public(mbedtls_pk_context *pk)
+/* A P-256 public key (65-byte point) as a public-only pk context. */
+static int public_pk(const uint8_t pub[KS_PUBKEY_LEN], mbedtls_pk_context *pk)
 {
-    uint8_t pub[KS_PUBKEY_LEN];
-    if (ks_public_key(pub) != ESP_OK) {
-        return -1;
-    }
     psa_key_attributes_t a = PSA_KEY_ATTRIBUTES_INIT;
     psa_set_key_type(&a, PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1));
     psa_set_key_bits(&a, 256);
     psa_set_key_usage_flags(&a, PSA_KEY_USAGE_VERIFY_HASH | PSA_KEY_USAGE_EXPORT);
     psa_set_key_algorithm(&a, PSA_ALG_ECDSA(PSA_ALG_SHA_256));
     mbedtls_svc_key_id_t id = MBEDTLS_SVC_KEY_ID_INIT;
-    int r = psa_import_key(&a, pub, sizeof(pub), &id) == PSA_SUCCESS ? mbedtls_pk_copy_public_from_psa(id, pk) : -1;
+    int r = psa_import_key(&a, pub, KS_PUBKEY_LEN, &id) == PSA_SUCCESS ? mbedtls_pk_copy_public_from_psa(id, pk) : -1;
     psa_destroy_key(id);
     psa_reset_key_attributes(&a);
     return r;
 }
+
+/* The IK public key as a public-only pk context (the eFuse key cannot export it itself). */
+static int ik_public(mbedtls_pk_context *pk)
+{
+    uint8_t pub[KS_PUBKEY_LEN];
+    return ks_public_key(pub) == ESP_OK ? public_pk(pub, pk) : -1;
+}
+
+#if CONFIG_SECURE_ENABLE_TEE
+/* The epoch key in the TEE's secure storage (PLAN.md C46): the app never sees its private
+ * part; TLS signs through the TEE, and only this key (or IK) gets an IK certificate. */
+static const esp_tee_sec_storage_key_cfg_t EK_CFG = {.id = PANICOR_TEE_EK_ID,
+                                                     .type = ESP_SEC_STG_KEY_ECDSA_SECP256R1};
+
+/* A new EK in the TEE (the previous one is deleted) as a public-only pk context. */
+static esp_err_t ek_new(mbedtls_pk_context *pk)
+{
+    esp_tee_sec_storage_clear_key(EK_CFG.id); /* may not exist */
+    esp_tee_sec_storage_ecdsa_pubkey_t p;
+    ESP_RETURN_ON_ERROR(esp_tee_sec_storage_gen_key(&EK_CFG), TAG, "TEE: epoch key");
+    ESP_RETURN_ON_ERROR(esp_tee_sec_storage_ecdsa_get_pubkey(&EK_CFG, &p), TAG, "TEE: epoch public key");
+    uint8_t pub[KS_PUBKEY_LEN] = {0x04};
+    memcpy(pub + 1, p.pub_x, 32);
+    memcpy(pub + 33, p.pub_y, 32);
+    return public_pk(pub, pk) == 0 ? ESP_OK : ESP_FAIL;
+}
+
+/* The PSA key of the current TLS identity (an opaque reference to the TEE key). */
+static mbedtls_svc_key_id_t s_ek_tls = MBEDTLS_SVC_KEY_ID_INIT;
+#endif
 
 static int random_serial(mbedtls_x509write_cert *crt)
 {
@@ -107,10 +139,10 @@ static size_t der_len(uint8_t *p, size_t n)
  *
  * mbedTLS writes the certificate with a throwaway issuer key; its TBSCertificate and
  * signatureAlgorithm (ecdsa-with-SHA256, the same for every P-256 issuer) are kept, and
- * the signature is replaced by IK's over SHA-256(TBSCertificate). The eFuse key on the H2 can
- * be used through PSA only for signing (no public key export), which mbedTLS's pk layer
- * needs for an issuer key. The result is checked against IK's public key before it is
- * stored. */
+ * the signature is replaced by IK's over SHA-256(TBSCertificate). Written for the ESP32-H2,
+ * whose eFuse key had no public key export (mbedTLS's pk layer needs one for an issuer key);
+ * the C5 has it, so mbedtls_pk_wrap_psa would now work too (TODO.md). The result is checked
+ * against IK's public key before it is stored. */
 static esp_err_t issue(mbedtls_x509write_cert *crt, store_blob_t blob)
 {
     static uint8_t buf[CERT_BUF], out[CERT_BUF];
@@ -150,7 +182,7 @@ static esp_err_t issue(mbedtls_x509write_cert *crt, store_blob_t blob)
 
     uint8_t hash[32], raw[PC_P256_SIG_LEN], der[PC_P256_DER_MAX], pub[KS_PUBKEY_LEN];
     size_t der_n;
-    if (pc_sha256(tbs, tbs_len, hash) != ESP_OK || ks_sign_hash(hash, raw) != ESP_OK ||
+    if (pc_sha256(tbs, tbs_len, hash) != ESP_OK || ks_certify(tbs, tbs_len, raw) != ESP_OK ||
         (der_n = pc_p256_sig_to_der(raw, der, sizeof(der))) == 0 || ks_public_key(pub) != ESP_OK ||
         pc_p256_verify(pub, hash, raw) != ESP_OK) {
         ESP_LOGE(TAG, "signing the certificate with IK failed");
@@ -286,10 +318,17 @@ esp_err_t epoch_create(void)
     pc_p256_attributes(&a, true);
     mbedtls_svc_key_id_t ek_id = MBEDTLS_SVC_KEY_ID_INIT;
 
+#if CONFIG_SECURE_ENABLE_TEE
+    if (ek_new(&ek) != ESP_OK) {
+        ESP_LOGE(TAG, "epoch key generation in the TEE failed");
+        goto out;
+    }
+#else
     if (psa_generate_key(&a, &ek_id) != PSA_SUCCESS || mbedtls_pk_wrap_psa(&ek, ek_id) != 0) {
         ESP_LOGE(TAG, "epoch key generation failed");
         goto out;
     }
+#endif
     if (common(&crt, ek_dn, ik_dn) != ESP_OK) {
         goto out;
     }
@@ -319,6 +358,15 @@ esp_err_t epoch_create(void)
         mbedtls_x509write_crt_set_subject_alternative_name(&crt, &san) != 0) {
         goto out;
     }
+#if CONFIG_SECURE_ENABLE_TEE
+    /* The key is in the TEE already; no software copy may remain from a build without it.
+     * The attestation certificate belongs to the epoch: issued again on first use. */
+    store_erase_blob(STORE_EK_KEY);
+    store_erase_blob(STORE_ATT_CERT);
+    if (issue(&crt, STORE_EK_CERT) != ESP_OK || store_reset_counters() != ESP_OK) {
+        goto out;
+    }
+#else
     int n = mbedtls_pk_write_key_der(&ek, key_der, sizeof(key_der));
     if (n <= 0) {
         goto out;
@@ -328,6 +376,7 @@ esp_err_t epoch_create(void)
         issue(&crt, STORE_EK_CERT) != ESP_OK || store_reset_counters() != ESP_OK) {
         goto out;
     }
+#endif
     ESP_LOGI(TAG, "new epoch: %s", ek_dn);
     err = ESP_OK;
 out:
@@ -337,6 +386,61 @@ out:
     psa_destroy_key(ek_id);
     psa_reset_key_attributes(&a);
     return err;
+}
+
+#if CONFIG_SECURE_ENABLE_TEE
+/* "O=panicor, CN=panicor attestation <id16>", issued by IK: binds ESP-TEE's attestation key
+ * (TEE-only) to the device; the TEE certifies it only for that key. */
+static esp_err_t issue_attest_cert(void)
+{
+    char ik_dn[64], ek_dn[64], dns[48], att_dn[64];
+    names(ik_dn, ek_dn, dns);
+    uint8_t id[32] = {0};
+    char label[17];
+    epoch_identity(id);
+    id16(id, label);
+    snprintf(att_dn, sizeof(att_dn), "O=panicor,CN=panicor attestation %s", label);
+    uint8_t pub[KS_PUBKEY_LEN];
+    ESP_RETURN_ON_ERROR(panicor_tee_att_pubkey(pub), TAG, "TEE: attestation key");
+    mbedtls_x509write_cert crt;
+    mbedtls_x509write_crt_init(&crt);
+    mbedtls_pk_context pk;
+    mbedtls_pk_init(&pk);
+    esp_err_t err = ESP_FAIL;
+    if (public_pk(pub, &pk) != 0 || common(&crt, att_dn, ik_dn) != ESP_OK) {
+        goto out;
+    }
+    mbedtls_x509write_crt_set_subject_key(&crt, &pk);
+    if (set_akid_from_ik(&crt) < 0 || mbedtls_x509write_crt_set_subject_key_identifier(&crt) != 0 ||
+        mbedtls_x509write_crt_set_basic_constraints(&crt, 0, -1) != 0 ||
+        mbedtls_x509write_crt_set_key_usage(&crt, MBEDTLS_X509_KU_DIGITAL_SIGNATURE) != 0) {
+        goto out;
+    }
+    err = issue(&crt, STORE_ATT_CERT);
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "attestation certificate issued: %s", att_dn);
+    }
+out:
+    mbedtls_x509write_crt_free(&crt);
+    mbedtls_pk_free(&pk);
+    return err;
+}
+#endif
+
+esp_err_t epoch_attest_cert(uint8_t *der, size_t cap, size_t *len)
+{
+#if CONFIG_SECURE_ENABLE_TEE
+    if (store_get_blob(STORE_ATT_CERT, der, cap, len) == ESP_OK) {
+        return ESP_OK;
+    }
+    ESP_RETURN_ON_ERROR(issue_attest_cert(), TAG, "attestation certificate");
+    return store_get_blob(STORE_ATT_CERT, der, cap, len);
+#else
+    (void)der;
+    (void)cap;
+    (void)len;
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
 }
 
 static int accept_name_constraints(void *ctx, mbedtls_x509_crt const *crt, mbedtls_x509_buf const *oid,
@@ -364,10 +468,26 @@ esp_err_t epoch_tls_identity(mbedtls_x509_crt *chain, mbedtls_pk_context *key)
         store_get_blob(STORE_CERT, der, sizeof(der), &len) != ESP_OK || epoch_parse_cert(chain, der, len) != 0) {
         return ESP_FAIL;
     }
+#if CONFIG_SECURE_ENABLE_TEE
+    /* An opaque PSA key that names the TEE key; the previous session's reference goes. */
+    psa_destroy_key(s_ek_tls);
+    s_ek_tls = MBEDTLS_SVC_KEY_ID_INIT;
+    esp_ecdsa_opaque_key_t ref = {.curve = ESP_ECDSA_CURVE_SECP256R1, .tee_key_id = PANICOR_TEE_EK_ID};
+    psa_key_attributes_t a = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&a, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1));
+    psa_set_key_bits(&a, 256);
+    psa_set_key_usage_flags(&a, PSA_KEY_USAGE_SIGN_HASH);
+    psa_set_key_algorithm(&a, PSA_ALG_ECDSA(PSA_ALG_SHA_256));
+    psa_set_key_lifetime(&a, PSA_KEY_LIFETIME_ESP_ECDSA_VOLATILE);
+    psa_status_t st = psa_import_key(&a, (const uint8_t *)&ref, sizeof(ref), &s_ek_tls);
+    psa_reset_key_attributes(&a);
+    return st == PSA_SUCCESS && mbedtls_pk_wrap_psa(key, s_ek_tls) == 0 ? ESP_OK : ESP_FAIL;
+#else
     if (store_get_blob(STORE_EK_KEY, der, sizeof(der), &len) != ESP_OK) {
         return ESP_FAIL;
     }
     int r = mbedtls_pk_parse_key(key, der, len, NULL, 0);
     mbedtls_platform_zeroize(der, sizeof(der));
     return r == 0 ? ESP_OK : ESP_FAIL;
+#endif
 }

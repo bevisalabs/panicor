@@ -26,7 +26,7 @@ esp_err_t store_init(void)
 
 static const char *blob_key(store_blob_t which)
 {
-    static const char *const keys[] = {"cert", "ca", "ekcert", "ekkey"};
+    static const char *const keys[] = {"cert", "ca", "ekcert", "ekkey", "attcert", "sensid"};
     return keys[which];
 }
 
@@ -146,26 +146,6 @@ esp_err_t store_set_sw_key(const uint8_t d[32])
 esp_err_t store_get_sw_key(uint8_t d[32])
 {
     return get_fixed("swkey", d, 32);
-}
-
-esp_err_t store_set_pubkey(const uint8_t pub[STORE_PUBKEY_LEN])
-{
-    ESP_RETURN_ON_ERROR(nvs_set_blob(s_nvs, "pubkey", pub, STORE_PUBKEY_LEN), TAG, "set");
-    return nvs_commit(s_nvs);
-}
-
-esp_err_t store_get_pubkey(uint8_t pub[STORE_PUBKEY_LEN])
-{
-    return get_fixed("pubkey", pub, STORE_PUBKEY_LEN);
-}
-
-esp_err_t store_erase_pubkey(void)
-{
-    esp_err_t err = nvs_erase_key(s_nvs, "pubkey");
-    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
-        return err;
-    }
-    return nvs_commit(s_nvs);
 }
 
 esp_err_t store_set_tampered(void)

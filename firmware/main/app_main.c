@@ -8,9 +8,15 @@
 
 #include "board.h"
 #include "esp_log.h"
+#if CONFIG_PANICOR_BROWNOUT_SLEEP /* not on the linux interop target (no power_supply headers) */
 #include "esp_brownout.h"
 #include "esp_sleep.h"
+#endif
 #include "hostlog.h"
+#if CONFIG_PANICOR_HARDEN_EFUSES || CONFIG_BOOTLOADER_RECOVERY_ENABLE
+#include "panicor_tee.h"
+#include "secfuse.h"
+#endif
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -33,7 +39,11 @@ static const char *TAG = "panicor";
 
 static void led(bool on)
 {
+#ifdef BOARD_LED
     gpio_set_level(BOARD_LED, on);
+#else
+    (void)on;
+#endif
 }
 
 static esp_err_t send_ack(uint8_t version, uint8_t mode, uint8_t status)
@@ -169,6 +179,10 @@ static void IRAM_ATTR on_brownout(void)
 
 void app_main(void)
 {
+#if CONFIG_SECURE_ENABLE_TEE
+    /* First: panicor's TEE brownout handler, before anything writes flash (PLAN.md C46). */
+    ESP_ERROR_CHECK(panicor_tee_init());
+#endif
     hostlog_init(); /* first: every later log line also goes to the host (PLAN.md C31) */
 #if CONFIG_PANICOR_BROWNOUT_SLEEP
     if (esp_reset_reason() == ESP_RST_DEEPSLEEP) {
@@ -178,12 +192,20 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_brownout_register_callback(on_brownout));
 #endif
     ESP_LOGI(TAG, "starting");
+#ifdef BOARD_LED
     gpio_config_t io = {.pin_bit_mask = 1ULL << BOARD_LED, .mode = GPIO_MODE_OUTPUT};
     gpio_config(&io);
+#endif
     led(false);
 
     ESP_ERROR_CHECK(rng_init());
     ESP_ERROR_CHECK(store_init());
+#if CONFIG_PANICOR_HARDEN_EFUSES
+    secfuse_apply(); /* before the first session: hardening eFuses (PLAN.md C41 c) */
+#endif
+#if CONFIG_BOOTLOADER_RECOVERY_ENABLE
+    secfuse_heal_bootloader(); /* running from the recovery bootloader: repair the primary (C44) */
+#endif
     if (store_committed()) {
         /* Power-ups since COMMIT: the host refuses a device that was powered elsewhere. */
         /* Never inside the log macro: below the log level ESP_LOGI is compiled out, arguments
@@ -202,6 +224,10 @@ void app_main(void)
         ESP_LOGI(TAG, "boot %lu of this epoch", (unsigned long)boot);
     }
     esp_err_t ks = ks_init();
+#if CONFIG_PANICOR_TEE_SELFTEST
+    extern void tee_selftest(void);
+    tee_selftest();
+#endif
     if (ks != ESP_OK) {
         /* Without the identity key no session can be established; provisioning INFO still
          * works so the problem is visible from the host. */

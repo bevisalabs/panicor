@@ -267,6 +267,7 @@ static struct {
     pthread_cond_t c;
     fake_bno_counts_t counts;
     esp_err_t reset_err, enable_err, standby_err;
+    uint32_t part; /* product ID part number the next reset reports */
     bool gate_closed;
     int standby_delay_ms;
     packet_t queue[QUEUE_MAX];
@@ -301,6 +302,7 @@ esp_err_t bno08x_reset(bno08x_t *b, bno08x_product_id_t *id)
     (void)b;
     memset(id, 0, sizeof(*id));
     pthread_mutex_lock(&fb.m);
+    id->sw_part = fb.part;
     fb.counts.resets++;
     pthread_cond_broadcast(&fb.c);
     wait_until(&fb.c, &fb.m, portMAX_DELAY, gate_open, NULL);
@@ -495,4 +497,53 @@ void fake_bno_flush(void)
     pthread_mutex_lock(&fb.m);
     fb.n = 0;
     pthread_mutex_unlock(&fb.m);
+}
+
+void fake_bno_set_part(uint32_t part)
+{
+    pthread_mutex_lock(&fb.m);
+    fb.part = part;
+    pthread_mutex_unlock(&fb.m);
+}
+
+/* ---- the store, as far as sensor.c uses it (the sensor identity pin, C48) ---- */
+#include "nvs.h"
+#include "store.h"
+
+static bool s_committed;
+static uint8_t s_blob[64];
+static size_t s_blob_len; /* 0: none */
+
+void fake_store_set_committed(bool c)
+{
+    s_committed = c;
+    s_blob_len = 0;
+}
+
+bool store_committed(void)
+{
+    return s_committed;
+}
+
+esp_err_t store_get_blob(store_blob_t which, uint8_t *der, size_t cap, size_t *len)
+{
+    if (which != STORE_SENSOR_ID || s_blob_len == 0) {
+        return ESP_ERR_NVS_NOT_FOUND;
+    }
+    if (s_blob_len > cap) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    memcpy(der, s_blob, s_blob_len);
+    *len = s_blob_len;
+    return ESP_OK;
+}
+
+esp_err_t store_set_blob(store_blob_t which, const uint8_t *der, size_t len)
+{
+    if (which != STORE_SENSOR_ID || len > sizeof(s_blob)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    memcpy(s_blob, der, len);
+    s_blob_len = len;
+    return ESP_OK;
 }

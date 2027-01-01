@@ -5,8 +5,11 @@
 
 #include "board.h"
 #include "bno08x.h"
+#include "nvs.h"
+#include "store.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "soc/soc_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -175,12 +178,46 @@ static esp_err_t write_label(const uint8_t label[PC_LABEL_LEN])
     return bno08x_frs_write(s_bno, SH2_FRS_USER_RECORD, w, PC_LABEL_LEN / 4);
 }
 
+/* The sensor's identity (product ID: part number, firmware version and build), pinned at its
+ * first start after COMMIT; another one (a swapped part, or an emulator that does not copy
+ * it) is refused as tampered (C48, scan F2). The label in the user record is the host's pin. */
+#define SENSOR_ID_LEN 12
+static esp_err_t check_identity(const bno08x_product_id_t *id)
+{
+    if (!store_committed()) {
+        return ESP_OK;
+    }
+    uint8_t now[SENSOR_ID_LEN] = {0};
+    memcpy(now, &id->sw_part, 4);
+    memcpy(now + 4, &id->sw_build, 4);
+    now[8] = id->sw_major;
+    now[9] = id->sw_minor;
+    memcpy(now + 10, &id->sw_patch, 2);
+    uint8_t pinned[SENSOR_ID_LEN];
+    size_t len = sizeof(pinned);
+    esp_err_t err = store_get_blob(STORE_SENSOR_ID, pinned, sizeof(pinned), &len);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGI(TAG, "sensor identity pinned");
+        return store_set_blob(STORE_SENSOR_ID, now, sizeof(now));
+    }
+    ESP_RETURN_ON_ERROR(err, TAG, "pinned sensor identity");
+    if (len != SENSOR_ID_LEN || memcmp(pinned, now, SENSOR_ID_LEN) != 0) {
+        ESP_LOGE(TAG, "the motion sensor is not the one pinned at enrolment: refused");
+        return ESP_ERR_INVALID_STATE;
+    }
+    return ESP_OK;
+}
+
 static esp_err_t configure(const pc_config_t *cfg)
 {
     bno08x_product_id_t id;
     ESP_RETURN_ON_ERROR(bno08x_reset(s_bno, &id), TAG, "reset");
     ESP_LOGI(TAG, "BNO08x sw %u.%u.%u part %lu build %lu, reset cause %u", id.sw_major, id.sw_minor,
              id.sw_patch, (unsigned long)id.sw_part, (unsigned long)id.sw_build, id.reset_cause);
+    esp_err_t idok = check_identity(&id);
+    if (idok != ESP_OK) {
+        return idok; /* not through ESP_RETURN_ON_ERROR: INVALID_STATE must reach the caller */
+    }
     read_label();
     if (!all_zero(cfg->sensor_label, PC_LABEL_LEN) && all_zero(s_label, PC_LABEL_LEN)) {
         /* Write-once: only into an empty record, then a reset so the sensor uses it. */
@@ -338,6 +375,9 @@ esp_err_t sensor_init(void (*on_latch)(void))
         .pull_up_en = GPIO_PULLUP_ENABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE,
+#if SOC_GPIO_SUPPORT_PIN_HYS_FILTER
+        .hys_ctrl_mode = GPIO_HYS_SOFT_ENABLE, /* C45: input hysteresis against glitches */
+#endif
     };
     ESP_RETURN_ON_ERROR(gpio_config(&sw), TAG, "switch input");
 #endif

@@ -99,6 +99,27 @@ pub struct Link {
     pub max_lag_ms: u32,
     /// The USB path of the dongle against the one pinned at enrolment: off, warn or refuse.
     pub topology: Topology,
+    /// Dongle power-ups between two sessions (PLAN.md C47): "any" (default: accepted; the
+    /// dongle still counts them, the record keeps the count and logs each jump) or "one"
+    /// (optional: more than one means it was powered up elsewhere: refused, which triggers).
+    pub power_ups: PowerUps,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PowerUps {
+    One,
+    #[default]
+    Any,
+}
+
+impl PowerUps {
+    pub fn policy(self) -> panicor_link::record::PowerUps {
+        match self {
+            Self::One => panicor_link::record::PowerUps::One,
+            Self::Any => panicor_link::record::PowerUps::Any,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -118,6 +139,7 @@ impl Default for Link {
             challenge_timeout_ms: 2000,
             max_lag_ms: 1000,
             topology: Topology::Warn,
+            power_ups: PowerUps::Any,
         }
     }
 }
@@ -164,7 +186,7 @@ impl Default for Detection {
             mag_delta_cut: 1000,
             mag_min_ut: 15,
             mag_max_ut: 150,
-            frozen_ms: 0,
+            frozen_ms: 600,
             switch_loop: false,
         }
     }
@@ -429,6 +451,17 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+
+    /// PLAN.md C47: the power-up check is optional (default "any"), "one" turns it on.
+    #[test]
+    fn power_ups_default_any_and_one_is_optional() {
+        assert_eq!(Link::default().power_ups, PowerUps::Any);
+        assert_eq!(super::PowerUps::default(), PowerUps::Any);
+        let one: Link = toml::from_str("power_ups = \"one\"").unwrap();
+        assert_eq!(one.power_ups, PowerUps::One);
+        assert!(toml::from_str::<Link>("power_ups = \"two\"").is_err());
+    }
+
     use super::*;
 
     const MINIMAL: &str = r#"

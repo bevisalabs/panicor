@@ -1,5 +1,18 @@
 menu "panicor"
 
+    choice PANICOR_BOARD
+        prompt "Board"
+        default PANICOR_BOARD_PCB
+        help
+            The pin map in main/board.h. The devkit is selected by
+            sdkconfig.defaults.devkit-c5.
+
+        config PANICOR_BOARD_PCB
+            bool "panicor PCB (ESP32-C5-MINI-1-N4, hardware/)"
+        config PANICOR_BOARD_DEVKIT
+            bool "ESP32-C5 devkit with a BNO085 breakout (docs/sensor-wiring.md)"
+    endchoice
+
     choice PANICOR_KEYSTORE
         prompt "Device key storage"
         default PANICOR_KEYSTORE_EFUSE_ECDSA if SOC_ECDSA_SUPPORTED
@@ -8,7 +21,7 @@ menu "panicor"
             Where the device's P-256 identity key lives.
 
         config PANICOR_KEYSTORE_EFUSE_ECDSA
-            bool "eFuse key block, ECDSA peripheral (ESP32-H2, production)"
+            bool "eFuse key block, ECDSA peripheral (ESP32-C5)"
             depends on SOC_ECDSA_SUPPORTED
             select MBEDTLS_HARDWARE_ECDSA_SIGN
             help
@@ -20,9 +33,83 @@ menu "panicor"
             bool "Software key in NVS (development only)"
             help
                 The key is generated on the device and stored in NVS. Only acceptable with
-                flash and NVS encryption, and still extractable with physical access. The
-                ESP32-C6 fallback builds use this until a DS (RSA) backend is needed.
+                flash and NVS encryption, and still extractable with physical access.
     endchoice
+
+    config PANICOR_KEYSTAGE_TEE_KEY_BLOCK
+        int "Key stage: eFuse key block for the TEE storage key (-1: none)"
+        depends on PANICOR_KEYSTORE_EFUSE_ECDSA
+        range -1 5
+        default -1
+        help
+            Key stage of the release flow (PLAN.md C46 step 5, docs/c5-release.md): GENKEY
+            first burns a 256-bit key from the hardware RNG into this eFuse key block with
+            purpose HMAC_UP (read- and write-protected), then the device key. ESP-TEE's secure
+            storage in release mode derives its encryption keys from it
+            (SECURE_TEE_SEC_STG_EFUSE_HMAC_KEY_ID must be the same number). Both must exist
+            before the first secure boot: it write-protects RD_DIS. -1: GENKEY burns only the
+            device key (non-TEE boards, development).
+
+    config PANICOR_HARDEN_EFUSES
+        bool "Burn the hardening eFuses at the first secure boot (ESP32-C5)"
+        depends on IDF_TARGET_ESP32C5 && SECURE_BOOT
+        default y
+        help
+            PLAN.md C41 c, docs/c5-release.md. With Secure Boot on, at start-up: raise the
+            side-channel eFuses (SEC_DPA_LEVEL, XTS_DPA_PSEUDO_LEVEL, XTS_DPA_CLK_ENABLE,
+            ECC_FORCE_CONST_TIME) and write-protect their group, while ESP-IDF has not done so
+            (development builds: SECURE_BOOT_SKIP_WRITE_PROTECTION_SCA; release boards get
+            them from the host before the first boot); copy the bootloader to the recovery
+            slot and burn its sector (BOOTLOADER_RECOVERY_ENABLE); enable bootloader
+            anti-rollback and raise it to the running bootloader's version
+            (BOOTLOADER_ANTI_ROLLBACK_ENABLE). Irreversible, each step verified first.
+
+    config PANICOR_HARDEN_DPA_LEVEL
+        int "SEC_DPA_LEVEL to burn (0-3)"
+        depends on PANICOR_HARDEN_EFUSES
+        range 0 3
+        default 3
+
+    config PANICOR_HARDEN_XTS_PSEUDO_LEVEL
+        int "XTS_DPA_PSEUDO_LEVEL to burn (0-3, with flash encryption)"
+        depends on PANICOR_HARDEN_EFUSES
+        range 0 3
+        default 3
+
+    config PANICOR_HARDEN_NO_FAST_WAKE
+        bool "Disable Secure Boot fast wake (SECURE_BOOT_DISABLE_FAST_WAKE)"
+        depends on PANICOR_HARDEN_EFUSES
+        default y
+        help
+            PLAN.md C45. Without it the ROM skips the bootloader signature check on a
+            deep-sleep wake when a digest kept in LP RAM matches; code running on the chip can
+            set that digest. Costs one signature check per wake (brownout sleep only).
+
+    config PANICOR_HARDEN_ROM_PRINT_OFF
+        bool "ROM boot messages off (USB-Serial-JTAG and UART)"
+        depends on PANICOR_HARDEN_EFUSES
+        default n
+        help
+            PLAN.md C31/C45, release boards. No diagnosis of a board that does not start
+            any more, so development boards keep them.
+
+    config PANICOR_HARDEN_SECURE_DOWNLOAD
+        bool "Switch an open ROM download mode to secure download mode"
+        depends on PANICOR_HARDEN_EFUSES
+        default n
+        help
+            PLAN.md C45, locked development profile. Flash writes stay possible; reading
+            flash, RAM, registers and eFuses, the esptool stub, espefuse and encrypted writes
+            (esptool --encrypt) are gone for good: such a board is then updated only through
+            the dongle's own update path.
+
+    config PANICOR_HARDEN_JTAG_OFF
+        bool "USB and pad JTAG off for good"
+        depends on PANICOR_HARDEN_EFUSES
+        default n
+        help
+            PLAN.md C45, locked development profile: burns DIS_USB_JTAG and DIS_PAD_JTAG.
+            No re-enabling (user decision 2026-12-04).
 
     config PANICOR_TAMPER_MESH
         bool "Check the PCB tamper mesh"
@@ -52,6 +139,7 @@ menu "panicor"
 
     config PANICOR_BROWNOUT_SLEEP
         bool "Ride out supply dips in deep sleep"
+        depends on !SECURE_ENABLE_TEE
         default n
         help
             PLAN.md C35: a host reboot dips VBUS; the chip makes a power-on reset at low
@@ -60,7 +148,9 @@ menu "panicor"
             interrupt puts the chip into deep sleep instead of restarting: microamps instead of
             milliamps, so the supply capacitors may bridge the dip, and the deep-sleep wake
             (PANICOR_BROWNOUT_SLEEP_MS later) is no power-on reset. Combine with the highest
-            brownout level (ESP_BROWNOUT_DET_LVL_SEL_7, 2.94 V) for the earliest reaction.
+            brownout level for the earliest reaction (ESP_BROWNOUT_DET_LVL_SEL_4, 2.92 V on the
+            C5, whose levels count down). On the C5 the dip ends in its glitch reset either way
+            (hardware-tests.md); the option stays because it does no harm.
             On in release builds (sdkconfig.defaults.release).
 
     config PANICOR_BROWNOUT_SLEEP_MS
@@ -81,20 +171,21 @@ menu "panicor"
 
     config PANICOR_SWITCH_GPIO
         int "Switch loop GPIO (-1: none)"
-        depends on IDF_TARGET_ESP32H2
-        range -1 27
-        default 11
+        depends on IDF_TARGET_ESP32C5
+        range -1 28
+        default 6 if PANICOR_BOARD_PCB
+        default -1
         help
             Normally-closed switches in series from this GPIO to GND (PLAN.md C34): the
             internal pull-up makes an open switch or a cut wire read high, which counts as
             motion when the host enables the switch loop (CONFIG input bit 0). The PCB brings
-            IO11 to the connector J2 through R12. On a devkit choose a GPIO the board brings
-            out; it must not be the BNO085 NRST GPIO.
+            it to the connector J2 through R12 (pin: hardware/README.md). On a devkit choose a
+            GPIO the board brings out; it must not be the BNO085 NRST GPIO.
 
     config PANICOR_DEVKIT_BNO_RST_GPIO
-        int "BNO085 NRST GPIO on an ESP32-H2 devkit (-1: none, PCB)"
-        depends on IDF_TARGET_ESP32H2
-        range -1 27
+        int "BNO085 NRST GPIO on a devkit (-1: none, PCB)"
+        depends on IDF_TARGET_ESP32C5
+        range -1 28
         default -1
         help
             The PCB ties the BNO085 NRST to the ESP32's EN net and keeps PS0 high with a

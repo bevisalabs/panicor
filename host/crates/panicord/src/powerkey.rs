@@ -1,6 +1,9 @@
 //! The power button while armed (PLAN.md C21, C37): logind is told to leave it alone
-//! (inhibitor `handle-power-key`), panicord reads the "Power Button" input device itself, and
-//! every press triggers. ACPI buttons (laptops) report press and release together, so a hold
+//! (inhibitor `handle-power-key`, which covers every KEY_POWER source), panicord reads every
+//! input device that can send KEY_POWER itself, and every press triggers. Devices are chosen by
+//! capability, not name: intel-vbtn, intel-hid or gpio-keys send the power button under other
+//! names (security scan 2026-12-05, F6); keyboards with a power key are watched too. Only the
+//! KEY_POWER press is looked at. ACPI buttons (laptops) report press and release together, so a hold
 //! cannot be told from a tap, and a hold ends in the controller's power cut after ~4 s with
 //! the keys in RAM (measured on a ThinkPad, 2026-11-30). A coordinated power-off is
 //! `panicorctl poweroff` (root).
@@ -15,20 +18,30 @@ const KEY_POWER: u16 = 116;
 /// `struct input_event` on 64-bit: timeval (16), type (2), code (2), value (4).
 const EVENT_LEN: usize = 24;
 
-/// Input devices named like an ACPI/PMIC power button.
+/// Input devices that can send KEY_POWER (their `capabilities/key` bitmap).
 pub fn find() -> Vec<PathBuf> {
     let Ok(dir) = fs::read_dir("/sys/class/input") else { return vec![] };
     let mut out: Vec<PathBuf> = dir
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().starts_with("event"))
-        .filter(|e| {
-            fs::read_to_string(e.path().join("device/name"))
-                .is_ok_and(|n| n.trim().eq_ignore_ascii_case("Power Button"))
-        })
+        .filter(|e| fs::read_to_string(e.path().join("device/capabilities/key")).is_ok_and(|c| has_key(&c, KEY_POWER)))
         .map(|e| PathBuf::from("/dev/input").join(e.file_name()))
         .collect();
     out.sort();
     out
+}
+
+/// Whether a sysfs key bitmap (hex words of the kernel's `long` size, highest word first)
+/// has bit `code` set.
+fn has_key(bitmap: &str, code: u16) -> bool {
+    let bits = std::mem::size_of::<std::ffi::c_long>() * 8;
+    let words: Vec<&str> = bitmap.split_whitespace().collect();
+    let idx = code as usize / bits;
+    words
+        .len()
+        .checked_sub(1 + idx)
+        .and_then(|i| u64::from_str_radix(words[i], 16).ok())
+        .is_some_and(|w| w >> (code as usize % bits) & 1 == 1)
 }
 
 fn is_press(ev: &[u8; EVENT_LEN]) -> bool {
@@ -63,6 +76,18 @@ pub fn watch(on_press: impl Fn() + Send + Sync + Clone + 'static) -> io::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_key_power_in_the_capability_bitmap() {
+        // ACPI "Power Button": only KEY_POWER (bit 116 = word 1, bit 52)
+        assert!(has_key("10000000000000 0", KEY_POWER));
+        // a keyboard: KEY_POWER among many keys
+        assert!(has_key("1000000000007 ff9f207ac14057ff febeffdfffefffff fffffffffffffffe", KEY_POWER));
+        // a mouse (buttons only, bit 272+) and an empty bitmap
+        assert!(!has_key("1f0000 0 0 0 0", KEY_POWER));
+        assert!(!has_key("", KEY_POWER));
+        assert!(!has_key("0", KEY_POWER));
+    }
 
     #[test]
     fn decodes_a_power_key_press() {

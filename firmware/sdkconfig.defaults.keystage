@@ -1,0 +1,6 @@
+# Key stage of the release flow (PLAN.md C41 c.4, C46 step 5; secure.sh export builds it on
+# top of sdkconfig.defaults): a plain image (no Secure Boot) whose GENKEY burns the TEE
+# storage key (HMAC_UP, KEY1) and the device key (ECDSA P-256, KEY0), both read-protected,
+# while RD_DIS is still writable. The number must equal SECURE_TEE_SEC_STG_EFUSE_HMAC_KEY_ID
+# of the release TEE build (sdkconfig.defaults.tee-release; secure.sh export checks it).
+CONFIG_PANICOR_KEYSTAGE_TEE_KEY_BLOCK=1

@@ -100,12 +100,14 @@ with known bugs.
 **Fix.** `CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK` with the secure-version eFuse.
 
 **Done.** Secure configurations enable it; the device also refuses an older image in
-UPDATE_BEGIN. Verified on the H2 devkit: SECURE_VERSION 0 -> 1, a version-0 image refused.
+UPDATE_BEGIN. Verified on the former ESP32-H2 devkit: SECURE_VERSION 0 -> 1, a version-0 image
+refused; the C5 devkit runs with SECURE_VERSION 1 (hardware-tests.md).
 
 ## Accepted / out of scope
 
 - Fault injection (glitching) against Secure Boot: published for other ESP32 variants,
-  unknown for the H2. Potting raises the effort.
+  unknown for the C5 (its bootloader enables the glitch reset; no eFuse for it). Potting raises
+  the effort.
 - Side channels on the ECDSA peripheral: lab-grade.
 - Acoustic or magnetic interference with the MEMS: at most a false trigger (denial of
   service, fails safe).

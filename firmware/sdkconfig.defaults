@@ -1,6 +1,6 @@
 # panicor firmware defaults (development). Release hardening: sdkconfig.defaults.release
-# Target: ESP32-H2 (production). Fallback: idf.py set-target esp32c6 (software key).
-CONFIG_IDF_TARGET="esp32h2"
+# Chip: ESP32-C5 (eFuse ECDSA device key), the only one since PLAN.md C42.
+CONFIG_IDF_TARGET="esp32c5"
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
@@ -43,6 +43,12 @@ CONFIG_MBEDTLS_HAVE_TIME_DATE=n
 CONFIG_MBEDTLS_SSL_MAX_CONTENT_LEN=4096
 CONFIG_MBEDTLS_ASYMMETRIC_CONTENT_LEN=n
 
+# Anti-DPA (PLAN.md C41): random clock division of the crypto peripherals at the highest
+# level, set in software at every start (no eFuse; on C5 release boards SEC_DPA_LEVEL is
+# burnt as well).
+CONFIG_ESP_CRYPTO_DPA_PROTECTION_AT_STARTUP=y
+CONFIG_ESP_CRYPTO_DPA_PROTECTION_LEVEL_HIGH=y
+
 CONFIG_FREERTOS_HZ=1000
 CONFIG_ESP_TASK_WDT_PANIC=y
 
@@ -52,5 +58,7 @@ CONFIG_ESP_TASK_WDT_PANIC=y
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
 # Bootloader version (esp_bootloader_desc_t, PLAN.md C30c): raise it with every bootloader that
-# is shipped; the dongle never installs an older one. 1 = ESP-IDF 5.5.6, 2 = ESP-IDF 6.1.1.
-CONFIG_BOOTLOADER_PROJECT_VER=2
+# is shipped; the dongle never installs an older one. 1 = ESP-IDF 5.5.6, 2 = ESP-IDF 6.1.1,
+# 3 = ESP-IDF release/v6.1 v6.1.1-382-g1c8a2feb (PLAN.md C41 a), 4 = bootloader anti-rollback
+# version 1 (PLAN.md C44).
+CONFIG_BOOTLOADER_PROJECT_VER=4

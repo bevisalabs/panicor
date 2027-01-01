@@ -229,15 +229,38 @@ size_t pc_msg_log(const pc_log_t *l, uint8_t out[2 + PC_LOG_LEN])
     return 2 + PC_LOG_LEN;
 }
 
+size_t pc_msg_attest_data(uint8_t status, uint16_t total, uint16_t offset, const uint8_t *data, size_t len,
+                          uint8_t out[2 + PC_ATTEST_DATA_LEN])
+{
+    if (len > PC_ATTEST_CHUNK || (len > 0 && data == NULL)) {
+        return 0;
+    }
+    uint8_t *b = out + 2;
+    memset(out, 0, 2 + PC_ATTEST_DATA_LEN);
+    out[0] = PC_MSG_ATTEST_DATA;
+    out[1] = PC_ATTEST_DATA_LEN;
+    b[0] = status;
+    b[1] = (uint8_t)len;
+    w16(b + 2, total);
+    w16(b + 4, offset);
+    if (len > 0) {
+        memcpy(b + 8, data, len);
+    }
+    return 2 + PC_ATTEST_DATA_LEN;
+}
+
 static size_t host_msg_len(uint8_t type)
 {
     switch (type) {
+    case PC_MSG_ATTEST_REQUEST:
+        return PC_ATTEST_REQUEST_LEN;
     case PC_MSG_CONFIG:
         return PC_CONFIG_LEN;
     case PC_MSG_CHALLENGE:
         return PC_CHALLENGE_LEN;
     case PC_MSG_UPDATE_BEGIN:
     case PC_MSG_UPDATE_BEGIN_BOOTLOADER:
+    case PC_MSG_UPDATE_BEGIN_TEE:
         return PC_UPDATE_BEGIN_LEN;
     case PC_MSG_UPDATE_DATA:
         return PC_UPDATE_DATA_LEN;
@@ -275,10 +298,13 @@ static pc_msg_rx_result_t decode_host(const uint8_t *m, pc_host_msg_t *out)
         return PC_MSG_RX_CHALLENGE;
     case PC_MSG_UPDATE_BEGIN:
     case PC_MSG_UPDATE_BEGIN_BOOTLOADER:
+    case PC_MSG_UPDATE_BEGIN_TEE:
         out->begin.size = r32(b);
         out->begin.secure_version = r32(b + 4);
         memcpy(out->begin.sha256, b + 8, 32);
-        return m[0] == PC_MSG_UPDATE_BEGIN ? PC_MSG_RX_UPDATE_BEGIN : PC_MSG_RX_UPDATE_BEGIN_BOOTLOADER;
+        return m[0] == PC_MSG_UPDATE_BEGIN            ? PC_MSG_RX_UPDATE_BEGIN
+               : m[0] == PC_MSG_UPDATE_BEGIN_TEE      ? PC_MSG_RX_UPDATE_BEGIN_TEE
+                                                      : PC_MSG_RX_UPDATE_BEGIN_BOOTLOADER;
     case PC_MSG_UPDATE_DATA: {
         uint16_t n = r16(b + 4);
         if (n == 0 || n > PC_UPDATE_CHUNK || b[6] != 0 || b[7] != 0 || !all_zero(b + 8 + n, PC_UPDATE_CHUNK - n)) {
@@ -295,6 +321,13 @@ static pc_msg_rx_result_t decode_host(const uint8_t *m, pc_host_msg_t *out)
         return all_zero(b, PC_UPDATE_QUERY_LEN) ? PC_MSG_RX_UPDATE_QUERY : PC_MSG_RX_ERROR;
     case PC_MSG_UPDATE_CONFIRM:
         return all_zero(b, PC_UPDATE_CONFIRM_LEN) ? PC_MSG_RX_UPDATE_CONFIRM : PC_MSG_RX_ERROR;
+    case PC_MSG_ATTEST_REQUEST:
+        if (b[34] != 0 || b[35] != 0) {
+            return PC_MSG_RX_ERROR;
+        }
+        memcpy(out->attest.nonce, b, PC_ATTEST_NONCE_LEN);
+        out->attest.offset = r16(b + 32);
+        return PC_MSG_RX_ATTEST_REQUEST;
     default:
         return PC_MSG_RX_ERROR;
     }

@@ -2,6 +2,103 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2026-12-07 — the TEE's device-key operations could be raced by the app (C48, scan F9)
+
+**Before:** ESP-TEE leaves the ECDSA peripheral's registers open to the app (only the Key
+Manager is TEE-only), and app interrupts could run while panicor's TEE service drove the
+peripheral with the eFuse device key. A compromised app could have changed the hash being
+signed, or the exported public key that the certify policy compares against, and the TEE
+returned the signature without checking it.
+
+**Now:** every device-key operation in the TEE runs with machine interrupts masked (one core:
+no app code runs meanwhile); the public key is exported twice and both exports must agree; a
+signature is verified with the device key's public key over exactly the certified hash before
+it leaves the TEE. Not changed: ESP-TEE's APM table (part of the pinned ESP-IDF).
+
+Found by a Claude Security scan (report `CLAUDE-SECURITY-20261205-151704/`, F9 2/3).
+
+## 2026-12-06 — a replaced or emulated motion sensor could stay "quiet" (C48, scan F2)
+
+**Before:** the host's frozen-values check (`detection.frozen_ms`) was off by default, so an
+emulator or a replaced sensor sending constant values kept an armed host quiet.
+
+**Now:** `frozen_ms = 600` by default (a real sensor changes its values within at most 120 ms at
+rest, measured on the test machine); the simulator adds sensor noise like a real one. The
+firmware pins the sensor's product ID (part number, firmware version, build) at its first start
+after COMMIT (NVS blob `sensid`) and refuses another sensor as tampered.
+
+Found by a Claude Security scan (report `CLAUDE-SECURITY-20261205-151704/`, F2 2/3).
+
+## 2026-12-06 — Alt+SysRq+B rebooted an armed machine past the key wipe (C48, scan F7)
+
+**Before:** panicor only warned when `kernel.sysrq` allowed the reboot key (Debian's 438,
+Ubuntu's 176). Someone at the keyboard of an armed machine could reboot it at once inside the
+kernel: no trigger, no key wipe, no shutdown hook, the disk keys left in RAM across the warm
+reset.
+
+**Now:** the package ships `kernel.sysrq = 16` (`/usr/lib/sysctl.d/50-panicor.conf`), and
+panicord, armed for real, clears the risky functions (4, 8, 64, 128) and restores the earlier
+value at a clean disarm (not after a trigger).
+
+Found by a Claude Security scan (report `CLAUDE-SECURITY-20261205-151704/`, F7 2/2).
+
+## 2026-12-06 — the power-button trigger watched only devices named "Power Button" (C48, scan F6)
+
+**Before:** panicord picked the input devices for the power-button trigger by the name "Power
+Button". Machines that send the power key through intel-vbtn, intel-hid or gpio-keys were not
+watched, while logind was still told to ignore every power key: a press did nothing and a
+4-second hold cut the power with the keys in RAM. Nothing told the owner.
+
+**Now:** every input device whose key capabilities include KEY_POWER (bit 116 of
+`capabilities/key`) is watched, keyboards with a power key included. When none is found,
+arming logs a warning; the start-up checks and `panicorctl status` report the power button,
+and the setup summary shows it on or off accordingly.
+
+Found by a Claude Security scan (report `CLAUDE-SECURITY-20261205-151704/`, F6 2/2).
+
+## 2026-12-06 — the key wipe could silently leave devices out or be blocked by one device (C48, scan F1/F5)
+
+**Before:** the wipe stage had 32 slots. At arming a device beyond them was dropped without a
+word; slots of devices that were closed were never freed, so opening and closing devices while
+armed used them up; and the trigger wiped the slots one after another on one thread, so one
+device whose suspend never returned (in-flight I/O that never completes, e.g. a stalled FUSE
+backing file a user set up through udisks) kept every later device's key in RAM.
+
+**Now:** 64 slots; a selected device that gets no slot at arming fails the arming; each rescan
+frees the slots of devices that are gone; at the trigger every slot is wiped in its own thread
+at once. A slot's name and its prepared wipe have separate locks, so neither the rescan nor the
+last scan at the trigger waits on a stuck wipe. The power-off stays bounded by `power_off_ms`.
+
+Found by a Claude Security scan (report `CLAUDE-SECURITY-20261205-151704/`, F1 2/2, F5 2/2).
+
+## 2026-12-06 — the kit export's retire step followed a planted link (C48, scan F8)
+
+**Before:** retiring a dongle after a kit export moved its records into `moved-<seconds>`,
+created with `create_dir_all`, which accepts an existing link to a directory. A user who owned
+the record directory could plant such links and make root move `*.rec`/`*.log` files into
+any directory on the same filesystem.
+
+**Now:** `fsutil::park` creates the directory with `mkdirat` (a taken name, link or not, moves
+on to `<name>-<n>`) and moves the entries with `renameat` between descriptors opened with
+`O_DIRECTORY|O_NOFOLLOW`.
+
+Found by a Claude Security scan (report `CLAUDE-SECURITY-20261205-151704/`, F8 2/3).
+
+## 2026-12-06 — root wrote through a linked directory and copied a link's 0777 mode (C48, scan F3/F4)
+
+**Before:** `fsutil::write_atomic` and `open_append` refused a link only as the last path
+component. A user who replaced the record or configuration directory with a link to a
+root-owned directory made root create the file there, owned by that user (the owner came
+from `lstat` of the link). Replacing a file that was a link copied the link's mode 0777 to the
+new root-owned file.
+
+**Now:** the directory is opened with `O_DIRECTORY|O_NOFOLLOW` and the temporary file,
+`fstatat`, `renameat` and the append all work relative to that descriptor; a new file takes the
+owner of the real directory (`fstat`); anything but a regular file in place of the target
+gets `new_mode`.
+
+Found by a Claude Security scan (report `CLAUDE-SECURITY-20261205-151704/`, F3 2/2, F4 2/3).
+
 ## 2026-11-30 — the shutdown hook could hang inside the key wipe (C35)
 
 `panicorctl shutdown-hook`, the last step of every systemd reboot and power-off, dropped the

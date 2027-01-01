@@ -108,7 +108,7 @@ if [ -n "${LOCKDOWN:-}" ]; then
 fi
 # The dongle as in production: a udev rule gives it /dev/panicor and the systemd device unit
 # the service waits for. Only the USB serial driver differs (QEMU usb-serial is an FTDI
-# adapter, ttyUSB; the ESP32-H2 is ttyACM), so the unit may also open ttyUSB devices.
+# adapter, ttyUSB; the ESP32-C5 is ttyACM), so the unit may also open ttyUSB devices.
 sud "printf '%s\n' 'SUBSYSTEM==\"tty\", ATTRS{idVendor}==\"0403\", ATTRS{idProduct}==\"6001\", SYMLINK+=\"panicor\", TAG+=\"systemd\", MODE=\"0600\"' > /etc/udev/rules.d/99-panicor.rules && udevadm control --reload && udevadm trigger --subsystem-match=tty --action=add && udevadm settle && mkdir -p /etc/systemd/system/panicord.service.d && printf '[Service]\nDeviceAllow=char-ttyUSB rw\n' > /etc/systemd/system/panicord.service.d/vmtest.conf && systemctl daemon-reload && ls -l /dev/panicor" 60 && ok "udev rule: /dev/panicor" || bad "udev rule: /dev/panicor"
 
 if [ "$real" = --control ]; then

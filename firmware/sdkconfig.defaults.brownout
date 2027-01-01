@@ -1,4 +1,5 @@
 # Development builds with the brownout deep sleep of the release builds (PLAN.md C35):
 # PANICOR_EXTRA_DEFAULTS=sdkconfig.defaults.brownout
 CONFIG_PANICOR_BROWNOUT_SLEEP=y
-CONFIG_ESP_BROWNOUT_DET_LVL_SEL_7=y
+# Level 4 = 2.92 V on the ESP32-C5 (its levels count down: level 7 is its lowest, 2.51 V).
+CONFIG_ESP_BROWNOUT_DET_LVL_SEL_4=y

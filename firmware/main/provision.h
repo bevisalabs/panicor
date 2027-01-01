@@ -11,9 +11,7 @@ enum {
     PROV_CMD_SET_CA = 0x04,
     PROV_CMD_SET_HOST_PIN = 0x05,
     PROV_CMD_COMMIT = 0x06,
-    /* H2 only (until the ESP32-C5): the public key of a burnt eFuse key after an NVS erase,
-     * adopted after a signature check (keystore.h ks_adopt_public_key). */
-    PROV_CMD_SET_PUBKEY = 0x07,
+    /* 0x07 (SET_PUBKEY, ESP32-H2 only) removed in protocol v11 */
 };
 
 enum {
@@ -23,7 +21,7 @@ enum {
     PROV_INTERNAL = 3,
     PROV_LOCKED = 4,
     PROV_CONFIRM_REQUIRED = 5,
-    PROV_PUBKEY_UNKNOWN = 6, /* GENKEY: key burnt, its public key not on the device: SET_PUBKEY */
+    /* 6 (public key unknown, ESP32-H2 only) removed in protocol v11 */
 };
 
 /* GENKEY request flags (one byte). */

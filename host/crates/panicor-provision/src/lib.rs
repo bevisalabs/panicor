@@ -88,10 +88,6 @@ pub fn ca_name(dir: &Path) -> Result<String, String> {
 }
 
 /// IK public keys from this host's device records (option B candidates, PLAN.md C32).
-fn known_ik_publics(record_dir: &Path) -> Vec<Vec<u8>> {
-    Record::load_all(record_dir).unwrap_or_default().into_iter().flatten().filter_map(|r| r.ik_public).collect()
-}
-
 /// The INFO security report, one line per item, then the release verdict.
 pub fn describe_security(r: &prov::SecurityReport) -> String {
     use prov::efuse;
@@ -219,17 +215,6 @@ impl<F: Read + Write + AsRawFd> Client<F> {
         Ok(self.call(prov::CMD_SET_HOST_PIN, pin).map(drop)?)
     }
 
-    /// Hand the device the public key of its burnt eFuse key (ESP32-H2 after an NVS erase);
-    /// the device keeps it only if a fresh signature verifies with it.
-    /// Ok(false): the device refused this key (not the one its eFuse key signs for).
-    pub fn set_pubkey(&mut self, pubkey: &[u8]) -> Result<bool, String> {
-        match self.call(prov::CMD_SET_PUBKEY, pubkey) {
-            Ok(_) => Ok(true),
-            Err(ProvError::Device(_)) => Ok(false),
-            Err(e) => Err(e.into()),
-        }
-    }
-
     pub fn commit(&mut self) -> Result<(), String> {
         Ok(self.call(prov::CMD_COMMIT, &[]).map(drop)?)
     }
@@ -260,9 +245,6 @@ pub struct EnrollOptions {
     pub burn_confirmed: bool,
     /// Accept a device that carries the eFuse tamper marker.
     pub accept_tampered: bool,
-    /// The IK public key, for an ESP32-H2 whose NVS was erased and that this host has no record
-    /// with the key for (from its IK certificate). The records' keys are tried anyway.
-    pub ik_public: Option<Vec<u8>>,
 }
 
 fn host_identity(dir: &Path) -> Result<Identity, String> {
@@ -380,33 +362,7 @@ pub fn enroll<F: Read + Write + AsRawFd>(
         ProvError::Device(prov::status::CONFIRM_REQUIRED) => BURN_REFUSED.to_string(),
         e => e.to_string(),
     };
-    let pubkey = match c.genkey_typed(opts.burn_confirmed) {
-        Ok(k) => k,
-        Err(ProvError::Device(prov::status::PUBKEY_UNKNOWN)) => {
-            // PLAN.md C32 option B (ESP32-H2): offer the public keys this host knows; the
-            // device adopts only the one its eFuse key signs for.
-            let mut candidates: Vec<Vec<u8>> = opts.ik_public.iter().cloned().collect();
-            candidates.extend(known_ik_publics(record_dir));
-            // a link failure ends the search; only the device's "not this key" moves on
-            let mut adopted = false;
-            for k in &candidates {
-                if c.set_pubkey(k)? {
-                    adopted = true;
-                    break;
-                }
-            }
-            if !adopted {
-                return Err(format!(
-                    "the dongle's eFuse key is burnt but its public key was lost (NVS erased), and none of the {} \
-                     key(s) this host knows belongs to it: enrol it on the host that enrolled it, or pass its \
-                     public key with --ik-public (from its IK certificate)",
-                    candidates.len()
-                ));
-            }
-            c.genkey_typed(opts.burn_confirmed).map_err(refused)?
-        }
-        Err(e) => return Err(refused(e)),
-    };
+    let pubkey = c.genkey_typed(opts.burn_confirmed).map_err(refused)?;
     let identity = key_id(&pubkey);
     if let Some((issuer, ca_der)) = &ca {
         let ik = issuer.issue_identity(&pubkey).map_err(|e| e.to_string())?;
@@ -686,6 +642,16 @@ fn cstr(b: &[u8]) -> String {
 
 /// Image header (magic 0xE9), first segment header, then `esp_app_desc_t` at offset 32:
 /// magic 0xABCD5432, secure_version, 8 reserved bytes, version[32], project_name[32].
+/// The build number in a firmware version string "<x.y.z>+<build>.g<commit>" (PLAN.md C44;
+/// firmware `pc_version.h`): 0 without one (images before C44).
+pub fn fw_build(version: &str) -> u32 {
+    version
+        .split_once('+')
+        .map(|(_, rest)| rest.chars().take_while(char::is_ascii_digit).collect::<String>())
+        .and_then(|d| d.parse().ok())
+        .unwrap_or(0)
+}
+
 pub fn image_info(img: &[u8]) -> Result<ImageInfo, String> {
     if img.len() < 32 + 80 || img[0] != 0xE9 {
         return Err("not an ESP-IDF app image (magic 0xE9)".into());
@@ -752,11 +718,21 @@ pub fn send_update<F: Read + Write + AsRawFd>(
     if info.project != "panicor" {
         return Err(format!("image is for project {:?}, not panicor", info.project));
     }
-    let (_, mut s) = open_update(dir, record_dir, identity, io)?;
+    let (record, mut s) = open_update(dir, record_dir, identity, io)?;
     let state = query_state(&mut s)?;
     if state.project != "panicor" {
         s.close();
         return Err(format!("the dongle runs project {:?}", state.project));
+    }
+    // No downgrade (PLAN.md C44): not older than what runs, nor than what this host installed.
+    let (next, running) = (fw_build(&info.version), fw_build(&state.version));
+    let floor = running.max(record.firmware_build);
+    if next < floor {
+        s.close();
+        return Err(format!(
+            "firmware build {next} ({}) is older than build {floor} (running: {}, installed by this host: {}): refused",
+            info.version, state.version, record.firmware_build
+        ));
     }
     // The other slot holds the last confirmed image: overwriting it leaves nothing to roll
     // back to (the dongle accepts it - frozen behaviour - so the host refuses).
@@ -912,6 +888,7 @@ pub fn confirm_bootloader<F: Read + Write + AsRawFd>(
     identity: &[u8; 32],
     io: Framed<F>,
     version: u32,
+    digest: Option<[u8; 32]>,
 ) -> Result<Record, String> {
     let (mut record, mut s) = open_update(dir, record_dir, identity, io)?;
     let st = query_state(&mut s)?;
@@ -924,8 +901,107 @@ pub fn confirm_bootloader<F: Read + Write + AsRawFd>(
         return Err(format!("the dongle reports bootloader {}, not {version}", st.bootloader_version));
     }
     record.bootloader_version = version;
+    // The attestation now expects this bootloader (PLAN.md C46); unknown: pinned again.
+    record.attest.bootloader = digest;
     record.store(record_dir)?;
     record.log(record_dir, &format!("bootloader {version} installed: boot {}", record.boot_count));
+    Ok(record)
+}
+
+/// A TEE image (PLAN.md C46 step 4): ESP-TEE's app image (project `esp_tee`).
+#[derive(Debug, Clone)]
+pub struct TeeInfo {
+    pub size: u32,
+    pub secure_version: u32,
+    pub version: String,
+    pub sha256: [u8; 32],
+    /// What the attestation will report for it (`calc_digest`).
+    pub digest: [u8; 32],
+}
+
+/// The TEE update slot (firmware/partitions-tee.csv: tee_0 / tee_1).
+pub const TEE_SLOT_SIZE: u32 = 0x4_0000;
+
+pub fn tee_image_info(img: &[u8]) -> Result<TeeInfo, String> {
+    let app = image_info(img)?;
+    if app.project != "esp_tee" {
+        return Err(format!("not a TEE image (project \"{}\", expected \"esp_tee\")", app.project));
+    }
+    if app.size > TEE_SLOT_SIZE {
+        return Err(format!("TEE image of {} bytes does not fit the TEE slot", app.size));
+    }
+    let digest = panicor_link::attest::image_digest(img).ok_or("TEE image without an appended hash")?;
+    Ok(TeeInfo { size: app.size, secure_version: app.secure_version, version: app.version, sha256: app.sha256, digest })
+}
+
+/// Sends a TEE image (update mode, UPDATE_BEGIN_TEE). The dongle refuses a lower secure
+/// version than its running TEE; after the answer to UPDATE_END it lets ESP-TEE verify the
+/// image (signature) and restarts into it.
+pub fn send_tee_update<F: Read + Write + AsRawFd>(
+    dir: &Path,
+    record_dir: &Path,
+    identity: &[u8; 32],
+    io: Framed<F>,
+    img: &[u8],
+    progress: &mut dyn FnMut(u32, u32),
+) -> Result<TeeInfo, String> {
+    let info = tee_image_info(img)?;
+    let host = host_identity(dir)?;
+    let record = Record::load(record_dir, identity)?;
+    if !record.attests {
+        return Err("this dongle has not attested yet (no ESP-TEE seen): arm it once first".into());
+    }
+    let tls = client_config(&host, *identity, EpochPin::Expect(record.epoch)).map_err(|e| e.to_string())?;
+    let mut s = Session::connect_update(io, tls, Instant::now() + TIMEOUT).map_err(|e| e.to_string())?;
+    let state = query_state(&mut s)?;
+    if state.pending {
+        s.close();
+        return Err("the dongle runs an unconfirmed firmware update: confirm it first".into());
+    }
+    let begin = Message::UpdateBeginTee { size: info.size, secure_version: info.secure_version, sha256: info.sha256 };
+    transfer(&mut s, begin, img, progress)?;
+    Ok(info)
+}
+
+/// After the restart with the new TEE: exactly one boot more (update mode), then an
+/// attestation in a session (not counted: no CONFIG) must report the TEE image this host sent.
+/// The record then expects it.
+pub fn confirm_tee_update<F: Read + Write + AsRawFd, G: Read + Write + AsRawFd>(
+    dir: &Path,
+    record_dir: &Path,
+    identity: &[u8; 32],
+    io_update: Framed<F>,
+    io_session: impl FnOnce() -> Result<Framed<G>, String>,
+    info: &TeeInfo,
+) -> Result<Record, String> {
+    let (mut record, mut s) = open_update(dir, record_dir, identity, io_update)?;
+    let st = query_state(&mut s)?;
+    s.close();
+    drop(s); // releases the tty lock for the next session
+    let counters = explained_by_one_boot(&record, &st, "the TEE update")?;
+    let chain = record.chain;
+    record.accept(&counters, chain);
+    record.store(record_dir)?;
+
+    let host = host_identity(dir)?;
+    let tls = client_config(&host, *identity, EpochPin::Expect(record.epoch)).map_err(|e| e.to_string())?;
+    let mut s = Session::connect(io_session()?, tls, Instant::now() + TIMEOUT).map_err(|e| e.to_string())?;
+    let ik = s.peer_ik_point().ok_or("no device key in the session chain")?;
+    let nonce: [u8; 32] = new_nonce().repeat(2).try_into().expect("32");
+    let bundle = panicor_link::attest::fetch(&mut s, &nonce, Instant::now() + Duration::from_secs(15));
+    s.close();
+    let bundle = bundle.map_err(|e| e.to_string())?.ok_or("the dongle no longer attests (TEE missing?)")?;
+    let claims = panicor_link::attest::verify(&bundle, &ik, &nonce)?;
+    if !claims.tee.digest_validated || !claims.tee.sign_verified {
+        return Err("the dongle reports its TEE image as unverified".into());
+    }
+    if claims.tee.digest != info.digest {
+        record.log(record_dir, "TEE update NOT running (the old TEE stayed or rolled back)");
+        return Err("the dongle does not run the TEE image that was sent (refused at the switch, or rolled back)".into());
+    }
+    record.attest.tee = Some(info.digest);
+    record.store(record_dir)?;
+    record.log(record_dir, &format!("TEE {} (secure version {}) installed: boot {}", info.version, info.secure_version, record.boot_count));
     Ok(record)
 }
 
@@ -965,6 +1041,7 @@ pub fn confirm_update<F: Read + Write + AsRawFd>(
     io: Framed<F>,
     version: &str,
     confirm_sent: bool,
+    digest: Option<[u8; 32]>,
 ) -> Result<Record, String> {
     use panicor_proto::app::update as u;
     let (mut record, mut s) = open_update(dir, record_dir, identity, io)?;
@@ -1006,6 +1083,9 @@ pub fn confirm_update<F: Read + Write + AsRawFd>(
     }
     s.close();
     record.accept(&counters, chain);
+    record.firmware_build = record.firmware_build.max(fw_build(version));
+    // The attestation now expects this app (PLAN.md C46); unknown: pinned again.
+    record.attest.app = digest;
     record.store(record_dir)?;
     record.log(record_dir, &format!("firmware update {version} confirmed: boot {before}->{}", record.boot_count));
     Ok(record)
