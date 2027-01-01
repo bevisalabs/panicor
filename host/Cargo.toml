@@ -29,7 +29,7 @@ ring = "0.17"
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
-toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
+toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"] }
 
 [profile.release]
 panic = "abort"
