@@ -6,6 +6,7 @@ pub mod framed;
 pub mod fsutil;
 pub mod ids;
 pub mod json;
+pub mod provider;
 pub mod record;
 pub mod role;
 pub mod serial;

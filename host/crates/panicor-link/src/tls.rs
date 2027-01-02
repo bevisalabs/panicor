@@ -14,7 +14,6 @@ use std::sync::{Arc, Mutex};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::WebPkiServerVerifier;
-use rustls::crypto::{ring as provider, CryptoProvider};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
@@ -26,26 +25,11 @@ use rustls::{
 };
 
 use crate::ids::{cert_key_id, device_name};
+use crate::provider::{crypto_provider, SCHEMES};
 
 /// SNI sent by the host. Not used for verification: the expected name is derived from the
 /// pinned identity.
 pub const DEVICE_SERVER_NAME: &str = "device.panicor.invalid";
-
-/// The only signature scheme used in panicor.
-const SCHEMES: [SignatureScheme; 1] = [SignatureScheme::ECDSA_NISTP256_SHA256];
-
-/// ring provider restricted to the suites and groups in docs/protocol.md.
-pub fn crypto_provider() -> Arc<CryptoProvider> {
-    let base = provider::default_provider();
-    Arc::new(CryptoProvider {
-        cipher_suites: vec![
-            provider::cipher_suite::TLS13_AES_128_GCM_SHA256,
-            provider::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
-        ],
-        kx_groups: vec![provider::kx_group::X25519],
-        ..base
-    })
-}
 
 /// A private key file (PKCS#8 DER) as a signer. Other signers (e.g. a TPM-held host key) plug
 /// into [`Identity::key`] directly.
@@ -324,15 +308,4 @@ pub fn server_config(id: &Identity, host_pin: [u8; 32]) -> Result<Arc<ServerConf
 
 pub fn device_server_name() -> ServerName<'static> {
     ServerName::try_from(DEVICE_SERVER_NAME).expect("valid DNS name")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn x25519_is_the_only_group() {
-        let groups: Vec<_> = crypto_provider().kx_groups.iter().map(|g| g.name()).collect();
-        assert_eq!(groups, vec![rustls::NamedGroup::X25519]);
-    }
 }

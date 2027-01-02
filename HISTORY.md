@@ -2,6 +2,18 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2027-01-02 — own rustls provider, P-256 signatures only
+
+**Before:** panicor took rustls' ready-made ring provider and replaced its cipher suites and key
+exchange groups. The rest came along: certificate chains could be signed with P-384, Ed25519 or
+RSA too, and such a key could be loaded as the host's own. rustls deprecated that provider
+(0.23.48, ring has no post-quantum key exchange).
+
+**Now:** `panicor-link/src/provider.rs` puts the provider together from rustls' ring parts, with
+exactly what `docs/protocol.md` allows: X25519, two TLS 1.3 suites, ECDSA P-256 with SHA-256 for
+handshakes and certificates, P-256 keys. Key bytes are still wiped after loading. ring stays the
+host's only crypto library. Certificates made by panicor have always been P-256 with SHA-256.
+
 ## 2027-01-02 — a trigger right after the start could lose its power-off thread
 
 **Before:** `Trigger::fire` set `fired` first and the start time after it. A step thread that was

@@ -2414,3 +2414,27 @@ detail in an indexed `docs/`; the open points found on the way fixed.
 - [x] 5. PR into `dev`, reviewed by the owner.
 - [x] 6. The install steps of `getting-started.md` run in fresh Debian 13 and Arch containers: the
       guide did not name all build tools (`xz-utils`, `fakeroot`); package lists added.
+
+---
+
+# PLAN: rustls' deprecated ring provider (`fix/rustls-provider`)
+
+Status: **done** (requested 2027-01-02).
+
+## Goal
+
+No deprecation warning from `tls.rs`, without a second crypto library (aws-lc-rs).
+
+## Steps
+
+- [x] 1. `panicor-link/src/provider.rs`: panicor's own `CryptoProvider` from rustls' ring parts, limited
+      to docs/protocol.md; `zeroize` (already part of rustls) wipes the key bytes as before.
+- [x] 2. Tests: what the provider offers, P-384 and Ed25519 keys refused, random bytes; the host
+      tests 5 times (247 passed each), `run-interop.sh` (53 passed); the algorithms of the existing
+      certificates checked.
+- [ ] 3. Arming with the real dongle (the test machine was off).
+
+## Open
+
+- Host tests time out now and then ("daemon did not arm", "timeout"), also before this change.
+  Not caused by disk load (tried); the cause is not known.
