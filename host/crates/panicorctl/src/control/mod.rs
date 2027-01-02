@@ -1,5 +1,6 @@
 //! `panicorctl status` and `panicorctl control` (PLAN.md C25).
 
+pub mod arming;
 pub mod edit;
 pub mod estimate;
 pub mod events;

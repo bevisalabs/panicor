@@ -6,6 +6,7 @@ use std::fs;
 use std::io::{self, BufRead, Write};
 use std::process::Command;
 
+use super::arming::{self, Lasting};
 use super::edit::{self, Boot, Change};
 use super::estimate;
 use super::facts::{Env, Facts, Level};
@@ -27,6 +28,9 @@ pub enum State {
 #[derive(Debug, Clone)]
 pub enum Action {
     Run(Vec<String>),
+    /// Stop protecting / protect, checked (arming.rs).
+    Disarm(Lasting),
+    Arm(Lasting),
     Init,
     SigningKey,
     Prepare,
@@ -290,12 +294,28 @@ pub fn build(f: &Facts, env: &Env) -> Vec<Step> {
 
     // Service
     let enabled = item("enabled").is_some_and(|i| i.value == "enabled");
-    let running = !f.header.daemon.starts_with("not running");
-    v.push(step("enable", "Service", "Start panicord at boot and now", if enabled && running { State::Done } else if enrolled && have_cfg { State::Open } else { State::Blocked("enrol and configure first".into()) },
-        "Arms after every boot as soon as the dongle is there.", "systemctl enable --now panicord", Action::Run(vec!["systemctl".into(), "enable".into(), "--now".into(), "panicord".into()])));
-    v.push(step("restart", "Service", "Restart panicord (reads the configuration again)", State::Info,
-        "A clean disarm, then arming with the current panicor.toml and a new baseline.", "systemctl restart panicord", Action::Run(vec!["systemctl".into(), "restart".into(), "panicord".into()])));
-    v.push(step("stop", "Service", "Stop panicord (disarm)", State::Info, "A clean disarm; the machine is not protected afterwards.", "systemctl stop panicord", Action::Run(vec!["systemctl".into(), "stop".into(), "panicord".into()])));
+    let running = f.header.daemon != super::facts::DISARMED;
+    let ready = enrolled && have_cfg;
+    if running {
+        let how = "Ends panicord cleanly: nothing is wiped, nothing powers off. Afterwards this machine is NOT protected: you can move it and unplug the dongle.";
+        let (title, then) = if enabled {
+            ("Disarm until the next reboot", "panicor arms again at the next boot, or when you arm it here.")
+        } else {
+            ("Disarm this machine", "panicor is not set to arm at boot: it stays disarmed until you arm it.")
+        };
+        v.push(step("disarm", "Service", title, State::Info, format!("{how} {then}"), "panicorctl disarm", Action::Disarm(Lasting::UntilReboot)));
+        if enabled {
+            v.push(step("disarm_permanent", "Service", "Disarm permanently (also after a reboot)", State::Info,
+                format!("{how} It stays disarmed, also after a reboot, until you arm it again."), "panicorctl disarm --permanent", Action::Disarm(Lasting::Permanent)));
+        }
+        v.push(step("restart", "Service", "Disarm and arm again (reads the configuration)", State::Info,
+            "A clean disarm, then arming with the current panicor.toml and a new baseline.", "systemctl restart panicord", Action::Run(vec!["systemctl".into(), "restart".into(), "panicord".into()])));
+    } else if ready {
+        v.push(step("arm", "Service", "Arm: protect this machine now", State::Info,
+            "Starts panicord and waits until it is armed. Keep the machine still meanwhile: movement while arming counts as an alarm.", "panicorctl arm", Action::Arm(Lasting::UntilReboot)));
+    }
+    v.push(step("enable", "Service", "Arm now and after every boot", if enabled { State::Done } else if ready { State::Open } else { State::Blocked("enrol and configure first".into()) },
+        "Arms now, and after every boot as soon as the dongle is there.", "panicorctl arm --permanent", Action::Arm(Lasting::Permanent)));
     v.push(step("reboot", "Service", "Coordinated reboot", State::Info, "Every service stops in order, the shutdown hook wipes the keys at the end; motion meanwhile still triggers.", "panicorctl reboot", Action::Run(vec!["panicorctl".into(), "reboot".into()])));
     v.push(step("poweroff", "Service", "Coordinated power-off", State::Info, "As the reboot, ending in a power-off.", "panicorctl poweroff", Action::Run(vec!["panicorctl".into(), "poweroff".into()])));
 
@@ -446,6 +466,17 @@ fn init_args(env: &Env, io: &mut Io) -> Result<Vec<String>, String> {
     Ok(a)
 }
 
+fn live(f: &Facts) -> arming::Live {
+    arming::Live { state_dir: f.config.as_ref().map(|c| c.system.state_dir.clone()).unwrap_or_else(|| "/run/panicor".into()) }
+}
+
+/// Print the whole message; its first line is the step's result.
+fn told(io: &mut Io, m: &str) -> String {
+    let (first, rest) = m.split_once('\n').unwrap_or((m, ""));
+    writeln!(io.out, "{first}\n{rest}").ok();
+    first.to_string()
+}
+
 /// Run a step. Returns a one-line result.
 pub fn run(s: &Step, env: &Env, f: &Facts, io: &mut Io) -> Result<String, String> {
     if let Some(d) = &s.danger {
@@ -454,7 +485,7 @@ pub fn run(s: &Step, env: &Env, f: &Facts, io: &mut Io) -> Result<String, String
     if s.state == State::Done && !matches!(s.action, Action::Text) && !io.yes(&format!("is done: {}. Run it again?", s.title)).map_err(|e| e.to_string())? {
         return Ok("left as it is".into());
     }
-    let restart_note = "panicord reads panicor.toml at start: Service → Restart applies it (a clean disarm and re-arming)";
+    let restart_note = "panicord reads panicor.toml at start: Service → \"Disarm and arm again\" applies it";
     match &s.action {
         Action::Wizard => super::wizard::run(env, io, None),
         Action::KitExport => super::maint::export(env, f, io),
@@ -465,6 +496,21 @@ pub fn run(s: &Step, env: &Env, f: &Facts, io: &mut Io) -> Result<String, String
             Ok(String::new())
         }
         Action::Run(args) => run_cmd(io, args),
+        Action::Disarm(lasting) => {
+            let q = if *lasting == Lasting::Permanent { "Disarm permanently, also after a reboot?" } else { "Disarm now?" };
+            if !io.yes(&format!("{q} This machine is then NOT protected.")).map_err(|e| e.to_string())? {
+                return Ok("still armed, nothing changed".into());
+            }
+            let m = arming::disarm(&mut live(f), *lasting, &arming::who(), f.config.as_ref().is_some_and(|c| c.system.red_mode))?;
+            Ok(told(io, &m))
+        }
+        Action::Arm(lasting) => {
+            writeln!(io.out, "arming, do not move the machine ...").ok();
+            // the file, not `f`: the wizard has just written it
+            let dry_run = panicord::config::Config::load(&env.config).is_ok_and(|c| c.dry_run);
+            let m = arming::arm(&mut live(f), *lasting, &arming::who(), dry_run)?;
+            Ok(told(io, &m))
+        }
         Action::Init => {
             let a = init_args(env, io)?;
             provision(env, io, &a)
@@ -602,7 +648,7 @@ fn with_panicord_stopped(env: &Env, io: &mut Io, f: impl FnOnce(&mut Io) -> Resu
     let state = env.cmd(&["systemctl", "is-active", "panicord"]).unwrap_or_default();
     let active = !matches!(state.as_str(), "" | "inactive" | "failed" | "unknown");
     if active {
-        if !io.yes("panicord is running and holds the dongle. Stop it meanwhile (the machine is NOT protected until it runs again)?").map_err(|e| e.to_string())? {
+        if !io.yes("panicor is armed and uses the dongle. Disarm meanwhile (the machine is NOT protected until it is armed again)?").map_err(|e| e.to_string())? {
             return Ok("not started".into());
         }
         run_cmd(io, &["systemctl".into(), "stop".into(), "panicord".into()])?;
@@ -631,7 +677,7 @@ pub fn tune_with_rail(env: &Env, io: &mut Io, rail: &[super::frame::RailItem]) -
     let state = env.cmd(&["systemctl", "is-active", "panicord"]).unwrap_or_default();
     let active = !matches!(state.as_str(), "" | "inactive" | "failed" | "unknown");
     if active {
-        if !io.yes("panicord is running and holds the dongle. Stop it while tuning (the machine is NOT protected meanwhile)?").map_err(|e| e.to_string())? {
+        if !io.yes("panicor is armed and uses the dongle. Disarm while tuning (the machine is NOT protected meanwhile)?").map_err(|e| e.to_string())? {
             return Ok("not started".into());
         }
         run_cmd(io, &["systemctl".into(), "stop".into(), "panicord".into()])?;
@@ -827,6 +873,36 @@ mod tests {
         run(s, &env, &f, &mut Io { input: &mut input, out: &mut out, lines: None }).unwrap();
         assert_eq!(fs::read_to_string(root.join("proc/sys/kernel/sysrq")).unwrap(), "16");
         assert!(fs::read_to_string(root.join(edit::SYSCTL_FILE)).unwrap().contains("kernel.sysrq = 16"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn arming_and_disarming_are_labelled_as_such() {
+        let (root, env) = fake("arming-steps");
+        let mut f = gather(&env);
+        let enabled = |f: &mut Facts, v: &str| {
+            let sv = f.sections.iter_mut().find(|s| s.name == "Service").unwrap();
+            sv.items.retain(|i| i.key != "enabled");
+            sv.items.push(super::super::facts::Item { key: "enabled".into(), label: "".into(), level: Level::Ok, value: v.into(), detail: "".into() });
+        };
+        let title = |f: &Facts, k: &str| build(f, &env).iter().find(|s| s.key == k).map(|s| s.title.clone());
+
+        assert_eq!(f.header.daemon, "DISARMED");
+        assert_eq!(title(&f, "arm").unwrap(), "Arm: protect this machine now");
+        assert!(title(&f, "disarm").is_none() && title(&f, "restart").is_none());
+
+        f.header.daemon = "ARMED".into();
+        enabled(&mut f, "enabled");
+        assert_eq!(title(&f, "disarm").unwrap(), "Disarm until the next reboot");
+        assert!(title(&f, "disarm_permanent").unwrap().contains("also after a reboot") && title(&f, "arm").is_none());
+        // not set to arm at boot: no promise about the next one
+        enabled(&mut f, "disabled");
+        assert_eq!(title(&f, "disarm").unwrap(), "Disarm this machine");
+        assert!(title(&f, "disarm_permanent").is_none());
+        // no label calls it starting or stopping a service
+        for s in build(&f, &env).iter().filter(|s| s.section == "Service") {
+            assert!(!s.title.contains("panicord"), "{}", s.title);
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 }

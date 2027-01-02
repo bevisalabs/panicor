@@ -2438,3 +2438,41 @@ No deprecation warning from `tls.rs`, without a second crypto library (aws-lc-rs
 
 - Host tests time out now and then ("daemon did not arm", "timeout"), also before this change.
   Not caused by disk load (tried); the cause is not known.
+
+---
+
+# PLAN: `panicorctl disarm` and `panicorctl arm` (`feat/ctl-disarm`)
+
+Status: **implemented**, PR into `dev` (requested 2027-01-02); the check on the test machine is open.
+
+## Goal
+
+Disarming on purpose is a command of panicorctl and visible in its Overview, instead of
+`systemctl stop panicord` or a step at the end of the Service section.
+
+## Steps
+
+- [x] 1. `panicorctl disarm` (root): a clean stop of the service, checked ("NOT disarmed" if
+      anything still runs), then says until when: the next reboot if panicor arms at boot, otherwise
+      until it is armed again. `--permanent` also switches arming at boot off.
+- [x] 2. `panicorctl arm` (root): waits until armed (at most 15 s), otherwise an error with
+      panicord's reason. `--permanent` also arms after every boot.
+- [x] 3. The application: Arm or Disarm is the first step of the Overview; Disarm asks first. Labels
+      (owner): arming and disarming, never starting or stopping panicord: "Disarm until the next
+      reboot", "Disarm permanently (also after a reboot)", "Arm: protect this machine now", "Arm now
+      and after every boot", "Disarm and arm again (reads the configuration)".
+- [x] 4. The state is ARMED, ARMED (dry run: only logs) or DISARMED, since when, and what the next
+      boot does. Found on the way: without root, `status` called an armed machine "not armed"; it
+      now says that only root can see it.
+- [x] 5. Journal: who disarmed or armed (`journalctl -t panicorctl`).
+- [x] 6. Tests: `arming.rs` and the labels (unit tests), `vmtest.sh --control` with real systemd;
+      `usage.md`, `getting-started.md`.
+- [ ] 7. Test machine: disarm, move, arm, in dry run first.
+
+panicord and the protocol do not change.
+
+## Decided (owner, 2027-01-02)
+
+- A disarm lasts until the next reboot by default, not for a set time: arming while the machine is
+  being carried counts as motion and would power it off.
+- No extra passphrase: root can stop the service anyway.

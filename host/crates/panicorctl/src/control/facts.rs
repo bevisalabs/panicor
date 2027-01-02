@@ -174,6 +174,9 @@ fn hostname() -> String {
     String::from_utf8_lossy(&buf[..buf.iter().position(|&b| b == 0).unwrap_or(0)]).into_owned()
 }
 
+/// The header's state while panicord does not run.
+pub const DISARMED: &str = "DISARMED";
+
 pub fn gather(env: &Env) -> Facts {
     let config_text = fs::read_to_string(&env.config).ok();
     let parsed = config_text.as_deref().map(Config::parse);
@@ -197,10 +200,12 @@ pub fn gather(env: &Env) -> Facts {
     let armed = if env.live { panicord::ctl::request(&state_dir, "status") } else { None };
     let active = env.cmd(&["systemctl", "is-active", "panicord"]).unwrap_or_default();
     h.daemon = match (armed.as_deref(), active.as_str(), config.as_ref().map(|c| c.dry_run)) {
-        (Some("armed"), _, Some(true)) => "armed (dry run)".into(),
+        (Some("armed"), _, Some(true)) => "ARMED (dry run: only logs)".into(),
         (Some("armed"), _, _) => "ARMED".into(),
-        (Some(_), _, _) | (None, "active" | "activating", _) => "running, not armed (arming or waiting for the dongle)".into(),
-        _ => "not running".into(),
+        // the control socket answers root only: do not guess
+        (None, "active" | "activating", _) if h.unprivileged => "running (armed or not: only root can see it, sudo panicorctl status)".into(),
+        (Some(_), _, _) | (None, "active" | "activating", _) => "arming, NOT protected yet (or waiting for the dongle)".into(),
+        _ => DISARMED.into(),
     };
     h.secure_boot = fs::read(env.path("/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"))
         .ok()
@@ -447,7 +452,17 @@ pub fn gather(env: &Env) -> Facts {
     if let Some(en) = env.cmd(&["systemctl", "is-enabled", "panicord"]) {
         sv.push(item("enabled", "Start at boot", if en == "enabled" { Level::Ok } else { Level::Warn }, en.clone(), if en == "enabled" { "armed after every boot" } else { "systemctl enable panicord" }));
     }
-    sv.push(item("state", "State", if h.daemon.starts_with("ARMED") { Level::Ok } else { Level::Warn }, h.daemon.clone(), ""));
+    let about = match h.daemon.as_str() {
+        DISARMED => {
+            // empty before the first stop since the boot
+            let since = env.cmd(&["systemctl", "show", "panicord", "-p", "InactiveEnterTimestamp", "--value"]).filter(|t| !t.is_empty());
+            let since = since.map(|t| format!("since {t}; ")).unwrap_or_default();
+            let at_boot = sv.iter().any(|i| i.key == "enabled" && i.value == "enabled");
+            format!("{since}not protected; {}", if at_boot { "arms again at the next boot, or now: panicorctl arm" } else { "stays so after a reboot; arm it: panicorctl arm --permanent" })
+        }
+        _ => String::new(),
+    };
+    sv.push(item("state", "State", if h.daemon == "ARMED" { Level::Ok } else { Level::Warn }, h.daemon.clone(), about));
     if let Some(j) = env.cmd(&["journalctl", "-u", "panicord", "--no-pager", "-o", "short-iso", "-g", "triggered:", "-n", "1"]) {
         if let Some(l) = j.lines().last().filter(|l| l.contains("triggered:")) {
             sv.push(item("last_trigger", "Last trigger", Level::Info, l.split_whitespace().next().unwrap_or(""), l.split("triggered:").nth(1).unwrap_or("").trim()));

@@ -1,5 +1,7 @@
 //! panicorctl: coordinated reboot and power-off while panicord is armed (PLAN.md C20/C21).
 //!
+//!   panicorctl disarm [--permanent]  stop protecting: until the next reboot, or for good
+//!   panicorctl arm [--permanent]     protect now; --permanent: also after every boot
 //!   panicorctl reboot | poweroff    announce to panicord (root only), then systemctl
 //!   panicorctl ctrl-alt-del         armed: trigger; otherwise reboot
 //!   panicorctl status [--json]      what this machine is configured for (read-only)
@@ -34,6 +36,8 @@ const OTHER_HOOKS_MS: u64 = 1000;
 fn usage() -> ExitCode {
     eprintln!(
         "usage: panicorctl                 setup (wizard) and control of panicor (root; read-only without)\n       \
+         panicorctl disarm [--permanent]   stop protecting this machine until the next reboot (--permanent: also after it)\n       \
+         panicorctl arm [--permanent]      protect this machine now (--permanent: also after every boot)\n       \
          panicorctl reboot | poweroff | status [--json] [--config PATH] | control [--lines] [--config PATH]\n       \
          panicorctl setup --answers FILE   unattended setup (docs/control-concept.md §7)\n       \
          panicorctl tune [--config PATH] [--lines] [--seconds N] [--margin M] [--adopt] [--state-dir DIR]\n       \
@@ -63,6 +67,8 @@ fn control(rest: &[&str]) -> ExitCode {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["disarm", rest @ ..] => arming("disarm", rest),
+        ["arm", rest @ ..] => arming("arm", rest),
         ["reboot"] => coordinated(ctl::Kind::Reboot),
         ["poweroff"] => coordinated(ctl::Kind::Poweroff),
         // Armed: a trigger (C37), the reply comes once it ran. Otherwise a plain reboot.
@@ -191,6 +197,39 @@ fn tune(args: &[&str]) -> ExitCode {
 fn is_root() -> bool {
     // SAFETY: plain syscall.
     unsafe { libc::geteuid() == 0 }
+}
+
+/// `panicorctl disarm | arm [--permanent]` (control/arming.rs).
+fn arming(what: &str, args: &[&str]) -> ExitCode {
+    use panicorctl::control::arming::{self, Lasting, Live};
+    let lasting = match args {
+        [] => Lasting::UntilReboot,
+        ["--permanent"] => Lasting::Permanent,
+        _ => return usage(),
+    };
+    if !is_root() {
+        eprintln!("panicorctl {what}: root only (sudo panicorctl {what})");
+        return ExitCode::from(1);
+    }
+    let cfg = panicord::config::Config::load(&config_arg(&[])).ok();
+    let mut sys = Live { state_dir: cfg.as_ref().map(|c| c.system.state_dir.clone()).unwrap_or_else(|| STATE_DIR.into()) };
+    let who = arming::who();
+    let r = if what == "disarm" {
+        arming::disarm(&mut sys, lasting, &who, cfg.is_some_and(|c| c.system.red_mode))
+    } else {
+        eprintln!("arming, do not move the machine ...");
+        arming::arm(&mut sys, lasting, &who, cfg.is_some_and(|c| c.dry_run))
+    };
+    match r {
+        Ok(m) => {
+            println!("{m}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("panicorctl {what}: {e}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 /// Announce, then hand over to systemd: armed, past panicord's own inhibitor through PID 1.

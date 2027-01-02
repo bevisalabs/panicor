@@ -147,7 +147,10 @@ pub fn done(id: Id, f: &Facts, env: &Env, st: &[Step]) -> bool {
 /// Setup complete (docs/control-concept.md §2): identity, an enrolled dongle, a valid
 /// panicor.toml, the service enabled. Without it `panicorctl` opens the wizard.
 pub fn complete(f: &Facts, env: &Env, st: &[Step]) -> bool {
-    f.config.is_some() && [Id::Identity, Id::Dongle, Id::DryRun].iter().all(|&i| done(i, f, env, st))
+    // disarmed on purpose is not an unfinished setup: armed at the next boot, or (disarmed
+    // permanently) already past the dry run. The Overview then offers to arm.
+    let set_up = done(Id::DryRun, f, env, st) || done(Id::Protect, f, env, st);
+    f.config.is_some() && set_up && [Id::Identity, Id::Dongle].iter().all(|&i| done(i, f, env, st))
 }
 
 /// How many steps are still open.
@@ -342,9 +345,9 @@ fn step(id: Id, env: &Env, f: &Facts, io: &mut Io, done: bool) -> Result<Nav, St
         Id::Policies => decide(id, env, f, io, expert),
         Id::DryRun => {
             if done {
-                return Ok(choose(io, "panicord runs at boot already; continue")?.unwrap_or(Nav::Next));
+                return Ok(choose(io, "panicor arms at every boot already; continue")?.unwrap_or(Nav::Next));
             }
-            if let Some(n) = choose(io, "Start panicord in dry run")? {
+            if let Some(n) = choose(io, "Arm in dry run (alarms are only logged)")? {
                 return Ok(n);
             }
             if f.config.as_ref().is_some_and(|c| !c.dry_run) {
@@ -374,7 +377,10 @@ fn step(id: Id, env: &Env, f: &Facts, io: &mut Io, done: bool) -> Result<Nav, St
             run_step(env, f, io, "arm_for_real")?;
             let f = facts::gather(env);
             if f.config.as_ref().is_some_and(|c| !c.dry_run) {
-                run_step(env, &f, io, "restart")?;
+                // disarmed meanwhile (a would-be trigger ends the dry run): arm instead
+                let armed = f.header.daemon != facts::DISARMED;
+                let at_boot = self::done(Id::DryRun, &f, env, &steps::build(&f, env));
+                run_step(env, &f, io, if armed { "restart" } else if at_boot { "arm" } else { "enable" })?;
             }
             Ok(Nav::Next)
         }
@@ -483,6 +489,30 @@ mod tests {
         let mut inp = input.as_bytes();
         let r = run(env, &mut Io { input: &mut inp, out: &mut out, lines: None }, from);
         (r, String::from_utf8(out).unwrap())
+    }
+
+    /// A machine that was disarmed on purpose opens the Overview with its Arm step, not the wizard.
+    #[test]
+    fn a_disarmed_machine_is_set_up() {
+        let (root, env) = fake("disarmed");
+        let mut f = facts::gather(&env);
+        for i in f.sections.iter_mut().flat_map(|s| &mut s.items).filter(|i| i.key == "pki") {
+            i.level = FactLevel::Ok;
+        }
+        let set = |f: &mut Facts, enabled: &str, dry_run: bool| {
+            f.config.as_mut().unwrap().dry_run = dry_run;
+            let sv = f.sections.iter_mut().find(|s| s.name == "Service").unwrap();
+            sv.items.retain(|i| i.key != "enabled");
+            sv.items.push(facts::Item { key: "enabled".into(), label: "".into(), level: FactLevel::Ok, value: enabled.into(), detail: "".into() });
+        };
+        assert_eq!(f.header.daemon, facts::DISARMED);
+        for (enabled, dry_run, expected) in [("enabled", true, true), ("enabled", false, true), ("disabled", false, true), ("disabled", true, false)] {
+            set(&mut f, enabled, dry_run);
+            let st = steps::build(&f, &env);
+            assert_eq!(complete(&f, &env, &st), expected, "{enabled}, dry_run {dry_run}");
+            assert!(find_step(&st, "arm").is_some());
+        }
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

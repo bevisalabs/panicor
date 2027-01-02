@@ -114,6 +114,8 @@ sud "printf '%s\n' 'SUBSYSTEM==\"tty\", ATTRS{idVendor}==\"0403\", ATTRS{idProdu
 if [ "$real" = --control ]; then
     # --- C25: everything through panicorctl control --lines (stdin), then checks ---
     ftdi_rule() { sud "printf '%s\n' 'SUBSYSTEM==\"tty\", ATTRS{idVendor}==\"0403\", ATTRS{idProduct}==\"6001\", SYMLINK+=\"panicor\", TAG+=\"systemd\", MODE=\"0600\"' > /etc/udev/rules.d/99-panicor.rules && udevadm control --reload && udevadm trigger --subsystem-match=tty --action=add && udevadm settle && sync" 60 >/dev/null; }
+    # an unfinished setup opens the wizard first: past its system check, then q (PLAN.md C38)
+    wiz='\nq\n'
     ctl_lines() { # $1 = input lines (\n separated); output to stdout
         sud "printf '$1' | panicorctl control --lines 2>&1" 600
     }
@@ -128,7 +130,7 @@ if [ "$real" = --control ]; then
     [ "$(item config | cut -d' ' -f1)" = bad ] && ok "status: panicor.toml missing reported" || bad "status: config state"
 
     step "C25 init + enrol through control"
-    out=$(ctl_lines "init\\ny\\nenroll\\n/dev/panicor\\nburn\\n$(printf 'y\\n%.0s' $(seq 14))q\\n")
+    out=$(ctl_lines "${wiz}init\\nn\\nenroll\\n/dev/panicor\\nburn\\n$(printf 'y\\n%.0s' $(seq 14))q\\n")
     echo "$out" | grep -aE "enrolled|FAILED|Write this|burn" | head -12
     grep -aq "Enrol the dongle: enrolled" <<<"$out" && ok "enrolled through control (eFuse burn after typing burn)" || bad "enrolment through control"
     ftdi_rule   # the printed rule is for the real dongle (303a:1001); the VM's is an FTDI adapter
@@ -138,12 +140,12 @@ if [ "$real" = --control ]; then
     step "C25 adopt: kernel.sysrq, init_on_free, power_off_ms, watchdog, calibration"
     sud "echo 438 > /proc/sys/kernel/sysrq" 30 >/dev/null   # same start on both (Arch has 16 already)
     sud "head -c 400M /dev/urandom > /var/tmp/cachefill && sync && cat /var/tmp/cachefill > /dev/null" 300 >/dev/null
-    out=$(ctl_lines "sysrq\\ny\\ninit_on_free\\ny\\nset:trigger.power_off_ms\\n20000\\nset:trigger.power_off_ms\\n900\\ny\\nwatchdog\\ny\\ncalibrate\\nq\\n")
+    out=$(ctl_lines "${wiz}sysrq\\ny\\ninit_on_free\\ny\\nset:trigger.power_off_ms\\n20000\\nset:trigger.power_off_ms\\n900\\nyes\\ny\\nwatchdog\\ny\\ncalibrate\\nq\\n")
     echo "$out" | grep -aE "^  [-+] |FAILED|outside|ms per GB|kernel.sysrq =|takes effect" | head -14
     grep -aq "outside" <<<"$out" && ok "control refuses an out-of-range value" || bad "out-of-range value accepted"
     [ "$(sud "cat /proc/sys/kernel/sysrq" 30 | tail -1)" = 16 ] && ok "kernel.sysrq = 16 active at once" || bad "kernel.sysrq not 16"
     sud "grep -aq 'kernel.sysrq = 16' /etc/sysctl.d/99-panicor.conf && grep -aq 'power_off_ms = 900' /etc/panicor/panicor.toml && grep -aq '^watchdog = \"/dev/watchdog0\"' /etc/panicor/panicor.toml" 30 \
-        && ok "files written: sysctl drop-in, power_off_ms, watchdog" || bad "files not as expected"
+        && ok "files written: sysctl drop-in, power_off_ms, watchdog" || { bad "files not as expected"; sud "cat /etc/sysctl.d/99-panicor.conf; grep -v '^#' /etc/panicor/panicor.toml" 30; }
     grep -aq "ms per GB" <<<"$out" && ok "calibration measured on this VM: $(echo "$out" | grep -o '[0-9]* ms per GB' | head -1)" || bad "calibration"
     header reboot_needed | grep -aq init_on_free && ok "status: reboot needed for init_on_free=1" || bad "status: no reboot-needed note"
     sud "panicord --config /etc/panicor/panicor.toml --check" 60 >/dev/null && ok "panicord accepts the adopted configuration" || bad "panicord --check after adopting"
@@ -158,10 +160,30 @@ if [ "$real" = --control ]; then
     [ "$(item drop_cache)" = "ok emptied" ] && ok "status: page cache emptied after the wipe (init_on_free active)" || bad "status: drop_cache $(item drop_cache)"
     item drop_time
     [ "$(item 'SysRq keyboard' | cut -d' ' -f1)" = ok ] && ok "status: SysRq keyboard ok (kernel.sysrq = 16 after the boot)" || bad "status: sysrq"
-    out=$(ctl_lines "enable\\nq\\n")
-    armed_within 60 && ok "Service -> Start through control: armed" || bad "not armed after enable"
+    out=$(ctl_lines "${wiz}enable\\nq\\n")
+    armed_within 60 && ok "Service -> Arm now and after every boot, through control: armed" || bad "not armed after enable"
     sud "journalctl -u panicord -b --no-pager | grep -aq 'page cache after the wipe: emptied'" 30 && ok "panicord: page cache emptied in the trigger" || bad "panicord: drop_cache not active"
-    [ "$(header daemon)" = "armed (dry run)" ] && ok "status header: armed (dry run)" || bad "status header: $(header daemon)"
+    [ "$(header daemon)" = "ARMED (dry run: only logs)" ] && ok "status header: armed (dry run)" || bad "status header: $(header daemon)"
+
+    step "panicorctl disarm and arm"
+    # the emulated USB link stalls for more than 300 ms now and then: an alarm, which ends the dry run
+    sud "sed -i '/^dry_run/a [link]\ntimeout_ms = 1000' /etc/panicor/panicor.toml && panicord --config /etc/panicor/panicor.toml --check >/dev/null && systemctl restart panicord" 60 >/dev/null || bad "link timeout for the VM"
+    armed_within 60 || bad "not armed with the new link timeout"
+    panicord_log() { sud "journalctl -u panicord -b --no-pager -o short-monotonic | grep -v ': check ' | tail -25" 30; }
+    out=$(sud "panicorctl disarm 2>&1; echo rc=\$?" 60)
+    grep -aq "DISARMED until the next reboot" <<<"$out" && grep -aq "rc=0" <<<"$out" && ok "disarm until the next reboot" || { bad "disarm: $out"; panicord_log; }
+    [ "$(header daemon)" = "DISARMED" ] && ok "status header: DISARMED" || bad "status header: $(header daemon)"
+    sud "! systemctl is-active -q panicord && systemctl is-enabled -q panicord" 30 >/dev/null && ok "panicord ended, still set for the next boot" || bad "unit state after disarm"
+    sud "journalctl -t panicorctl -b --no-pager | grep -aq 'disarming requested by' && journalctl -u panicord -b --no-pager | grep -aq 'stop requested: disarmed'" 30 >/dev/null \
+        && ok "journal: who disarmed, and a clean disarm" || bad "journal of the disarm"
+    out=$(sud "panicorctl arm 2>&1; echo rc=\$?" 60)
+    grep -aq "ARMED: dry run" <<<"$out" && grep -aq "rc=0" <<<"$out" && ok "arm waits until armed" || bad "arm: $out"
+    out=$(sud "panicorctl disarm --permanent 2>&1; echo rc=\$?" 60)
+    grep -aq "also after a reboot" <<<"$out" && grep -aq "rc=0" <<<"$out" && sud "! systemctl is-enabled -q panicord" 30 >/dev/null && ok "disarm --permanent" || bad "disarm --permanent: $out"
+    out=$(ctl_lines "${wiz}enable\\nq\\n")
+    grep -aq "ARMED: dry run" <<<"$out" && [ "$(header daemon)" = "ARMED (dry run: only logs)" ] && ok "armed again, now and after every boot, through control" || bad "arm through control: $(tail -5 <<<"$out")"
+    out=$(ctl_lines "disarm\\nn\\ndisarm\\ny\\nq\\n")
+    grep -aq "still armed, nothing changed" <<<"$out" && [ "$(header daemon)" = "DISARMED" ] && ok "disarm through control asks first" || { bad "disarm through control: $(tail -5 <<<"$out")"; panicord_log; }
     echo "$name: $pass passed, $fail failed"
     [ "$fail" = 0 ]; exit
 fi
