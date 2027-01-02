@@ -21,20 +21,29 @@ From an empty USB port to a protected machine. What panicor is: [README](../READ
 
 ## 1. Install
 
-There are no ready-made packages yet; you build one. This needs git, a C compiler and
-[Rust](https://rustup.rs) 1.88 or newer.
+There are no ready-made packages yet; you build one.
 
+**First the tools.** Debian:
+```
+sudo apt install git build-essential xz-utils curl
+```
+Arch Linux:
+```
+sudo pacman -S --needed git base-devel curl
+```
+You also need Rust 1.88 or newer, on both. Install it as described on
+[rustup.rs](https://rustup.rs), then open a new terminal.
+
+**Then the package.** Build it as your normal user, not as root:
 ```
 git clone https://github.com/bevisalabs/panicor.git
 cd panicor
 ```
-
 Debian:
 ```
 host/pkg/build-deb.sh
 sudo dpkg -i host/dist/panicor_*.deb
 ```
-
 Arch Linux:
 ```
 host/pkg/build-arch.sh
