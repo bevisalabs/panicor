@@ -79,21 +79,23 @@ leave with **q** and continue later.
 Stay in the dry run for a while (at least five minutes of normal use) before page 7. Type, bump
 the desk, close the lid. Then run `sudo panicorctl` again: it shows how long the dry run has
 lasted and what would have triggered. After an alarm in dry run the service stops; start it again
-with `sudo systemctl start panicord`. Once it stays quiet, finish page 7 (*Setup wizard* in the
+with `sudo panicorctl arm`. Once it stays quiet, finish page 7 (*Setup wizard* in the
 Overview).
 
 ## 3. Everyday use
 
 | You want to | Command |
 |---|---|
-| see whether you are protected | `panicorctl status` |
+| see whether you are protected | `sudo panicorctl status` |
 | change settings, see past alarms | `sudo panicorctl` |
 | restart the machine | `sudo panicorctl reboot` |
 | switch the machine off | `sudo panicorctl poweroff` |
-| move the machine yourself: disarm first | `sudo systemctl stop panicord` |
-| arm again | `sudo systemctl start panicord` |
+| **disarm,** to move the machine yourself | `sudo panicorctl disarm` |
+| **arm** again | `sudo panicorctl arm` |
 
-Once set up, panicor arms itself after every start, as soon as the dongle is there.
+Once set up, panicor arms itself after every start, as soon as the dongle is there. A disarm
+therefore lasts until the next reboot; `sudo panicorctl disarm --permanent` lasts until you arm it
+again. Keep the machine still while it arms: movement counts as an alarm then, too.
 
 **While armed, restart and switch off only with `panicorctl`.** It closes all programs properly
 and wipes the keys at the end. The desktop's restart button and a plain `systemctl reboot` are

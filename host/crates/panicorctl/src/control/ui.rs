@@ -96,6 +96,7 @@ impl Ui {
         }
         let name = SECTIONS[self.sec];
         if name == "Overview" {
+            let arming = (0..self.steps.len()).find(|&i| matches!(self.steps[i].key.as_str(), "disarm" | "arm"));
             let mut v: Vec<usize> = (0..self.steps.len())
                 .filter(|&i| matches!(self.steps[i].state, State::Open | State::Dirty) && self.steps[i].key != "sysrq_off" && (self.expert || !self.steps[i].expert))
                 .collect();
@@ -105,6 +106,8 @@ impl Ui {
                     v.insert(0, x);
                 }
             }
+            // always on top: the switch
+            v.splice(0..0, arming);
             return v;
         }
         (0..self.steps.len()).filter(|&i| self.steps[i].section == name && (self.expert || !self.steps[i].expert)).collect()
@@ -257,9 +260,9 @@ impl Ui {
             Some(r) => format!("» next: {}", r.title),
             None => "Nothing open.".into(),
         };
-        // "running, not armed (arming or waiting for the dongle)": the part before the reason
-        let daemon = hd.daemon.split(" (").next().unwrap_or_default();
-        let mut right = format!("{} · panicord: {daemon}", if self.expert { "Expert" } else { "Standard" });
+        // without the explanation in brackets, but a dry run is never shown as plain ARMED
+        let daemon = if hd.daemon.starts_with("ARMED (dry run") { "ARMED (dry run)" } else { hd.daemon.split(" (").next().unwrap_or_default() };
+        let mut right = format!("{} · {daemon}", if self.expert { "Expert" } else { "Standard" });
         if !hd.reboot_needed.is_empty() {
             right += &format!(" · reboot needed ({})", hd.reboot_needed.len());
         }
@@ -567,6 +570,24 @@ mod tests {
         ui.key(Key::Enter).unwrap();
         assert!(ui.visible().iter().all(|&i| { let s = &ui.steps[i]; (s.title.clone() + &s.explain + &s.key).to_lowercase().contains("watchdog") }));
         assert!(ui.key(Key::Char('q')).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The switch is the Overview's first step, and a dry run is never shown as plain ARMED.
+    #[test]
+    fn overview_starts_with_arm_or_disarm_and_the_header_shows_the_state() {
+        let (root, env) = fake("ui-arming");
+        let mut ui = Ui::new(&env);
+        ui.color = false;
+        assert_eq!(ui.steps[ui.visible()[0]].key, "arm");
+        assert!(ui.render(120, 40).join("\n").contains("· DISARMED ·"));
+        for (state, shown) in [("ARMED", "· ARMED ·"), ("ARMED (dry run: only logs)", "· ARMED (dry run) ·")] {
+            ui.facts.header.daemon = state.into();
+            ui.steps = steps::build(&ui.facts, &env);
+            assert_eq!(ui.steps[ui.visible()[0]].key, "disarm");
+            let f = ui.render(120, 40).join("\n");
+            assert!(f.contains(shown) && f.contains("Disarm"), "{f}");
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 

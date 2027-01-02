@@ -126,7 +126,7 @@ Sections, left to right; *Overview* first.
 
 | Section | Content |
 |---|---|
-| Overview | State (armed / dry run / not running), the dongle, last arming, what needs attention (red/yellow items with the step that fixes them), the last events |
+| Overview | Arm or Disarm, the state (ARMED / ARMED (dry run) / DISARMED), the dongle, last arming, what needs attention (red/yellow items with the step that fixes them), the last events |
 | Device | Dongle state, firmware version, USB path picture, link timing; enrol, reconfirm, firmware update; *Expert:* prepare, bootloader update, signing keys |
 | Detection | Live graph, tuning, sensitivity, all thresholds (Expert) |
 | Trigger | Disks covered, timings, page cache and power-off measurements |

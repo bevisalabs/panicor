@@ -73,7 +73,7 @@ explains the selected row: what it does, what it protects against and what it co
   trigger) as cards and the thresholds as old → new with their margin; **g** opens the live chart.
   The steps: [test-machine.md](test-machine.md#3-setup-and-dry-run).
 - **Dry run:** a would-be trigger is logged and ends the service, which systemd does not restart.
-  Start it again with `sudo systemctl start panicord`.
+  Arm it again with `sudo panicorctl arm`.
 
 ### Development boards
 
@@ -105,7 +105,7 @@ sudo panicorctl control --lines   # numbered menus, for small or simple terminal
 | Detection | live graph and tuning |
 | Trigger, Page cache | which keys are wiped, timing, emptying the page cache |
 | Physical access, Hardening | power button, suspend, lid, kernel settings |
-| Service | start, stop, restart, dry run, coordinated reboot and power-off |
+| Service | arm, disarm, coordinated reboot and power-off |
 | Events | armings, triggers, would-be triggers, refusals |
 | Maintenance | move to another machine with a kit, remove panicor |
 | Reference | SysRq keys, what stays in RAM |
@@ -153,6 +153,26 @@ init_on_free = true            # kernel command line, takes effect after a reboo
 ```
 The values pass the same checks as in the wizard. One that protects less than recommended is
 reported as a warning. Implementation: `host/crates/panicorctl/src/control/setup.rs`.
+
+## Arming and disarming
+
+```
+sudo panicorctl disarm               # until the next reboot
+sudo panicorctl disarm --permanent   # also after a reboot, until you arm it again
+sudo panicorctl arm                  # now
+sudo panicorctl arm --permanent      # now, and after every boot
+```
+The same steps are at the top of the Overview and under *Service*.
+
+- **Disarming** wipes nothing and powers nothing off. The command reports success only when panicord
+  has really ended. Who disarmed is in the journal (`journalctl -t panicorctl`).
+- **Arming** waits until the machine is protected, at most 15 seconds, and otherwise says why it is
+  not. Keep the machine still meanwhile: movement while arming is an alarm.
+- **The state** is ARMED, ARMED (dry run: only logs) or DISARMED. Only root can see whether
+  a running panicor is armed: `sudo panicorctl status`.
+- **Exit codes:** 0 done (or it was so already), 1 failed.
+
+Disarming needs root and nothing else. `systemctl stop panicord` does the same without the check.
 
 ## Reboot and power-off while armed
 

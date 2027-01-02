@@ -457,7 +457,7 @@ impl Wiz {
                 r.push(blank());
                 r.push(heading("Then"));
                 if self.step("enable").is_some_and(|s| s.state == State::Done) {
-                    r.push(text(vec![sp(style::PLAIN, "panicord runs already: it is restarted with the new values.")]));
+                    r.push(text(vec![sp(style::PLAIN, "panicor is armed with the new values.")]));
                 } else {
                     r.push(text(vec![sp(style::PLAIN, "panicord starts at boot and arms "), sp(style::TITLE, "in dry run"), sp(style::PLAIN, ": a trigger is only logged.")]));
                     r.push(text(vec![sp(style::PLAIN, "Use the machine normally for at least 5 minutes: carry it, close the lid, type.")]));
@@ -810,12 +810,15 @@ pub fn apply(w: &Wiz, env: &Env, out: &mut dyn Write) -> Result<String, String> 
     }
     let f = facts::gather(env);
     let st = steps::build(&f, env);
-    let service = if st.iter().any(|s| s.key == "enable" && s.state == State::Done) { "restart" } else { "enable" };
+    let has = |k: &str| st.iter().any(|s| s.key == k);
+    let at_boot = st.iter().any(|s| s.key == "enable" && s.state == State::Done);
+    // disarmed until the next reboot: there is nothing to restart
+    let service = if !at_boot { "enable" } else if has("restart") { "restart" } else { "arm" };
     if let Some(s) = st.iter().find(|s| s.key == service) {
         if !matches!(s.state, State::Blocked(_)) {
             let _ = writeln!(out, "== {}", s.title);
             match steps::run(s, env, &f, &mut Io { input: &mut yes, out, lines: None }) {
-                Ok(_) => done.push(if service == "enable" { "panicord started in dry run".into() } else { "panicord restarted".into() }),
+                Ok(_) => done.push(if service != "restart" { "armed".into() } else { "disarmed and armed again with the new values".into() }),
                 Err(e) => done.push(format!("{}: FAILED: {e}", s.title)),
             }
         }
