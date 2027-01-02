@@ -17,6 +17,9 @@ cargo build --release
 cargo test --release
 ```
 
+Keep the path of the checkout short (up to about 60 characters): the tests create Unix sockets
+below `host/target/tmp`, and Linux limits a socket path to 107 characters.
+
 ## Packages
 
 ```
