@@ -1,154 +1,175 @@
 # panicor
 
-A USB-A dongle that powers a Linux machine off when the machine is moved, when the dongle is
-removed, or when the authenticated link to it fails. Before the power-off the dm-crypt keys
-are wiped from the kernel.
+panicor switches a Linux machine off when somebody moves it or carries it away.
+
+A small USB dongle with a motion sensor sits in the machine. A background service watches the
+dongle. When the machine is moved, the dongle is pulled out, or the dongle stops answering, the
+service removes the disk encryption keys from memory and cuts the power. Whoever takes the
+machine gets one that is switched off, with its disk locked.
+
+It is meant for people who leave a running Linux machine with an encrypted disk (LUKS) somewhere
+it could be taken: a home server, a workstation, a laptop on a desk.
+
+> [!WARNING]
+> - **A trigger powers the machine off at once, without saving.** Unsaved work is lost, as if the
+>   plug had been pulled. The data on the disk stays and opens with your passphrase as usual.
+> - **Start with the dry run** (the default): panicor then only logs what it would have done. Do
+>   your first tests on a machine with nothing important on it.
+> - **panicor is under development.** It runs on a development board; the finished dongle has
+>   been designed but not built yet. Configuration and protocol can change without notice.
+
+## How it works
 
 ```mermaid
 flowchart LR
-  subgraph Dongle["USB-A dongle"]
-    IMU["BNO085<br/>9-axis IMU (SPI)"] --> MCU["ESP32-C5<br/>motion detection<br/>P-256 device key in eFuse"]
-  end
-  MCU -- "USB-Serial-JTAG, TLS 1.3<br/>X25519, mutual auth + pinning" --> D["panicord<br/>(root, Rust)"]
-  D -- "motion / fault / timeout /<br/>unplug / TLS failure" --> T["wipe dm-crypt keys<br/>→ power off"]
+  D["Dongle<br/>motion sensor"] -- "encrypted USB link:<br/>all quiet, many times a second" --> S["panicord<br/>service on your machine"]
+  S -- "movement, silence,<br/>dongle removed or replaced" --> W["Wipe the disk keys<br/>from memory"] --> O["Power off"]
 ```
 
-> **Devkit stage.** Firmware and host tools run on an ESP32-C5 devkit with a BNO085 breakout
-> (`docs/hardware-tests.md`); the PCB for the ESP32-C5 is being designed (`PLAN.md` C43). The
-> earlier ESP32-H2 design and devkit are history (C42).
+The dongle and your machine are paired once, and each then accepts only the other. While
+panicor is **armed**, anything other than a steady "all quiet" from your own dongle counts as an
+alarm. Cutting the connection or plugging in a different dongle therefore does not help a thief.
 
-**Dry run is the default.** `panicord` only logs the trigger until `dry_run = false` is set
-in its configuration. Test in dry run first.
+## What you need
 
-## Repository
-
-| Path | Content |
-|---|---|
-| [CONCEPT.md](CONCEPT.md) | design rationale and threat model |
-| [PLAN.md](PLAN.md) | implementation plan and status |
-| [docs/protocol.md](docs/protocol.md) | wire protocol (link frames, TLS session, provisioning) + test vectors |
-| [docs/sensor-wiring.md](docs/sensor-wiring.md) | BNO085 binding (PCB and devkit) |
-| [docs/hardening.md](docs/hardening.md) | Secure Boot, flash encryption, release procedure (irreversible steps) |
-| `host/` | Rust workspace: `panicord` (daemon), `panicorctl` (setup wizard and control, coordinated reboot/power-off, shutdown hook), the provisioning library (`panicor-provision`, also a developer tool, not packaged), simulator, tests; `pkg/` Debian and Arch packages, `vmtest/` VM tests |
-| `firmware/` | ESP-IDF 5.5 firmware (C) |
-| `hardware/` | KiCad project, generators, BOM ([hardware/README.md](hardware/README.md)) |
-
-## Build and test
-
-Host (Rust):
-```
-cd host
-cargo build --release
-cargo test --release
-```
-
-Firmware (ESP32-C5, device key in eFuse; ESP-IDF release/v6.1 pinned in `firmware/idf-version`,
-installed at `~/esp/esp-idf-v6.1`; a build with another ESP-IDF stops):
-```
-cd firmware
-idf.py -B build -D SDKCONFIG=build/sdkconfig build
-make -C components/panicor_core/test        # host-run unit tests (ASan/UBSan)
-```
-Variants:
-```
-idf.py -B build-devkit -D SDKCONFIG=build-devkit/sdkconfig \
-       -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.swkey;sdkconfig.defaults.devkit-c5" build
-                                     # devkit with the software key
-firmware/tools/secure.sh build dev|release   # Secure Boot builds (docs/hardening.md)
-```
-
-Firmware/host interop (the firmware's link, TLS and provisioning code built for the ESP-IDF
-linux target, driven by the real host tools over a pty):
-```
-cd firmware/test/linux-device
-idf.py --preview set-target linux && idf.py build
-./run-interop.sh
-```
+- **A Linux machine:** x86_64, systemd, Debian 13 or newer, or Arch Linux.
+- **An encrypted disk** (LUKS/dm-crypt). Without one panicor still powers the machine off, but
+  the disk can simply be read afterwards.
+- **A free USB-A port directly on the machine.** With a hub or an extension cable, the dongle
+  could be left lying still while the machine is carried away.
+- **A dongle, which you currently have to build.** You need an ESP32-C5 board and a BNO085 sensor
+  board, [wired together](docs/sensor-wiring.md#devkit-setup-esp32-c5) and loaded with the
+  [panicor firmware](docs/development.md#firmware). The [finished circuit board](hardware/README.md)
+  has not been built or tested yet.
 
 ## Install
 
-Packages for Debian 13+ and Arch Linux (built from the release binaries):
-```
-cd host && ./dist.sh          # dist/panicor_VERSION-1_amd64.deb, dist/panicor-VERSION-1-x86_64.pkg.tar.zst
-sudo dpkg -i panicor_*.deb                       # Debian
-sudo pacman -U panicor-*.pkg.tar.zst             # Arch
-```
-They install `/usr/bin/{panicord,panicorctl}`, the unit, the shutdown hook
-(`/usr/lib/systemd/system-shutdown/panicor`), the Ctrl-Alt-Del redirection, the suspend hook
-and the reference configuration `/etc/panicor/panicor.toml.example` (every value with its
-default). Nothing is enabled. Removal (`dpkg -r` / `pacman -R`, or `panicorctl` → Maintenance)
-disarms cleanly and restores systemd's Ctrl-Alt-Del; it keeps the keys in `/etc/panicor` and
-the device records in `/var/lib/panicor` (`dpkg -P` removes the records, never key files).
+There are no ready-made packages yet; you build one. This needs git, a C compiler and
+[Rust](https://rustup.rs) 1.88 or newer.
 
-## First use: `sudo panicorctl`
+```
+git clone https://github.com/bevisalabs/panicor.git
+cd panicor
+```
+
+Debian:
+```
+host/pkg/build-deb.sh
+sudo dpkg -i host/dist/panicor_*.deb
+```
+
+Arch Linux:
+```
+host/pkg/build-arch.sh
+sudo pacman -U host/dist/panicor-*.pkg.tar.zst
+```
+
+The service is not started by the installation. A few system settings do change right away, for
+example Ctrl-Alt-Del; see [what the package installs](docs/usage.md#what-the-package-installs).
+
+## First setup
+
+Put the machine where it will stay, plug the dongle in and run:
 
 ```
 sudo panicorctl
 ```
-On a machine that is not set up yet it starts the **setup wizard**: seven full-screen pages
-(the twelve steps of [docs/control-concept.md](docs/control-concept.md), grouped):
 
-```mermaid
-flowchart LR
-  A[1 This machine] --> B[2 Identity and dongle] --> C[3 Detection] --> D[4 Protection rules]
-  D --> E[5 Hardening] --> F[6 Review and dry run] --> G[7 Protect for real]
-```
+A setup wizard leads you through seven pages. It recommends a value for every choice, and you can
+leave with **q** and continue later.
 
-A progress rail on the left, the page's questions grouped on the right: one row per value
-with its recommendation for this machine (laptop, desktop or server) marked ✓, a details box
-for the row under the cursor (what it does, protects against, costs). **↑↓** move, **←→** or
-**Space** change a value in place, **Enter** edits a number or goes to the next page, **a**
-takes every recommendation of the page, **Esc** back, **q** leaves; **x** switches Standard /
-Expert. Nothing is written before page 6, which shows the whole change once (a value that
-protects less than recommended needs a typed `yes`); page 7 switches from the dry run to
-protection after a typed `protect`. Progress comes from the system: `sudo panicorctl` resumes
-at the first open page. The Detection page's tuning shows the three phases as cards, the
-thresholds as old → new with their margin, and the live chart on **g**.
-`panicorctl control --lines` keeps the line dialog (small or dumb terminals, scripts).
+1. **This machine:** what it offers, and whether it is a laptop, a desktop or a server.
+2. **Identity and dongle:** pairs the two. Do this in a place you trust. Pairing is final for the
+   dongle, and the wizard tells you before it does anything to the chip that cannot be undone.
+   With a self-built development dongle, answer **n** to "Project CA on this host?"
+   ([why](docs/usage.md#development-boards)).
+3. **Detection:** measures your desk at rest, harmless bumps and real movement, then suggests how
+   sensitive to be.
+4. **Protection rules:** what else should trigger.
+5. **Hardening:** settings of your system that close gaps around panicor.
+6. **Review and dry run:** shows the settings, writes them and starts the service in dry run.
+7. **Protect for real:** the switch from logging to powering off. You have to type `protect`.
 
-No paths are needed: the configuration is `/etc/panicor/panicor.toml` (created with only
-`dry_run = true`; every value left out has its default), the identity is in `/etc/panicor`, the
-device records in `/var/lib/panicor`, the dongle is `/dev/panicor` (the udev rule the
-enrolment installs; the ESP32-C5 shares VID/PID `303a:1001` with every Espressif board, so the
-rule matches its serial number).
+Stay in the dry run for a while (at least five minutes of normal use) before page 7. Type, bump
+the desk, close the lid. Then run `sudo panicorctl` again: it shows how long the dry run has
+lasted and what would have triggered. After an alarm in dry run the service stops; start it again
+with `sudo systemctl start panicord`. Once it stays quiet, finish page 7 (*Setup wizard* in the
+Overview).
 
-Unattended (test machines, VM tests, fleets): `sudo panicorctl setup --answers FILE`, the
-wizard's steps from a TOML file (format: `host/crates/panicord/src/control/setup.rs`).
+## Everyday use
 
-## Afterwards: `panicorctl`
+| You want to | Command |
+|---|---|
+| see whether you are protected | `panicorctl status` |
+| change settings, see past alarms | `sudo panicorctl` |
+| restart the machine | `sudo panicorctl reboot` |
+| switch the machine off | `sudo panicorctl poweroff` |
+| move the machine yourself: disarm first | `sudo systemctl stop panicord` |
+| arm again | `sudo systemctl start panicord` |
 
-```
-sudo panicorctl              # the dashboard (the wizard while the setup is incomplete)
-panicorctl                   # read-only overview without root
-panicorctl status [--json]   # the same for scripts
-sudo panicorctl control --lines   # numbered menus (small or dumb terminals)
-```
-Sections: Overview (what needs attention, the recommended next step), Device (enrol,
-reconfirm, firmware update, USB path; Expert: prepare, signing keys, bootloader, the dongle's
-counters), Configuration, Detection (live graph and tuning), Trigger, Page cache, Physical
-access, Hardening, Service, Events, Maintenance (move to another machine with a kit, remove),
-Reference. Every value of panicor.toml is shown with what it does, what it protects against,
-what it costs, the recommendation for this machine and its default; a change that lowers the
-protection needs a typed `yes`. **x** switches between Standard (the owner's decisions) and
-Expert (also every timing, path and key). Every file change is shown and asked for, then
-written atomically. Keys: ↑↓/jk, →/Enter into a section, Enter runs, ← back, `/` search, `r`
-look again, PgUp/PgDn scroll, `q` quit.
+Once set up, panicor arms itself after every start, as soon as the dongle is there.
 
-## Reboot and power-off while armed
+**While armed, restart and switch off only with `panicorctl`.** It closes all programs properly
+and wipes the keys at the end. The desktop's restart button and a plain `systemctl reboot` are
+refused.
 
-```
-sudo panicorctl reboot
-sudo panicorctl poweroff
-```
-systemd stops every service in order (Docker and the like included), unmounts the filesystems,
-and the shutdown hook wipes the disk keys at the very end; panicord stays armed until it is
-stopped last, so moving the machine meanwhile still triggers. While armed, a plain
-`systemctl reboot` or the desktop's Restart is refused (logind inhibitor); the coordinated
-power-off is `panicorctl poweroff` / `reboot` (root, e.g. over SSH). **The power button and
-Ctrl-Alt-Del trigger** (key wipe and power-off within milliseconds): both are physical access,
-and on laptops a tap and a hold of the power button look the same to the system, while a hold
-ends in the machine's own power cut after about 4 s with the keys in RAM. Suspend is blocked while armed
-(also the lid), and a suspend that starts anyway triggers. A shutdown that bypasses all of that triggers too. Details: [docs/hardening.md](docs/hardening.md).
+These trigger while armed:
+
+- moving, lifting or tilting the machine;
+- pulling the dongle out, or any break in its connection;
+- **pressing the power button or Ctrl-Alt-Del**;
+- forcing the machine to sleep. Normal sleep is blocked, also when you close the lid, but the
+  lid's magnets can trigger the sensor;
+- killing the service;
+- optionally, plugging in any new USB device.
+
+[The full list](docs/usage.md#why-it-triggered) explains every message in the log.
+
+## When something goes wrong
+
+- **The machine switched itself off.** Switch it on and unlock the disk as usual.
+  `journalctl -u panicord` names the reason of the last trigger (on machines with UEFI).
+- **It triggers too easily.** Disarm, then run `sudo panicorctl` and repeat the measurement under
+  *Detection*. Switch back to the dry run under *Service* until it is quiet.
+- **It switches off at every start.** In the boot menu, add this to the kernel command line for
+  one start, then fix the cause with `sudo panicorctl`:
+  ```
+  systemd.mask=panicord.service
+  ```
+- **The dongle is refused** because it was used elsewhere. Check that nobody tampered with it,
+  then choose *Device → Accept the dongle's current state (reconfirm)* in `sudo panicorctl`.
+- **The dongle is lost or broken.** The machine still starts, but it is **not protected**. Only
+  with the optional "red mode" does a missing dongle trigger; use the boot menu entry above then.
+- **You want to remove panicor.** Use *Maintenance → Remove panicor* in `sudo panicorctl`. Your
+  keys in `/etc/panicor` are kept.
+
+## What panicor cannot do
+
+- **It cannot react to a sudden loss of power.** If somebody pulls the plug, or holds the power
+  button on a machine where panicor cannot see the press, the keys stay in memory for a short time
+  and could be read with special equipment. Memory encryption in the processor helps against this.
+- **It only notices movement.** Opening the case without moving the machine goes unseen.
+- **It does not help if the disk unlocks itself.** If your machine starts without a passphrase or
+  PIN, a thief can simply switch it on again.
+- **Contents of recently used files can remain in memory** after the power-off. The setup offers a
+  system setting (`init_on_free`) that reduces this.
+- **It does not protect against somebody who is already root** on the machine, or against
+  laboratory attacks on the dongle's chip.
+- **Development dongles are easier to attack** than the planned sealed one: they have no real
+  tamper protection, and their chip is usually not locked.
+
+More detail: [physical attacks](docs/physical-attacks.md) and [hardening](docs/hardening.md).
+
+## Documentation
+
+- [Using panicor](docs/usage.md): the wizard, `panicorctl`, unattended setup, all trigger reasons
+- [Hardening](docs/hardening.md): what protects what, and locking a dongle down for good
+- [Architecture](docs/architecture.md): the parts and how they trust each other
+- [Development](docs/development.md): building, testing, firmware
+- [All documents](docs/README.md), sorted by reader
+
+The installed package contains only this page, *Using panicor* and *Hardening*. Everything else is
+in the [repository](https://github.com/bevisalabs/panicor).
 
 ## License
 

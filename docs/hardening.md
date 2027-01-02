@@ -50,7 +50,7 @@ Remaining risks:
   check fails.
 - **Software keystore** (development only): the key is in flash. With flash and NVS encryption
   it is protected against flash readout, but not against code running on the chip.
-- **Daemon death:** between a kill and the restart (`RestartSec=2s`) nothing watches the
+- **Daemon death:** between a kill and the restart (`RestartSec=100ms`) nothing watches the
   machine; without the hardware watchdog the trigger comes only with the restart. A watchdog
   reset is a reset, not the dm-crypt key wipe.
 - **The host is the trust anchor.** `panicord` runs as root; `/etc/panicor/host.key` must be
@@ -221,7 +221,7 @@ board unbootable for good; a development board can be reflashed over USB.
   (the thief just boots again), copies in freed memory (`init_on_free=1`), plaintext in an
   unencrypted swap or hibernation image.
 - While armed, a stop during a system shutdown or reboot triggers instead of disarming
-  (`HISTORY.md`, F1). Run `systemctl stop panicord` before a planned reboot.
+  (`HISTORY.md`, F1). Use `panicorctl reboot` or `poweroff` for a planned one (below).
 
 ### What stays in RAM after a reboot, a power-off and the trigger (PLAN.md C19)
 
