@@ -2432,7 +2432,7 @@ No deprecation warning from `tls.rs`, without a second crypto library (aws-lc-rs
 - [x] 2. Tests: what the provider offers, P-384 and Ed25519 keys refused, random bytes; the host
       tests 5 times (247 passed each), `run-interop.sh` (53 passed); the algorithms of the existing
       certificates checked.
-- [ ] 3. Arming with the real dongle (the test machine was off).
+- [x] 3. Arming with the real dongle: 2027-01-02, dry run, then for real, attestation ok.
 
 ## Open
 
@@ -2443,7 +2443,7 @@ No deprecation warning from `tls.rs`, without a second crypto library (aws-lc-rs
 
 # PLAN: `panicorctl disarm` and `panicorctl arm` (`feat/ctl-disarm`)
 
-Status: **implemented**, PR into `dev` (requested 2027-01-02); the check on the test machine is open.
+Status: **done** (2027-01-02, PR #12).
 
 ## Goal
 
@@ -2467,7 +2467,7 @@ Disarming on purpose is a command of panicorctl and visible in its Overview, ins
 - [x] 5. Journal: who disarmed or armed (`journalctl -t panicorctl`).
 - [x] 6. Tests: `arming.rs` and the labels (unit tests), `vmtest.sh --control` with real systemd;
       `usage.md`, `getting-started.md`.
-- [ ] 7. Test machine: disarm, move, arm, in dry run first.
+- [x] 7. Test machine: arm and disarm in dry run, then armed for real (not moved while disarmed).
 
 panicord and the protocol do not change.
 
@@ -2476,3 +2476,15 @@ panicord and the protocol do not change.
 - A disarm lasts until the next reboot by default, not for a set time: arming while the machine is
   being carried counts as motion and would power it off.
 - No extra passphrase: root can stop the service anyway.
+
+---
+
+# PLAN: README designed with Claude Design (`docs/readme-design`)
+
+Status: **done** (requested and approved for merge 2027-01-02).
+
+- [x] 1. Look taken from the board: solder-mask green, silkscreen white, one gold trace. Three
+      pictures (hero, timeline with the times measured in `hardware-tests.md` row 8, the board from
+      both sides), sources in `docs/images/src`, built by `build.sh`; board renderings by
+      `hardware/gen/render.py`.
+- [x] 2. README shorter: what it does, whether it fits, trying it, the two everyday commands.
