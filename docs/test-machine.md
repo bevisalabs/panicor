@@ -3,7 +3,7 @@
 The real trigger wipes the dm-crypt keys and powers the machine off without syncing. It is
 tested on a separate machine with nothing of value on it, never on the development machine.
 
-Written for the locked ESP32-H2 devkit (serial `10:51:DB:60:C4:58`), which stays on protocol
+Written for the locked ESP32-H2 devkit, which stays on protocol
 v10 since the H2 was dropped (PLAN.md C42); the procedure is the same for a C5 release board.
 That devkit can never be enrolled again: an NVS erase
 needs esptool, and its ROM download mode is burnt off. It trusts exactly one host identity,

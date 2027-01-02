@@ -1,5 +1,5 @@
 # A fresh devkit that should get the hardening eFuses (PLAN.md C41 c), applied last over
-# sdkconfig.defaults.devkit-c5 (which switches them off for the first devkit D0:CF:13:E5:D1:28):
+# sdkconfig.defaults.devkit-c5 (which switches them off for C5 devkit 1):
 #   PANICOR_EXTRA_DEFAULTS=sdkconfig.defaults.harden-devkit tools/secure.sh build dev
 CONFIG_PANICOR_HARDEN_EFUSES=y
 CONFIG_ESP_CRYPTO_FORCE_ECC_CONSTANT_TIME_POINT_MUL=y

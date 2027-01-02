@@ -1,5 +1,4 @@
-//! The setup wizard full-screen (PLAN.md C39; design:
-//! https://claude.ai/artifact/GEzJ7vwsj8Q5JAm6d7LKCa): seven pages in the frame of
+//! The setup wizard full-screen (PLAN.md C39): seven pages in the frame of
 //! `frame.rs`. The values chosen on the pages stay pending and are written once, on the review
 //! page; device actions (identity, enrolment, the tuning) leave the screen while they run.
 //! Progress is the same as the line wizard's (`wizard::done`): read from the system.

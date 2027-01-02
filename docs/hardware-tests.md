@@ -118,7 +118,7 @@ intact after the next boot.
 | # | Test | Pass criterion | Result |
 |---|---|---|---|
 | 1 | `enroll --burn-ecdsa-key` (PLAN C0b) | key burnt into KEY0..KEY4 (not KEY5), read-protected, purpose ECDSA_KEY; public key in NVS | 2026-11-28 H2FH4 v0.1: **pass**. KEY0 (BLOCK4), purpose ECDSA_KEY, read- and write-protected; also `ECDSA_FORCE_USE_HARDWARE_K` (docs/hardening.md); boot log `device key in eFuse block 4` |
-| 2 | Public-key recovery from two signatures (erase NVS, reboot) | recovered key equals the enrolled one | 2026-11-29: **pass**, same identity 17dbecc1… after erase-flash |
+| 2 | Public-key recovery from two signatures (erase NVS, reboot) | recovered key equals the enrolled one | 2026-11-29: **pass**, same identity after erase-flash |
 | 3 | TLS 1.3 server signature with the eFuse key | handshakes succeed | 2026-11-28: **pass**, handshakes and dry-run sessions arm (identity, epoch, project CA chain) |
 | 4 | 10 000 handshakes / self-tests (H2 ECDSA erratum, PLAN C0) | no wrong signature; check the H2 errata sheet whether TLS signing is affected | |
 | 5 | GENKEY again | refused, existing key never replaced | |
@@ -154,7 +154,7 @@ intact after the next boot.
 
 ### Secure Boot + flash encryption, development mode (PLAN.md C29 step 9, 2026-11-29)
 
-H2 devkit 10:51:DB:60:C4:58, `firmware/tools/secure.sh flash-first dev`:
+H2 devkit, `firmware/tools/secure.sh flash-first dev`:
 
 | # | Test | Result |
 |---|---|---|
@@ -193,8 +193,7 @@ the session (HISTORY.md). Fixed in `usb_link.c`; afterwards 6 of 6 updates in a 
 
 ### Lockdown of the H2 devkit, variant A with key rotation (PLAN.md C30e, 2026-11-30)
 
-Host `~/.panicor` (release CA "panicor CA nagini-arch-639c59a1", host key 86f62474..., backup key
-c819e69c... in `~/.panicor/backup/`). Each burn group confirmed separately.
+Host `~/.panicor` (a release CA; the backup key in `~/.panicor/backup/`). Each burn group confirmed separately.
 
 | # | Step | Result |
 |---|---|---|
@@ -231,13 +230,13 @@ with the release CA. This board stays as it is (experiment); new boards will be 
 | 10 | Protocol v9 firmware 39d7b51 over the frozen update mode | confirmed, boot 6; dry run armed on the v9 host |
 | 11 | BNO085 FRS records (C34 #3 spike) | sw 3.2.13 part 10004148 build 6; serial record 0x4B4B **empty**, user record 0x74B4 **empty**: no per-unit factory ID |
 | 12 | Switch loop on, IO22 open (nothing wired; firmware 39d7b51, the switch pin later moved to IO11) | MOTION (switch) in the baseline: arming failed, trigger fired (dry run, exit 3) |
-| 13 | Protocol v10 firmware d6dcb22, first arming: label written into the BNO085's empty user record | the write landed (next start read it back) but the driver reported ESP_ERR_INVALID_RESPONSE: the real sensor ends the write with a status the first driver did not accept; the host warned, armed, and pinned the label at the next arming (`8ae87387...`) |
+| 13 | Protocol v10 firmware d6dcb22, first arming: label written into the BNO085's empty user record | the write landed (next start read it back) but the driver reported ESP_ERR_INVALID_RESPONSE: the real sensor ends the write with a status the first driver did not accept; the host warned, armed, and pinned the label at the next arming  |
 | 14 | Firmware bb757f6 (FRS write accepts "record valid", logs the raw status) | confirmed, boot 8; two armings: label as pinned, no warning |
 | 15 | Wrong label pinned in the record (test only, restored afterwards) | "sensor label ... instead of the pinned ...: the motion sensor was replaced or reprogrammed": arming failed, trigger fired (dry run, exit 3); with the real label it arms again |
 
 ### Test machine (PLAN.md C35, 2026-11-30)
 
-Lenovo ThinkPad 20BWS11H00, Arch, kernel 7.3.6, LUKS root unlocked by a TPM agent, iTCO
+A ThinkPad laptop, Arch, kernel 7.3.6, LUKS root unlocked by a TPM agent, iTCO
 watchdog, no IOMMU active, no Thunderbolt. Kit installed with `install-kit.sh` over SSH.
 
 | # | Step | Result |
@@ -291,19 +290,19 @@ watchdog, no IOMMU active, no Thunderbolt. Kit installed with `install-kit.sh` o
 
 
 
-2026-12-05: the locked second C5 devkit (D0:CF:13:E5:12:24, TEE in release storage mode, PLAN.md
+2026-12-05: the locked second C5 devkit (TEE in release storage mode, PLAN.md
 C46) moved to the test machine. Package updated to the current build (protocol v12); the host
 identity of the development host's `panicor-hw` CA and the device record moved there by hand
-(as Maintenance → Import does; the old pairing for 17dbecc1… parked in
-`/var/lib/panicor/moved-20261205-104410`, full backup in `/root/panicor-backup-20261205-104349.tar`);
+(as Maintenance → Import does; the old pairing was parked
+under `/var/lib/panicor`, after a full backup);
 `dry_run = true`, udev rule on the new serial; reconfirm (USB path `1-2`), arming with
 attestation, `panicorctl status` all green. Link updates of this dongle run on the test machine
-now (its record is there; `panicor-provision` copied to `/home/pix` as a test tool).
+now (its record is there; `panicor-provision` copied there as a test tool).
 Then (user) `dry_run = false`: armed for real, attestation ok.
 
 ### ESP32-C5 devkit (PLAN.md C40, 2026-12-03)
 
-ESP32-C5HF4 rev v1.0, 4 MB flash, 48 MHz crystal, USB serial D0:CF:13:E5:D1:28, eFuses
+ESP32-C5HF4 rev v1.0, 4 MB flash, 48 MHz crystal ("C5 devkit 1"), eFuses
 factory-fresh before; wiring as in `docs/sensor-wiring.md` (C5 devkit). Dev CA
 `~/.local/share/panicor-hw`, records `records-c5`.
 
@@ -312,7 +311,7 @@ factory-fresh before; wiring as in `docs/sensor-wiring.md` (C5 devkit). Dev CA
 | Software key (`devkit-c5` + `swkey`), erase + flash | INFO: Empty, Software; enrolment with the sensor label; dry-run arming, telemetry ~50 Hz, BNO085 sw 3.2.13 |
 | eFuse key: `enroll --burn-ecdsa-key` | KEY0 = ECDSA_KEY_P256, read- and write-protected; the exported public key matched the generated one |
 | `secure.sh flash-first dev` (Secure Boot v2 RSA + flash encryption dev) | KEY1 SECURE_BOOT_DIGEST0, KEY2 XTS_AES_128_KEY, CRYPT_CNT 1, SECURE_VERSION 1, DIS_DIRECT_BOOT, SPI_DOWNLOAD_MSPI_DIS. **Also write-protected (off): ECC_FORCE_CONST_TIME, SEC_DPA_LEVEL, XTS_DPA_PSEUDO_LEVEL, XTS_DPA_CLK_ENABLE, SECURE_BOOT_SHA384_EN** (shared WR_DIS bit 14, set by ESP-IDF's app start on Secure Boot builds; TODO.md) |
-| After the NVS erase | state Key without the host's help (public key from the ECDSA peripheral); re-enrolment kept the identity 92e0ad8cbbed2ef4 |
+| After the NVS erase | state Key without the host's help (public key from the ECDSA peripheral); re-enrolment kept the identity |
 | Session | TLS 1.3 with the eFuse key, flags secure-boot, efuse-identity; dry-run arming, telemetry |
 | Signed update over the link (`secure.sh update dev`) | 9936e18 installed, confirmed, boot 1, self-check ok |
 
@@ -328,14 +327,14 @@ factory-fresh before; wiring as in `docs/sensor-wiring.md` (C5 devkit). Dev CA
 
 ### Second ESP32-C5 devkit: hardening eFuses (PLAN.md C41 c, 2026-12-04)
 
-ESP32-C5HF4 rev v1.0, USB serial D0:CF:13:E5:12:24, eFuses factory-fresh before. Dev CA
+ESP32-C5HF4 rev v1.0 ("C5 devkit 2"), eFuses factory-fresh before. Dev CA
 `~/.local/share/panicor-hw`, records `records-c5b`; build `secure.sh build dev` with
 `PANICOR_EXTRA_DEFAULTS=sdkconfig.defaults.harden-devkit`.
 
 | Step | Result |
 |---|---|
 | Wiring check (software key) | first `bno08x: reset failed: ESP_ERR_TIMEOUT` (a loose wire on the breakout, fixed); then enrolment, dry-run arming 1.27 s, 50 frames/s. Once after replugging the firmware did not answer the host until a USB reset (console: "ready") — watch whether it recurs |
-| Key stage: plain eFuse-key image, `enroll --burn-ecdsa-key` | KEY0 = ECDSA_KEY_P256, read-protected, identity 8e5ce0a7f77de13f |
+| Key stage: plain eFuse-key image, `enroll --burn-ecdsa-key` | KEY0 = ECDSA_KEY_P256, read-protected |
 | `secure.sh flash-first dev`, first boot | bootloader: SECURE_BOOT_EN, KEY1 digest, KEY2 XTS key, CRYPT_CNT 1, XTS_DPA_PSEUDO_LEVEL 3, WR_DIS RD_DIS; ESP-IDF app start: ECC_FORCE_CONST_TIME; firmware (`secfuse`): SEC_DPA_LEVEL 3, XTS_DPA_CLK_ENABLE, **then** WR_DIS bit 14 (all five values set before the lock), bootloader copied to 0x3F0000 and read back, **then** RECOVERY_BOOTLOADER_FLASH_SECTOR 0x3F0 |
 | Next boot | BOOTLOADER_ANTI_ROLLBACK_EN (version 0, not raised) |
 | Re-enrolment after the flash erase | same identity (public key from the eFuse key), enrol count 2 |
