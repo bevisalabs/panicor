@@ -2393,7 +2393,7 @@ Cargo run fails on `serde`, and nothing tests a pull request.
 
 # PLAN: inviting README, structured docs, open points (`docs/readme`)
 
-Status: **PR open** (requested 2027-01-02).
+Status: **done** (2027-01-02, PR #9; the install guide corrected afterwards).
 
 ## Goal
 
@@ -2411,4 +2411,6 @@ detail in an indexed `docs/`; the open points found on the way fixed.
       `[hardening]` was ignored and the machine stayed in dry run); the example is corrected.
 - [x] 4. `rust-version` 1.88, which the locked `rcgen` and `time` need; the eFuse key blocks in
       `docs/hardening.md` as burnt today (KEY1 is the TEE storage key, as in `c5-release.md`).
-- [ ] 5. PR into `dev`, reviewed by the owner.
+- [x] 5. PR into `dev`, reviewed by the owner.
+- [x] 6. The install steps of `getting-started.md` run in fresh Debian 13 and Arch containers: the
+      guide did not name all build tools (`xz-utils`, `fakeroot`); package lists added.
