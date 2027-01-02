@@ -1,6 +1,6 @@
 # Using panicor
 
-Reference for the installed package. For the first steps see the [README](../README.md).
+Reference for the installed package. For the first steps see [Getting started](getting-started.md).
 
 ## What the package installs
 

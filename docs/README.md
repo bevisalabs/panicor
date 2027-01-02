@@ -7,6 +7,7 @@ such as "C38"; those are entries in [PLAN.md](../PLAN.md).
 
 | Document | Content |
 |---|---|
+| [getting-started.md](getting-started.md) | install, first setup, everyday use, help, limits |
 | [usage.md](usage.md) | installed files, setup wizard, `panicorctl`, unattended setup, trigger reasons |
 | [panicor.example.toml](../host/config/panicor.example.toml) | the configuration values explained, with their defaults |
 | [test-machine.md](test-machine.md) | trying the real trigger on a spare machine, moving panicor to another machine, recovery |

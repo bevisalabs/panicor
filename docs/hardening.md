@@ -62,11 +62,12 @@ Remaining risks:
 | Use | Blocks | Note |
 |---|---|---|
 | Device key, purpose `ECDSA_KEY_P256` | 1 | burnt before the first secure boot (key stage of `prepare`; devkit: by hand) into KEY0; read- and write-protected |
-| Secure Boot v2 digests (RSA-3072 host key and backup key) | 2 (3 slots) | the bootloader takes the next free blocks at the first secure boot (KEY1, KEY2); the third slot is revoked |
-| Flash encryption, XTS-AES-128 | 1 | generated on the chip at the first secure boot (KEY3) |
+| TEE storage key, purpose `HMAC_UP` | 1 | burnt by the key stage just before the device key, into KEY1; read- and write-protected |
+| Secure Boot v2 digests (RSA-3072 host key and backup key) | 2 (3 slots) | the bootloader takes the next free blocks at the first secure boot (KEY2, KEY3); the third slot is revoked |
+| Flash encryption, XTS-AES-128 | 1 | generated on the chip at the first secure boot (KEY4) |
 | NVS encryption | 0 | keys in the `nvs_keys` partition, protected by flash encryption (`NVS_SEC_KEY_PROTECT_USING_FLASH_ENC`) |
 
-That uses 4 of 6 blocks. Write-protection groups and the order of every burn:
+That uses 5 of 6 blocks. Write-protection groups and the order of every burn:
 `docs/c5-release.md`.
 
 Other permanent effects on the C5:
@@ -146,7 +147,7 @@ flowchart TD
   B["host: init (CA 'panicor CA &lt;host&gt;', role release)"] --> C["signing-key: host key + backup key on a stick"]
   C --> D["prepare: chip, revision, eFuses read-only (must be blank), sign (bootloader with both keys),<br/>typed 'burn'"]
   D --> D2["C5: side-channel eFuses by espefuse"]
-  D2 --> D3["key stage: plain image, GENKEY burns the device key (KEY0)"]
+  D2 --> D3["key stage: plain image, GENKEY burns the TEE storage key (KEY1)<br/>and the device key (KEY0)"]
   D3 --> E["release set, first boot burns: Secure Boot (host + backup digests, other slot revoked),<br/>flash encryption release, JTAG off, ROM download mode off, RD_DIS locked"]
   E --> F["INFO security report: release state yes"]
   F --> G["enrol (the key exists; the C5 reads its public key back)"]
@@ -166,8 +167,8 @@ In `sudo panicorctl`, level Expert (**x**), section Device, in this order:
 4. *Enrol the dongle*.
 
 Needs on the host: the esptool package (`esptool`, `espefuse`, `espsecure`) for `prepare` only;
-no ESP-IDF. Key blocks afterwards: KEY0 device key, KEY1 host digest, KEY2 backup digest, KEY3
-flash encryption, KEY4–KEY5 free; the unused digest slot revoked.
+no ESP-IDF. Key blocks afterwards: KEY0 device key, KEY1 TEE storage key, KEY2 host
+digest, KEY3 backup digest, KEY4 flash encryption, KEY5 free; the unused digest slot revoked.
 
 What stays possible: signed updates over the authenticated session (with the host key or the
 backup key), the INFO security report before enrolment, the STATUS flags. What is gone:
