@@ -2384,4 +2384,7 @@ Cargo run fails on `serde`, and nothing tests a pull request.
       Seen once each, only with both suites running at the same time: one host test did not arm
       within its 10 s, and the linux device froze after a handshake (its own timeouts did not
       fire either: the FreeRTOS simulation, not the session code). Run the suites one by one.
-- [ ] 5. PR into `dev`, reviewed by the owner.
+- [x] 5. Found by the first CI runs: `the_reason_is_noted_for_the_next_start` could delete the note
+      before it was written (test only), and a trigger fired while its threads were still starting
+      could lose the power-off thread (`trigger.rs`, HISTORY.md 2027-01-02).
+- [ ] 6. PR into `dev` (#8), reviewed by the owner.

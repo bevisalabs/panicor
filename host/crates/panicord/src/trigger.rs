@@ -227,7 +227,7 @@ impl Shared {
 
     /// Wait for `flag` or `max` after the trigger, whichever is first. True if `flag`.
     fn wait_step(&self, flag: &AtomicBool, max: Option<Duration>) -> bool {
-        let deadline = max.map(|m| *self.t0.get().expect("set before waking") + m);
+        let deadline = max.map(|m| *self.t0.get_or_init(Instant::now) + m);
         loop {
             if flag.load(Ordering::SeqCst) {
                 return true;
@@ -408,8 +408,9 @@ impl Trigger {
     /// cleared, before the power-off threads were done). Returns true for the caller that
     /// fired it (dry run).
     pub fn fire(&self, reason: Reason) -> bool {
-        // The first reason wins, and it is in place before `fired` is: whoever sees the trigger
-        // fired also sees its reason.
+        // The first reason wins, and it is in place before `fired` is, like the start time: a
+        // step thread that is just starting sees `fired` without being woken.
+        let _ = self.shared.t0.set(Instant::now());
         let _ = self.shared.reason.compare_exchange(0, reason as u8, Ordering::SeqCst, Ordering::SeqCst);
         let first = !self.shared.fired.swap(true, Ordering::SeqCst);
         if first {
@@ -430,7 +431,6 @@ impl Trigger {
     }
 
     fn start(&self, reason: Reason) {
-        let _ = self.shared.t0.set(Instant::now());
         for i in 0..4 {
             self.shared.wake(i);
         }
@@ -622,16 +622,30 @@ mod tests {
         let t = Trigger::prepare_with_note(Box::new(DryRunPowerOff), WipeStage::none(), Timing::bounded(0, 200, 100), false, None, note)
             .unwrap();
         t.fire(Reason::Hotplug);
+        // take_at removes what it reads: wait until the note is written, not only created
+        let written = || std::fs::read_dir(&d).unwrap().any(|e| e.unwrap().metadata().is_ok_and(|m| m.len() > 0));
         let end = Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Some((r, _)) = crate::note::take_at(&d) {
-                assert_eq!(r, Reason::Hotplug);
-                break;
-            }
+        while !written() {
             assert!(Instant::now() < end, "no note written");
             thread::sleep(Duration::from_millis(10));
         }
+        assert_eq!(crate::note::take_at(&d).map(|(r, _)| r), Some(Reason::Hotplug));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Fired right after `prepare` (as after "previous panicord ended while armed"), the step
+    /// threads are just starting: whatever they see first, the power-off is issued.
+    #[test]
+    fn fired_while_the_threads_start_still_powers_off() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            for _ in 0..5000 {
+                let t = Trigger::prepare(Box::new(DryRunPowerOff), WipeStage::none(), Timing::bounded(0, 200, 0), false, None).unwrap();
+                t.fire(Reason::DaemonDied);
+            }
+            tx.send(()).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_secs(30)).is_ok(), "a trigger did not power off");
     }
 
     #[test]

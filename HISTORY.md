@@ -2,6 +2,20 @@
 
 Security-motivated changes. Each entry states what was removed or changed and why.
 
+## 2027-01-02 — a trigger right after the start could lose its power-off thread
+
+**Before:** `Trigger::fire` set `fired` first and the start time after it. A step thread that was
+just starting in between saw the trigger without its start time and panicked. In a release build
+(`panic = "abort"`) that ends panicord before the power-off; systemd restarts it, and the armed
+marker triggers again, so the power-off came late. Only a trigger fired while the threads are
+still starting could hit it: "previous panicord ended while armed", not one fired once armed
+(the threads are parked by then).
+
+**Now:** the start time is set before `fired`, and the step threads cannot panic on it.
+Regression test `fired_while_the_threads_start_still_powers_off`.
+
+Found because a unit test hung (about 1 run in 1000).
+
 ## 2026-12-07 — the TEE's device-key operations could be raced by the app (C48, scan F9)
 
 **Before:** ESP-TEE leaves the ECDSA peripheral's registers open to the app (only the Key
