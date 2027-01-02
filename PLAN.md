@@ -2342,7 +2342,7 @@ anything) back in triggers - before, only a name not seen at arming did. Nothing
 # PLAN: Dependabot for the GitHub repository
 
 Status: **config merged into `dev` together with `feat/c5-port`** (2027-01-01); the repository
-settings are open.
+settings are on.
 
 ## Goal
 
@@ -2354,5 +2354,37 @@ Dependabot enabled on bevisalabs/panicor: alerts, security updates and version u
       Cargo updates in one PR, 7 days of cooldown for new releases.
 - [x] 2. Merge it into `dev` (the default branch, the only one GitHub reads it from), together
       with `feat/c5-port` (PR #5), so that Dependabot works on the current code.
-- [ ] 3. Repository settings: Dependabot alerts and security updates on.
-- [ ] 4. Check: the first "Dependabot Updates" run is green.
+- [x] 3. Repository settings: Dependabot alerts and security updates on.
+- [ ] 4. Check: the first "Dependabot Updates" run is green. GitHub Actions: green. Cargo: PRs
+      #6 and #7 tested and merged, but the run fails on `serde`: it and `serde_core` must move together
+      (exact version requirement) and Dependabot updates `serde` alone.
+
+---
+
+# PLAN: interop noise, serde, host tests on pull requests (`fix/interop-noise-ci`)
+
+Status: **in work** (requested 2027-01-02).
+
+## Goal
+
+Found while testing Dependabot's first updates: two interop checks fail on `dev`, Dependabot's
+Cargo run fails on `serde`, and nothing tests a pull request.
+
+## Steps
+
+- [x] 1. `sensor_sim.c` (linux device): noise on the magnetometer and the linear acceleration.
+      Its constant values tripped the host's frozen check (on by default since C48 F2), so
+      "armed and stable" and "motion -> trigger" failed. New `PANICOR_SIM_FREEZE` and an interop
+      scenario for the frozen check itself.
+- [x] 2. `serde`, `serde_core`, `serde_derive` 1.0.230 together in `Cargo.lock`.
+- [x] 3. `.github/workflows/host-tests.yml`: `cargo test --locked` on every pull request, read-only
+      token, checkout pinned to a commit.
+- [ ] 4. Tests: `cargo test --workspace` (244 passed), `run-interop.sh` (53 passed, 3 runs in a
+      row), the workflow green on the PR.
+      Seen once each, only with both suites running at the same time: one host test did not arm
+      within its 10 s, and the linux device froze after a handshake (its own timeouts did not
+      fire either: the FreeRTOS simulation, not the session code). Run the suites one by one.
+- [x] 5. Found by the first CI runs: `the_reason_is_noted_for_the_next_start` could delete the note
+      before it was written (test only), and a trigger fired while its threads were still starting
+      could lose the power-off thread (`trigger.rs`, HISTORY.md 2027-01-02).
+- [ ] 6. PR into `dev` (#8), reviewed by the owner.

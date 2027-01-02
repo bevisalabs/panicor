@@ -3,6 +3,7 @@
  *
  * Environment: PANICOR_SIM_MOTION - while a file exists at this path, the gyro reads
  * 2 rad/s. PANICOR_SIM_STALL - while it exists, no samples are produced (sensor timeout).
+ * PANICOR_SIM_FREEZE - while it exists, every sample is the same (the host's frozen check).
  * Tamper: see tamper_sim.c. */
 #include <stdatomic.h>
 #include <stdio.h>
@@ -42,6 +43,7 @@ static bool latched(pc_state_t s)
 static void sim_task(void *arg)
 {
     (void)arg;
+    unsigned noise = 0;
     TickType_t last = xTaskGetTickCount();
     for (;;) {
         if (!atomic_load(&s_running)) {
@@ -61,6 +63,14 @@ static void sim_task(void *arg)
         s.mag[0] = 25.0f;
         s.mag_raw[0] = 25.0f;
         s.mag_raw[2] = 40.0f;
+        /* Sensor noise, as a real sensor always has: a few of the smallest telemetry steps
+         * (0.01 uT, 1 mm/s^2). Periods 5 and 3 keep two frames in a row different. */
+        if (!exists("PANICOR_SIM_FREEZE")) {
+            noise++;
+        }
+        s.mag[0] += 0.01f * (float)(noise % 5);
+        s.mag_raw[0] += 0.01f * (float)(noise % 5);
+        s.lin_accel[0] = 0.004f + 0.001f * (float)(noise % 3);
         if (exists("PANICOR_SIM_MOTION")) {
             s.gyro[2] = 2.0f;
         }

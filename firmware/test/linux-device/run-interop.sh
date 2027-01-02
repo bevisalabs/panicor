@@ -4,8 +4,8 @@
 # this project built (idf.py --preview -B build-idf6 build here, the ESP-IDF of firmware/idf-version).
 #
 # Scenarios: blank INFO, enroll, locked re-provisioning, arm + motion trigger, arm + sensor
-# stall trigger, arm + SIGTERM disarm, foreign host identity, arm + device kill trigger,
-# daemon SIGKILL while armed + restart triggers, tamper mesh cut while armed + refused
+# stall trigger, arm + frozen sensor trigger, arm + SIGTERM disarm, foreign host identity,
+# arm + device kill trigger, daemon SIGKILL while armed + restart triggers, tamper mesh cut while armed + refused
 # re-arming, enrolment and arming without a project CA, persistent device (power cycles,
 # boot jump, reconfirm, NVS erase + re-provisioning, re-enrolment, eFuse tamper marker).
 set -euo pipefail
@@ -25,6 +25,7 @@ mkdir -p "$work"
 export PANICOR_PTY_LINK="$work/tty"
 export PANICOR_SIM_MOTION="$work/motion"
 export PANICOR_SIM_STALL="$work/stall"
+export PANICOR_SIM_FREEZE="$work/freeze"
 export PANICOR_SIM_TAMPER="$work/tamper"
 export PANICOR_SIM_TAMPER_MARKER="$work/tamper-marker"
 export PANICOR_SIM_UPDATE_OUT="$work/fw-written.bin"
@@ -178,7 +179,7 @@ strict_chain() { # $1 = config, $2 = trust anchor ("ik" = the device's own IK), 
 strict_chain "$work/panicor.toml" "$work/pki/ca.crt" "project CA"
 
 # 4. Arm, then motion -> trigger (exit 3)
-rm -f "$PANICOR_SIM_MOTION" "$PANICOR_SIM_STALL"
+rm -f "$PANICOR_SIM_MOTION" "$PANICOR_SIM_STALL" "$PANICOR_SIM_FREEZE"
 if arm "$work/panicor.toml" "$work/d-motion.log"; then
     sleep 2.5
     if kill -0 "$daemon_pid" 2>/dev/null; then ok "armed and stable for 2.5 s (epoch key challenges answered)"; else bad "daemon died while armed"; tail -5 "$work/d-motion.log"; fi
@@ -205,6 +206,17 @@ if arm "$work/panicor.toml" "$work/d-stall.log"; then
         || { bad "stall trigger (rc=$rc)"; tail -5 "$work/d-stall.log"; }
 else
     bad "arming failed (stall)"; cat "$work/d-stall.log"
+fi
+
+# 5b. Sensor values that no longer change -> the host triggers (detection.frozen_ms)
+if arm "$work/panicor.toml" "$work/d-freeze.log"; then
+    touch "$PANICOR_SIM_FREEZE"
+    wait_exit "$daemon_pid" 5
+    rm -f "$PANICOR_SIM_FREEZE"
+    [ "$rc" = 3 ] && grep -q "TRIGGER: sensor values frozen" "$work/d-freeze.log" && ok "frozen sensor -> trigger" \
+        || { bad "frozen sensor trigger (rc=$rc)"; tail -5 "$work/d-freeze.log"; }
+else
+    bad "arming failed (freeze)"; cat "$work/d-freeze.log"
 fi
 
 # 6. SIGTERM disarms (exit 0)
