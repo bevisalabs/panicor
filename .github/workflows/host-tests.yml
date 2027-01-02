@@ -1,0 +1,37 @@
+---
+name: Host tests
+
+# cargo test of the host workspace for every pull request, Dependabot's included.
+# Not covered: the firmware and run-interop.sh (they need the pinned ESP-IDF).
+"on":
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: host-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cargo-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: host
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Built first: the tests have real-time limits and must not share the CPU with rustc.
+      # --locked: Cargo.lock is tested as committed.
+      - name: Build
+        run: |
+          rustc --version
+          cargo test --locked --workspace --no-run
+
+      - name: Test
+        run: cargo test --locked --workspace --no-fail-fast
