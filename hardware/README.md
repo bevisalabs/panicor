@@ -13,7 +13,7 @@ commit `f37bad2`, branches `h2-module-bottom-bno`, `h2-bare-chip`). Bare-chip al
 > DRC with schematic parity clean at all severities, Gerbers produced. Not reviewed by a
 > person or built yet: go through the checklist below before ordering.
 
-![The board from both sides](../docs/images/pcb.png)
+![The board from both sides](../docs/images/board.png)
 
 Rendered by `gen/render.py`; run it again after a change of the board.
 
