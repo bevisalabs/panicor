@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/hero.png" width="100%" alt="panicor. Pick up the computer, and it turns itself off. A small USB dongle above a gold line that runs flat, jolts and ends.">
+  <img src="docs/images/hero.png" width="100%" alt="panicor. Touch the computer, and it turns itself off. A small USB dongle above a gold line that runs flat, jolts and ends.">
 </p>
 
 Your disk is encrypted, but while the computer runs, its key sits in memory. Anyone who carries the
@@ -11,7 +11,7 @@ is a computer that is off, with a locked disk.
 
 **[Get started](docs/getting-started.md)** &nbsp;&nbsp; [Everyday use](docs/getting-started.md#3-everyday-use) &nbsp;&nbsp; [What it cannot do](docs/getting-started.md#what-panicor-cannot-do) &nbsp;&nbsp; [All documents](docs/README.md)
 
-## What happens when someone lifts it
+## What happens when someone touches it
 
 <p align="center">
   <img src="docs/images/timeline.png" width="100%" alt="Timeline after the alarm. 0 ms: the dongle reports the movement. 2 ms: the disk keys are wiped. 29 ms: cached files are cleared. 32 ms: the power is told to go off. 116 ms: the disk has stopped.">
