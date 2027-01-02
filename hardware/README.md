@@ -13,6 +13,10 @@ commit `f37bad2`, branches `h2-module-bottom-bno`, `h2-bare-chip`). Bare-chip al
 > DRC with schematic parity clean at all severities, Gerbers produced. Not reviewed by a
 > person or built yet: go through the checklist below before ordering.
 
+![The board from both sides](../docs/images/pcb.png)
+
+Rendered by `gen/render.py`; run it again after a change of the board.
+
 ## Module choice
 
 ESP32-C5-MINI-1-N4 (15.4 × 21.3 mm, ESP32-C5HF4 with 4 MB flash in the package, PCB

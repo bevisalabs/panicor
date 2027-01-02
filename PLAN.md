@@ -522,7 +522,7 @@ flowchart LR
          WAKE the tests fail). The fake also showed why WAKE must stay high while a reset
          is pending: a command sent with WAKE low during the reboot violates the PS0 strap.
 - [x] C16. **Host trigger in VMs, watchdog, Debian + Arch** (requested 2026-11-26). Test
-      machines: Debian 13 and Arch images with LUKS (`/home/pix/transfer-ai`, outside the repo;
+      machines: Debian 13 and Arch images with LUKS (outside the repo;
       credentials only in the gitignored `host/vmtest/vm.env`).
   1. [x] `host/vmtest/`: QEMU without libvirt. Every VM runs on a qcow2 overlay over the
          untouched original image plus fresh OVMF variables; `reset` deletes both (clean
@@ -1541,7 +1541,7 @@ flowchart LR
     (5 min), removal keeps identity and records.
 
 - [x] C39. **Full-screen wizard as designed; panicorctl in its own crate** (requested
-  2026-12-01; design: https://claude.ai/artifact/GEzJ7vwsj8Q5JAm6d7LKCa, seven pages)
+  2026-12-01; seven pages)
   - Goal: the setup wizard as full-screen pages in the overview's frame (header, progress rail,
     grouped rows with dot leaders and the recommendation mark, a details box for the row under
     the cursor, key footer), values changed in place, everything written once on the review
@@ -1579,7 +1579,7 @@ flowchart LR
     the C5 the public key comes from the ECDSA peripheral itself (`psa_export_public_key`,
     `SOC_ECDSA_SUPPORT_EXPORT_PUBKEY`), not from NVS.
   - Board (checked read-only 2026-12-03): ESP32-C5HF4 rev v1.0, 4 MB embedded flash, 48 MHz
-    crystal, USB serial D0:CF:13:E5:D1:28, all eFuses factory-fresh (KEY0-5 unused, Secure
+    crystal (C5 devkit 1), all eFuses factory-fresh (KEY0-5 unused, Secure
     Boot / flash encryption off). Pins on the board: 5V, GND, 3V3, IO1-IO10, RX (IO12),
     TX (IO11), IO15.
   - Wiring (sensor-wiring.md, new C5 devkit section): SCK IO6, MOSI IO1, MISO IO8, CS IO10,
@@ -1706,7 +1706,7 @@ flowchart LR
        recovery and anti-rollback in the firmware; `prepare` for both chips with the key stage;
        tests: core 1700 checks, host 219, interop 52/52 (no change in the linux build's paths),
        `prepare` against the real devkit refused v1.0 before burning. On hardware 2026-12-04
-       (second devkit D0:CF:13:E5:12:24, hardware-tests.md): key stage, firmware eFuse burns
+       (C5 devkit 2, hardware-tests.md): key stage, firmware eFuse burns
        in the right order, recovery copy and sector, anti-rollback, bootloader update through
        the recovery slot — all pass. Open: the ROM loading the recovery bootloader for real;
        a C5 release first boot via `prepare` (needs chip v1.2+).
@@ -1717,7 +1717,7 @@ flowchart LR
        documented with the switch points, enabled when Espressif releases them.
     5. [ ] e. ESP-TEE evaluation (later): on the C5 the eFuse ECDSA key stays reachable from the
        normal app, attestation not certified for the C5; needs an HMAC eFuse block.
-  - This devkit (D0:CF:13:E5:D1:28) cannot get the eFuse anti-DPA/constant-time settings
+  - This devkit (C5 devkit 1) cannot get the eFuse anti-DPA/constant-time settings
     (locked off) and has no usable Key Manager (chip v1.0): a release-grade test needs a fresh
     C5, ideally the newest revision.
 
@@ -1831,7 +1831,7 @@ flowchart LR
        downgrade attempts) on one, the full release flow (`prepare`) on a second.
     6. [x] Docs: c5-release.md (sequence, write-protection groups), hardening.md.
   - Every step that burns eFuses: listed first, tested on the second devkit
-    (D0:CF:13:E5:12:24) where possible, only with the user's go.
+    (C5 devkit 2) where possible, only with the user's go.
   - Then: ESP-TEE (C46).
   - Implemented 2026-12-04 (pc_harden + secfuse, unit-tested, nothing burnt yet):
     1. the C5 ROM has fast wake (`ESP_ROM_SUPPORT_SECURE_BOOT_FAST_WAKEUP`); ESP-IDF never
@@ -1985,7 +1985,7 @@ flowchart LR
        `update_tee.c` (1 KB aligned blocks: encrypted TEE writes need 32-byte alignment), TEE
        service 215 (running TEE secure version; fallback for older TEEs: the app's),
        `panicor-provision update-tee` / `secure.sh update-tee`, `attest::fetch` shared with
-       panicord, simulator + tests. Devkit D0:CF:13:E5:12:24: older secure version refused
+       panicord, simulator + tests. C5 devkit 2: older secure version refused
        (both with and without service 215), an image with a broken signature refused by ESP-TEE
        at the switch (old TEE stays, the host notices), the signed TEE installed into tee_1 and
        attested, then arming with the new pinned TEE. Not provoked: the TEE boot rollback.
@@ -2363,7 +2363,7 @@ Dependabot enabled on bevisalabs/panicor: alerts, security updates and version u
 
 # PLAN: interop noise, serde, host tests on pull requests (`fix/interop-noise-ci`)
 
-Status: **in work** (requested 2027-01-02).
+Status: **done** (2027-01-02, PR #8).
 
 ## Goal
 
@@ -2379,7 +2379,7 @@ Cargo run fails on `serde`, and nothing tests a pull request.
 - [x] 2. `serde`, `serde_core`, `serde_derive` 1.0.230 together in `Cargo.lock`.
 - [x] 3. `.github/workflows/host-tests.yml`: `cargo test --locked` on every pull request, read-only
       token, checkout pinned to a commit.
-- [ ] 4. Tests: `cargo test --workspace` (244 passed), `run-interop.sh` (53 passed, 3 runs in a
+- [x] 4. Tests: `cargo test --workspace` (244 passed), `run-interop.sh` (53 passed, 3 runs in a
       row), the workflow green on the PR.
       Seen once each, only with both suites running at the same time: one host test did not arm
       within its 10 s, and the linux device froze after a handshake (its own timeouts did not
@@ -2387,4 +2387,28 @@ Cargo run fails on `serde`, and nothing tests a pull request.
 - [x] 5. Found by the first CI runs: `the_reason_is_noted_for_the_next_start` could delete the note
       before it was written (test only), and a trigger fired while its threads were still starting
       could lose the power-off thread (`trigger.rs`, HISTORY.md 2027-01-02).
-- [ ] 6. PR into `dev` (#8), reviewed by the owner.
+- [x] 6. PR into `dev` (#8), reviewed by the owner.
+
+---
+
+# PLAN: inviting README, structured docs, open points (`docs/readme`)
+
+Status: **PR open** (requested 2027-01-02).
+
+## Goal
+
+A README that invites people who do not know panicor, with pictures of the board; the technical
+detail in an indexed `docs/`; the open points found on the way fixed.
+
+## Steps
+
+- [x] 1. README with banner and board pictures (`hardware/gen/render.py`), `docs/README.md` (index),
+      `docs/getting-started.md`, `usage.md`, `architecture.md`, `development.md`.
+- [x] 2. Private data out of the tracked files: dongle serials, device identities, host names, a
+      model number, home folders, a private link. The serials of C5 devkit 1 and 2 are in the
+      gitignored `firmware/secure.env` and `secure.env.c5b`. The git history stays (owner).
+- [x] 3. `panicorctl setup --answers`: a key in the wrong place is refused (`protect = true` after
+      `[hardening]` was ignored and the machine stayed in dry run); the example is corrected.
+- [x] 4. `rust-version` 1.88, which the locked `rcgen` and `time` need; the eFuse key blocks in
+      `docs/hardening.md` as burnt today (KEY1 is the TEE storage key, as in `c5-release.md`).
+- [ ] 5. PR into `dev`, reviewed by the owner.

@@ -87,7 +87,7 @@ denial-of-service risk.
 | `HYS_EN_PAD` (eFuse input hysteresis for all pads) | not needed: the firmware enables hysteresis per input in software (switch, mesh, sensor interrupt; C45) |
 | Power-glitch detector settings | no eFuse; the bootloader always enables the VDDPST glitch reset, thresholds undocumented |
 
-## What the devkit taught (D0:CF:13:E5:D1:28)
+## What the devkit taught (C5 devkit 1)
 
 - Device key after the first secure boot: impossible (RD_DIS). The devkit got its key first by
   hand; the release flow now does the same (key stage).

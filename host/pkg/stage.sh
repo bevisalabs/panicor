@@ -30,4 +30,7 @@ f 0644 "$host/systemd/99-panicor.rules" usr/share/panicor/99-panicor.rules.examp
 f 0644 "$host/../README.md" usr/share/doc/panicor/README.md
 f 0644 "$host/../LICENSE" usr/share/licenses/panicor/LICENSE
 f 0644 "$host/pkg/copyright" usr/share/doc/panicor/copyright
-f 0644 "$host/../docs/hardening.md" usr/share/doc/panicor/hardening.md
+# under docs/ as in the repository, so the README's links to them work
+f 0644 "$host/../docs/getting-started.md" usr/share/doc/panicor/docs/getting-started.md
+f 0644 "$host/../docs/usage.md" usr/share/doc/panicor/docs/usage.md
+f 0644 "$host/../docs/hardening.md" usr/share/doc/panicor/docs/hardening.md

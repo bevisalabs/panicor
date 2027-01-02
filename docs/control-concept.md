@@ -1,7 +1,9 @@
 # panicor control: concept (PLAN.md C38)
 
-Status: concept, not implemented. It replaces the setup by hand (copying `panicor.toml.example`,
-`panicor-provision --dir … --port …`, `panicord --config …`) with one guided application.
+Status: implemented (PLAN.md C38, C39; the wizard groups the twelve steps of section 4 into seven
+full-screen pages). This is the design document; how to use the program: [usage.md](usage.md). It
+replaced the setup by hand (copying `panicor.toml.example`, `panicor-provision --dir … --port …`,
+`panicord --config …`) with one guided application.
 
 ## 1. Goals
 

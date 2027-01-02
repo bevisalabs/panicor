@@ -1,5 +1,4 @@
-//! The full-screen frame of the wizard and the tuning screen (PLAN.md C39; design:
-//! https://claude.ai/artifact/GEzJ7vwsj8Q5JAm6d7LKCa): a header, a progress rail on the left,
+//! The full-screen frame of the wizard and the tuning screen (PLAN.md C39): a header, a progress rail on the left,
 //! the page on the right (grouped rows with dot leaders and the recommendation mark), a details
 //! box for the row under the cursor, and the keys in the footer.
 //!
@@ -164,7 +163,7 @@ pub fn row(line: Line) -> Row {
 pub struct Frame<'a> {
     /// Left part of the header ("panicor setup").
     pub title: &'a str,
-    /// After the title, dim ("nagini-arch").
+    /// After the title, dim ("fortress").
     pub host: &'a str,
     /// Right part of the header ("Standard · laptop · page 1 of 7").
     pub right: String,

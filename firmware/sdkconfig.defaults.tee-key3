@@ -1,4 +1,4 @@
-# The second C5 devkit D0:CF:13:E5:12:24 (PLAN.md C46 step 6), after
+# C5 devkit 2 (docs/hardware-tests.md, PLAN.md C46 step 6), after
 # sdkconfig.defaults.tee-release: its KEY0-2 are taken (device key, Secure Boot digest, flash
 # encryption key), the TEE storage key is in KEY3. RD_DIS was write-protected by its first
 # secure boot, so that key is not read-protected; ESP-TEE's APM keeps it from the app.

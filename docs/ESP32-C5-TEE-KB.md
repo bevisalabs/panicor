@@ -1,7 +1,7 @@
 # ESP-TEE on the ESP32-C5: knowledge base
 
 What we learned bringing up ESP-TEE for panicor (PLAN.md C46), on the second devkit
-(ESP32-C5HF4 rev v1.0, D0:CF:13:E5:12:24: Secure Boot v2 RSA, flash encryption development
+(ESP32-C5HF4 rev v1.0, "C5 devkit 2": Secure Boot v2 RSA, flash encryption development
 mode, hardening eFuses, device key in eFuse KEY0 = block 4). ESP-IDF release/v6.1 pinned at
 `v6.1.1-382-g1c8a2feb`, TEE 1.1.x. Dates: 2026-12-04. "Seen" = observed on hardware;
 everything else is from the ESP-IDF sources/docs of that state.
