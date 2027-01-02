@@ -2,9 +2,13 @@
 //! questions, for test machines, VM tests and fleets. The answers are TOML:
 //!
 //! ```toml
+//! # top-level keys come before the first [section]
 //! level = "standard"          # control's level (UI only)
 //! profile = "server"          # laptop / desktop / server; default: detected
 //! recommendations = true      # write the recommendation of every wizard decision not given
+//! enable = true               # systemctl enable --now panicord
+//! protect = false             # true: dry_run = false, protect for real
+//! confirm_irreversible = false
 //!
 //! [identity]                  # created only if there is none
 //! ca = true                   # false: no CA, the dongle is trusted by its pin alone
@@ -22,10 +26,6 @@
 //!
 //! [hardening]
 //! init_on_free = true         # kernel command line (a reboot applies it)
-//!
-//! enable = true               # systemctl enable --now panicord
-//! protect = false             # dry_run = false: protect for real
-//! confirm_irreversible = false
 //! ```
 //!
 //! The same checks as the wizard: every value through the daemon's parser, a value that
@@ -77,11 +77,30 @@ fn get_str<'a>(t: &'a toml::Table, k: &str) -> Result<Option<&'a str>, String> {
 const KNOWN: [&str; 11] =
     ["level", "profile", "recommendations", "identity", "enroll", "settings", "hardening", "enable", "protect", "confirm_irreversible", "comment"];
 
-pub fn run(env: &Env, answers: &str, out: &mut dyn Write) -> Result<(), String> {
-    let a: toml::Table = answers.parse().map_err(|e| format!("answers: {e}"))?;
+/// The keys of the sections; [settings] holds names of panicor.toml, checked where they are read.
+const KNOWN_IN: [(&str, &[&str]); 3] =
+    [("identity", &["ca", "ca_name", "role"]), ("enroll", &["port", "burn_ecdsa_key", "udev_rule"]), ("hardening", &["init_on_free"])];
+
+/// No key may be ignored silently: in TOML, a `protect = true` after a [section] belongs to that
+/// section, and the machine would stay in dry run.
+fn check_keys(a: &toml::Table) -> Result<(), String> {
     if let Some(k) = a.keys().find(|k| !KNOWN.contains(&k.as_str())) {
         return Err(format!("answers: unknown key {k:?}"));
     }
+    for (section, known) in KNOWN_IN {
+        let Some(v) = a.get(section) else { continue };
+        let t = v.as_table().ok_or_else(|| format!("answers: [{section}] must be a section"))?;
+        if let Some(k) = t.keys().find(|k| !known.contains(&k.as_str())) {
+            let hint = if KNOWN.contains(&k.as_str()) { " (top-level keys come before the first [section])" } else { "" };
+            return Err(format!("answers: unknown key {k:?} in [{section}]{hint}"));
+        }
+    }
+    Ok(())
+}
+
+pub fn run(env: &Env, answers: &str, out: &mut dyn Write) -> Result<(), String> {
+    let a: toml::Table = answers.parse().map_err(|e| format!("answers: {e}"))?;
+    check_keys(&a)?;
     let irreversible_ok = get_bool(&a, "confirm_irreversible")?;
     let say = |out: &mut dyn Write, s: String| {
         let _ = writeln!(out, "{s}");
@@ -278,6 +297,9 @@ mod tests {
         let (root, env) = fake("setup-refuse");
         let mut out = Vec::new();
         assert!(run(&env, "colour = 1", &mut out).unwrap_err().contains("unknown key"));
+        let e = run(&env, "[hardening]\ninit_on_free = true\nprotect = true", &mut out).unwrap_err();
+        assert!(e.contains("\"protect\" in [hardening]") && e.contains("before the first [section]"), "{e}");
+        assert!(run(&env, "[identity]\nroll = \"dev\"", &mut out).unwrap_err().contains("\"roll\" in [identity]"));
         assert!(run(&env, "[settings]\n\"detection.nonsense\" = 1", &mut out).unwrap_err().contains("unknown setting"));
         assert!(run(&env, "[settings]\n\"trigger.power_off_ms\" = 0", &mut out).unwrap_err().contains("power_off_ms"));
         // no record: enrolment would run, and the burn needs the confirmation first
